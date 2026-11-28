@@ -65,13 +65,12 @@ function Get-Source {
 }
 
 if ($Mode -eq 'app') {
-  # 整个程序就是一个 Antigravity 插件（.antigravity-plugin/plugin.json + mcp_config.json），放进全局插件目录
+  # 整个程序就是一个 Antigravity 插件（plugin.json + mcp_config.json），放进全局插件目录
   $PluginDir = if ($env:VIBE_LEARNING_PLUGIN_DIR) { $env:VIBE_LEARNING_PLUGIN_DIR } else { Join-Path $HOME '.gemini\config\plugins\vibe-learning' }
   Step "装成 Antigravity 插件：$PluginDir"
   $src = Get-Source
   if (Test-Path $PluginDir) { Remove-Item -Recurse -Force $PluginDir }
   New-Item -ItemType Directory -Force -Path $PluginDir | Out-Null
-  # Windows 上以点开头的文件夹不算隐藏，* 会带上 .antigravity-plugin
   Copy-Item -Recurse -Force (Join-Path $src.Path '*') $PluginDir
   if ($src.Temp) { Remove-Item -Recurse -Force $src.Temp }
   $sf = Join-Path $Data 'settings.json'

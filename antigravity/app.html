@@ -62,7 +62,8 @@
   function wrap(req) {
     return 'Vibe Learning 题目 id=' + req.id + '\n\n' +
       '这是学习页「Vibe Learning」交给你的一道题。下面是完整的材料和回答格式。\n' +
-      '请照格式写出完整回答，然后调用工具 submit_answer（request_id 填 "' + req.id + '"，text 填回答全文，一行一个 JSON）。' +
+      '请照格式写出完整回答，然后调用工具 submit_answer：request_id 填 "' + req.id + '"，blocks 填回答里的每一个 JSON 对象（每个对象一项，是对象不是字符串，顺序不变），不用自己转义。' +
+      '如果工具说有对象解析不了，改好后整份重交。' +
       '交上去以后在对话里只回一句「已交回」，不要把回答再写一遍。\n\n' +
       '----- 材料开始 -----\n' + req.prompt + '\n----- 材料结束 -----';
   }

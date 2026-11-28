@@ -576,6 +576,7 @@ function randomToken() {
   globalThis.crypto.getRandomValues(b);
   return Buffer.from(b).toString('hex');
 }
+const appLog = (...a) => console.log(new Date().toISOString(), 'app', ...a);
 const APP_QUEUE = new Map(); // id -> { id, prompt, cwd, picked, finish, onDelta, timer }
 const APP_PICKUP_MS = 20000;
 const APP_ANSWER_MS = 15 * 60000;
@@ -584,7 +585,8 @@ function startApp({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} 
   const done = new Promise((r) => { settle = r; });
   let over = false;
   const id = randomToken().slice(0, 12);
-  const finish = (o) => { if (over) return; over = true; clearTimeout(item.timer); APP_QUEUE.delete(id); settle(o); };
+  const t0 = Date.now();
+  const finish = (o) => { if (over) return; over = true; clearTimeout(item.timer); APP_QUEUE.delete(id); appLog(o.error ? 'failed ' + o.error : 'answered', id, Math.round((Date.now() - t0) / 1000) + ' 秒', o.message || ''); settle(o); };
   const rule = tools === 'none'
     ? '这次只用你已经知道的回答，不要读写文件、不要上网、不要运行命令。'
     : '这个学习项目的文件夹是 ' + cwd + '。材料里说的 files/ 就是 ' + path.join(cwd, 'files') + '，只能往那里写；别处只读不写，不要运行命令。';
@@ -594,6 +596,7 @@ function startApp({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} 
     timer: setTimeout(() => finish({ error: 'app_not_open', message: 'Antigravity 里的 Vibe Learning 面板没有来取题', text: '' }), APP_PICKUP_MS),
   };
   APP_QUEUE.set(id, item);
+  appLog('queued', id, tools, item.prompt.length + ' 字');
   onStatus('等 Antigravity 来答');
   return { done, kill: () => finish({ error: 'cancelled', text: '' }) };
 }
@@ -605,6 +608,7 @@ async function appRoute(req, res) {
     const item = [...APP_QUEUE.values()].find((x) => !x.picked);
     if (!item) return json(res, 200, { request: null });
     item.picked = true;
+    appLog('picked', item.id);
     clearTimeout(item.timer);
     item.timer = setTimeout(() => item.finish({ error: 'upstream_error', message: 'Antigravity 太久没交答案', text: '' }), APP_ANSWER_MS);
     return json(res, 200, { request: { id: item.id, prompt: item.prompt, cwd: item.cwd } });

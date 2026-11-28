@@ -19,15 +19,37 @@ const PORT = Number(process.env.VIBE_LEARNING_PORT) || 4178;
 const BASE = `http://127.0.0.1:${PORT}`;
 const UI_URI = 'ui://vibe-learning/app.html';
 const VERSION = '1.0.0';
-const log = (...a) => process.stderr.write('[vibe-learning] ' + a.join(' ') + '\n');
+// 日志：stderr 之外也写进数据目录的 mcp.log，方便查问题
+const log = (...a) => {
+  const line = new Date().toISOString() + ' ' + a.join(' ') + '\n';
+  process.stderr.write('[vibe-learning] ' + line);
+  try { fs.mkdirSync(ROOT, { recursive: true }); fs.appendFileSync(path.join(ROOT, 'mcp.log'), line); } catch { /* 写不了就算了 */ }
+};
 
 // ---------- 学习页服务 ----------
-async function serverUp() {
+// 和 serve.mjs 里的 CODE 一样：服务自己的代码最后改动的时间。插件更新后，旧版服务要换掉
+const CODE = String(Math.max(...['serve.mjs', 'render.mjs'].map((f) => fs.statSync(path.join(HERE, f)).mtimeMs)));
+async function serverInfo() {
   try {
     const r = await fetch(BASE + '/__vl', { signal: AbortSignal.timeout(800) });
     const j = await r.json();
-    return j && j.app === 'vibe-learning';
-  } catch { return false; }
+    return j && j.app === 'vibe-learning' ? j : null;
+  } catch { return null; }
+}
+let checkedCode = false;
+async function serverUp() {
+  const j = await serverInfo();
+  if (!j) return false;
+  if (!checkedCode && j.code !== CODE) {
+    // 开着的是别处或旧版的服务：关掉，用插件里这份重开
+    log('restart server: code', j.code, '->', CODE);
+    try { process.kill(j.pid); } catch { /* 已经退出 */ }
+    for (let i = 0; i < 30 && (await serverInfo()); i++) await new Promise((r) => setTimeout(r, 100));
+    checkedCode = true;
+    return false;
+  }
+  checkedCode = true;
+  return true;
 }
 // 数据目录 settings.json 里写 "agent": "app"，学习页才会把题交给 2.0
 function useAppMode() {
@@ -89,11 +111,17 @@ const TOOLS = [
   {
     name: 'submit_answer',
     title: '交回 Vibe Learning 的回答',
-    description: 'Vibe Learning 学习页发来题目（消息开头写着「Vibe Learning 题目 id=…」）时，照题目里的格式写好完整回答，然后调用这个工具交回去。text 是回答全文（照格式，一行一个 JSON），不要删减，也不要再在对话里重复一遍。',
+    description: 'Vibe Learning 学习页发来题目（消息开头写着「Vibe Learning 题目 id=…」）时，照题目里的格式写好完整回答，然后调用这个工具交回去。' +
+      '优先用 blocks：回答格式里的每一个 JSON 对象，原样作为 blocks 数组的一项（是对象，不是字符串），顺序不变、不要删减。' +
+      '只有在没法用 blocks 时才用 text（回答全文，一行一个 JSON）。交上去以后不要在对话里再写一遍。',
     inputSchema: {
       type: 'object',
-      properties: { request_id: { type: 'string', description: '题目开头的 id' }, text: { type: 'string', description: '回答全文' } },
-      required: ['request_id', 'text'],
+      properties: {
+        request_id: { type: 'string', description: '题目开头的 id' },
+        blocks: { type: 'array', items: { type: 'object' }, description: '回答里的每个 JSON 对象，按顺序' },
+        text: { type: 'string', description: '（备用）回答全文，一行一个 JSON' },
+      },
+      required: ['request_id'],
     },
     _meta: { ui: { visibility: ['model'] } },
   },
@@ -134,22 +162,75 @@ async function callTool(name, args = {}) {
   if (name === 'server_url') { const url = await ensureServer(); return text(url, { url }); }
   if (name === 'next_request') {
     const j = await appCall('next');
+    if (j.request) log('next_request picked', j.request.id, j.request.prompt.length + ' 字');
     return text(j.request ? '有一道题' : '没有题', { request: j.request });
   }
   if (name === 'fail_request') {
+    log('fail_request', String(args.request_id ?? ''), String(args.message ?? ''));
     await appCall('fail', { id: String(args.request_id ?? ''), message: String(args.message ?? '') });
     return text('好');
   }
   if (name === 'submit_answer') {
     const id = String(args.request_id ?? '').trim();
-    const t = String(args.text ?? '');
-    if (!id || !t) return { ...text('request_id 和 text 都要填。'), isError: true };
-    try { await appCall('answer', { id, text: t }); } catch (e) {
-      return { ...text(e.message === 'gone' ? '这道题已经没人等了（学习页关了或者超时了），不用再交。' : '没交上：' + e.message), isError: true };
+    let t = '';
+    if (Array.isArray(args.blocks) && args.blocks.length) {
+      // 结构化交回：每项是对象，这里统一转成一行一个 JSON，不会有漏转义
+      const objs = args.blocks.map((b) => (typeof b === 'string' ? tryParse(b) : b));
+      const badAt = objs.findIndex((o) => !o || typeof o !== 'object');
+      if (badAt >= 0) return fail(id, 'blocks 第 ' + (badAt + 1) + ' 项不是 JSON 对象。每一项都要是对象，请改好后整份重交。');
+      t = objs.map((o) => JSON.stringify(o)).join('\n') + '\n';
+    } else {
+      t = String(args.text ?? '');
+      // 学习页解析时坏掉的对象会被直接跳过（图就丢了），所以这里先检查，坏了让 agent 重交
+      const bad = badObjects(t);
+      if (bad.length) {
+        return fail(id, '回答里有 ' + bad.length + ' 个 JSON 对象解析不了，学习页会把它们整个丢掉（多半是图里 SVG 的引号没转义）：\n' +
+          bad.slice(0, 3).map((b) => '· 第 ' + b.n + ' 个对象：' + b.error + '，附近：' + b.near).join('\n') +
+          '\n请改用 blocks 参数（每个对象一项，不用自己转义）整份重交。');
+      }
     }
+    if (!id || !t.trim()) return fail(id, 'request_id 要填，blocks 或 text 至少填一个。');
+    try { await appCall('answer', { id, text: t }); } catch (e) {
+      return fail(id, e.message === 'gone' ? '这道题已经没人等了（学习页关了或者超时了），不用再交。' : '没交上：' + e.message);
+    }
+    log('submit_answer ok', id, t.length + ' 字');
     return text('已交回 Vibe Learning，学习页上会显示出来。不用在对话里再说一遍。');
   }
   throw Object.assign(new Error('没有这个工具：' + name), { code: -32602 });
+}
+
+function fail(id, msg) { log('submit_answer rejected', id || '-', msg.split('\n')[0]); return { ...text(msg), isError: true }; }
+function tryParse(x) { try { return JSON.parse(x); } catch { return null; } }
+// 和学习页（template.html 的 scan）一样按大括号切出每个对象，找出解析不了的
+function badObjects(textIn) {
+  const out = [];
+  let depth = 0, start = -1, inStr = false, escp = false, n = 0;
+  for (let i = 0; i < textIn.length; i++) {
+    const ch = textIn[i];
+    if (inStr) {
+      if (escp) escp = false;
+      else if (ch === '\\') escp = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { if (depth > 0) inStr = true; continue; }
+    if (ch === '{') { if (depth === 0) start = i; depth++; }
+    else if (ch === '}' && depth > 0) {
+      depth--;
+      if (depth === 0) {
+        n++;
+        const seg = textIn.slice(start, i + 1);
+        try { JSON.parse(seg); } catch (e) {
+          const m = /position (\d+)/.exec(e.message);
+          const at = m ? Number(m[1]) : 0;
+          out.push({ n, error: e.message.slice(0, 120), near: JSON.stringify(seg.slice(Math.max(0, at - 40), at + 40)) });
+        }
+        start = -1;
+      }
+    }
+  }
+  if (depth > 0) out.push({ n: n + 1, error: '最后一个对象没写完（大括号没闭合）', near: JSON.stringify(textIn.slice(start, start + 80)) });
+  return out;
 }
 
 // ---------- 面板 ----------
