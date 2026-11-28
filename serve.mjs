@@ -580,53 +580,81 @@ const appLog = (...a) => console.log(new Date().toISOString(), 'app', ...a);
 const APP_QUEUE = new Map(); // id -> { id, prompt, cwd, picked, finish, onDelta, timer }
 const APP_PICKUP_MS = 60000;
 const APP_ANSWER_MS = 15 * 60000;
+// 一道题（job）交给 agent 以后就收不回来：学习页点了「停止」或关掉，agent 那个后台对话还会接着答。
+// 所以题和等答案的人（waiter）分开记：同一个项目里一模一样的题还在答，再问一次就接到它上面，不再派第二个 agent；
+// 已经派出去的题，没人等了也留着，直到交回或超时，这期间重新问同一句就直接等它的答案。
 function startApp({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
-  let settle;
-  const done = new Promise((r) => { settle = r; });
-  let over = false;
-  const id = randomToken().slice(0, 12);
-  const t0 = Date.now();
-  const finish = (o) => { if (over) return; over = true; clearTimeout(item.timer); APP_QUEUE.delete(id); appLog(o.error ? 'failed ' + o.error : 'answered', id, Math.round((Date.now() - t0) / 1000) + ' 秒', o.message || ''); settle(o); };
   const rule = tools === 'none'
     ? '这次只用你已经知道的回答，不要读写文件、不要上网、不要运行命令。'
     : '这个学习项目的文件夹是 ' + cwd + '。材料里说的 files/ 就是 ' + path.join(cwd, 'files') + '，只能往那里写；别处只读不写，不要运行命令。';
-  const item = {
-    id, cwd, picked: false, finish, onDelta,
-    prompt: SYSTEM + '\n' + rule + '\n\n' + prompt,
-    timer: setTimeout(() => finish({ error: 'app_not_open', message: 'Antigravity 里的 Vibe Learning 面板没有来取题', text: '' }), APP_PICKUP_MS),
+  const full = SYSTEM + '\n' + rule + '\n\n' + prompt;
+  const key = cwd + '\0' + full;
+  let job = [...APP_QUEUE.values()].find((j) => j.key === key);
+  if (job) appLog('joined', job.id, job.picked ? '（已在答）' : '（还在排队）');
+  else {
+    job = { id: randomToken().slice(0, 12), key, cwd, prompt: full, picked: false, waiters: new Set(), t0: Date.now(), timer: null };
+    job.timer = setTimeout(() => endJob(job, { error: 'app_not_open', message: 'Antigravity 里的 Vibe Learning 面板没有来取题', text: '' }), APP_PICKUP_MS);
+    APP_QUEUE.set(job.id, job);
+    appLog('queued', job.id, tools, full.length + ' 字');
+  }
+  let settle;
+  const done = new Promise((r) => { settle = r; });
+  const w = { onDelta, settle, over: false };
+  job.waiters.add(w);
+  onStatus(job.picked ? '等 Antigravity 答完（这道题已经在答）' : '等 Antigravity 来答');
+  const kill = () => {
+    if (w.over) return;
+    w.over = true;
+    job.waiters.delete(w);
+    settle({ error: 'cancelled', text: '' });
+    // 还没派出去、也没人等了：撤掉。已经派出去的留着，等它交回
+    if (!job.waiters.size && !job.picked) endJob(job, null);
   };
-  APP_QUEUE.set(id, item);
-  appLog('queued', id, tools, item.prompt.length + ' 字');
-  onStatus('等 Antigravity 来答');
-  return { done, kill: () => finish({ error: 'cancelled', text: '' }) };
+  return { done, kill };
+}
+function endJob(job, result) {
+  if (APP_QUEUE.get(job.id) !== job) return 0;
+  clearTimeout(job.timer);
+  APP_QUEUE.delete(job.id);
+  const sec = Math.round((Date.now() - job.t0) / 1000) + ' 秒';
+  if (!result) { appLog('withdrawn', job.id, sec); return 0; }
+  let n = 0;
+  for (const w of job.waiters) {
+    if (w.over) continue;
+    w.over = true;
+    n++;
+    if (!result.error && result.text) w.onDelta(result.text);
+    w.settle(result);
+  }
+  job.waiters.clear();
+  appLog(result.error ? 'failed ' + result.error : 'answered', job.id, sec, 'waiters=' + n, result.message || '');
+  return n;
 }
 async function appRoute(req, res) {
   const url = new URL(req.url, BASE);
   if (!APP_TOKEN || req.headers['x-vl-token'] !== APP_TOKEN) return json(res, 403, { error: 'token' });
   const op = url.pathname.slice('/__app/'.length);
   if (op === 'next' && req.method === 'GET') {
-    const item = [...APP_QUEUE.values()].find((x) => !x.picked);
+    const job = [...APP_QUEUE.values()].find((x) => !x.picked);
     // answering：已经交给 agent、还没交回的题数，面板用它决定状态提示什么时候收起
     const answering = [...APP_QUEUE.values()].filter((x) => x.picked).length;
-    if (!item) return json(res, 200, { request: null, answering });
-    item.picked = true;
-    appLog('picked', item.id);
-    clearTimeout(item.timer);
-    item.timer = setTimeout(() => item.finish({ error: 'upstream_error', message: 'Antigravity 太久没交答案', text: '' }), APP_ANSWER_MS);
-    return json(res, 200, { request: { id: item.id, prompt: item.prompt, cwd: item.cwd }, answering: answering + 1 });
+    if (!job) return json(res, 200, { request: null, answering });
+    job.picked = true;
+    appLog('picked', job.id);
+    clearTimeout(job.timer);
+    job.timer = setTimeout(() => endJob(job, { error: 'upstream_error', message: 'Antigravity 太久没交答案', text: '' }), APP_ANSWER_MS);
+    return json(res, 200, { request: { id: job.id, prompt: job.prompt, cwd: job.cwd }, answering: answering + 1 });
   }
   if ((op === 'answer' || op === 'fail') && req.method === 'POST') {
     const body = await readBody(req, res);
     if (body === undefined) return;
-    const item = APP_QUEUE.get(String(body?.id ?? ''));
-    if (!item) return json(res, 404, { error: 'gone' });
-    if (op === 'fail') item.finish({ error: 'upstream_error', message: String(body?.message ?? '').slice(0, 400), text: '' });
-    else {
-      const text = String(body?.text ?? '');
-      if (text) item.onDelta(text);
-      item.finish({ text, model: 'antigravity-app' });
-    }
-    return json(res, 200, { ok: true });
+    const job = APP_QUEUE.get(String(body?.id ?? ''));
+    if (!job) return json(res, 404, { error: 'gone' });
+    const text = String(body?.text ?? '');
+    const n = op === 'fail'
+      ? endJob(job, { error: 'upstream_error', message: String(body?.message ?? '').slice(0, 400), text: '' })
+      : endJob(job, { text, model: 'antigravity-app' });
+    return json(res, 200, { ok: true, delivered: n });
   }
   return json(res, 404, { error: 'not_found' });
 }

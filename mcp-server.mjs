@@ -194,10 +194,12 @@ async function callTool(name, args = {}) {
       }
     }
     if (!id || !t.trim()) return fail(id, 'request_id 要填，blocks 或 text 至少填一个。');
-    try { await appCall('answer', { id, text: t }); } catch (e) {
+    let r;
+    try { r = await appCall('answer', { id, text: t }); } catch (e) {
       return fail(id, e.message === 'gone' ? '这道题已经没人等了（学习页关了或者超时了），不用再交。' : '没交上：' + e.message);
     }
-    log('submit_answer ok', id, t.length + ' 字');
+    log('submit_answer ok', id, t.length + ' 字', 'delivered=' + (r.delivered ?? '?'));
+    if (r.delivered === 0) return text('交上了，但学习页那边已经没人在等这道题（点了停止或关了页面），不用重交，也不用在对话里再说一遍。');
     return text('已交回 Vibe Learning，学习页上会显示出来。不用在对话里再说一遍。');
   }
   throw Object.assign(new Error('没有这个工具：' + name), { code: -32602 });
