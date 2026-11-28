@@ -54,7 +54,7 @@ curl -fsSL https://raw.githubusercontent.com/Tasihi89/vibe-learning/main/install
 - **花的是你 Claude Code 的额度**。每个回答都用 Opus 认真想，一个回答一般要一两分钟，比平时聊天花得多。
 - **学习记录**存在 `~/.vibe-learning/`，只在你的电脑上。
 - **AI 能碰什么**：能上网查资料；只读得到每个学习项目自己的文件夹；只能往项目的 `files/` 里存东西；不能运行命令。想让它讲你电脑上的代码、软件，在 Claude Code 里说「让 Vibe Learning 能读我电脑上的文件」（会先跟你说清楚风险）。
-- 支持 Mac（Claude Code）和 Windows（Antigravity CLI），页面和回答都是中文。
+- 支持 Mac（Claude Code）和 Windows（Antigravity 2.0 或 Antigravity CLI），页面和回答都是中文。
 
 ## 更新和卸载
 
@@ -63,28 +63,40 @@ curl -fsSL https://raw.githubusercontent.com/Tasihi89/vibe-learning/main/install
 
 ## 在 Windows 上用 Antigravity
 
-Windows 上可以不用 Claude Code，改用 Google 的 [Antigravity CLI](https://antigravity.google/docs/cli/headless)（`agy` 命令）回答。
-
-1. 只装了 Antigravity IDE 不够：IDE 不能被别的程序调用，后台回答要用命令行版 `agy`（和 IDE 用同一个 Google 账号登录）。没装的话，下面的安装命令会问你要不要用官方命令装上（`irm https://antigravity.google/cli/install.ps1 | iex`），装完让你登录一次。
-2. 打开 PowerShell，粘贴这一行，按回车：
+打开 PowerShell，粘贴这一行，按回车：
 
 ```
 iex ((irm https://raw.githubusercontent.com/afterexam/vibe-learning/main/install.ps1) -replace '^\uFEFF')
 ```
 
-它会找 Node（没有就下载一份只给它用的）、把程序放到 `%LOCALAPPDATA%\vibe-learning\`、在数据目录的 `settings.json` 里写 `"agent": "agy"`、桌面放一个「Vibe Learning」快捷方式、打开首页。中途会问你要不要让它上网查资料。
+它会问你选哪种用法：
+
+### 1. 在 Antigravity 2.0 里原生用（推荐）
+
+装成 Antigravity 2.0（App，v2.34 以上）的插件，放进 `~/.gemini/config/plugins/vibe-learning/`。不用装 agy，也不用装 Node（2.0 自带）。也可以用 agy 装：`agy plugin install https://github.com/afterexam/vibe-learning`。
+
+- **打开**：左边栏 Plugins 里点 Vibe Learning 整页打开；或者在对话里说「打开 Vibe Learning」「用 Vibe Learning 学 X」，它在侧栏打开。
+- **谁来答**：学习页把题目排队，面板取走，用 MCP Apps 的 `ui/message` 交给 2.0 自己的 agent（在同一个项目里另开一个后台对话）；agent 答完调用插件工具 `submit_answer` 交回，学习页显示出来。用的是 2.0 的登录和额度。
+- **第一次**：agent 调用 `submit_answer` 时 2.0 会问要不要允许，选「总是允许」。
+- **和其它用法的区别**：答案是一整段回来的，不再边写边画；面板要开着才有人答（只在浏览器里开学习页会提示「没有人来答」）；每道题会在项目里多一个后台对话。
+- 原理：`mcp-server.mjs` 是插件的 MCP 服务（`mcp_config.json`），提供面板 `antigravity/app.html`（里面嵌着 `http://127.0.0.1:4178/`）和几个工具；`serve.mjs` 在 `"agent": "app"` 时不自己起 AI，而是排队等面板来取（`/__app/next`、`/__app/answer`，凭数据目录里 `.app-token` 的口令）。
+
+### 2. 用 agy 命令行在后台回答，在浏览器里用
+
+Antigravity IDE 本身不能被别的程序调用，这种用法要装官方命令行版 `agy`（和 IDE、2.0 共用同一个 Google 登录）。没装的话安装命令会问你要不要用官方命令装上（`irm https://antigravity.google/cli/install.ps1 | iex`），装完让你登录一次。程序放到 `%LOCALAPPDATA%\vibe-learning\`，数据目录 `settings.json` 写 `"agent": "agy"`，桌面放一个「Vibe Learning」快捷方式。
 
 和 Mac + Claude Code 版的区别：
 
-- **上网**：`agy` 在后台回答时没人点「允许」，要审批的操作会被直接拒掉。读网页默认要审批，所以不放行就上不了网。安装时答 `y`，会在 `~/.gemini/antigravity-cli/settings.json` 的 `permissions.allow` 里加 `read_url(*)`，这是 agy 的全局设置，在别处用 agy 读网页也不再问你。
+- **上网**：`agy` 在后台回答时没人点「允许」，要审批的操作会被直接拒掉。读网页默认要审批，所以不放行就上不了网。安装时答 `y`，会在 `~/.gemini/antigravity-cli/settings.json` 的 `permissions.allow` 里加 `read_url(*)`，这是 agy 的全局设置。
 - **能写哪里**：用 `--mode accept-edits` 运行，项目文件夹里的文件它都能写，不只是 `files/`（回答格式里仍要求它只写 `files/`）。运行命令要审批，所以一律被拒。
 - **读整台电脑**：`readAnywhere` 对 agy 不起作用；要在 agy 的设置里开 `allowNonWorkspaceAccess`。
 - **模型**：默认用 agy 自己设的模型。想指定，设环境变量 `VIBE_LEARNING_AGY_MODEL`（`agy models` 里的名字）和 `VIBE_LEARNING_AGY_EFFORT`（low…max）。
-- 在 Mac 上也能用 agy：数据目录 `settings.json` 里写 `"agent": "agy"`，或设 `VIBE_LEARNING_AGENT=agy`。
+
+两种用法用数据目录 `settings.json` 的 `agent`（`app` | `agy` | `claude`）切换，学习记录是同一份。注意：在 2.0 里打开面板会把它设成 `app`。
 
 ## 想用 Codex 或别的 AI
 
-现在支持 Claude Code 和 Antigravity CLI（`agy`）。整个程序只有一处在调用 AI：`serve.mjs` 里的 `startAgent()`，它按设置分给 `startClaude()` 或 `startAgy()`。想换成 Codex 或别的命令行 AI，把这个仓库交给你的 AI，让它先读 `AGENTS.md` 的「换成别的 AI」，照着改这一个函数就行。
+现在支持 Claude Code 和 Antigravity CLI（`agy`）。整个程序只有一处在调用 AI：`serve.mjs` 里的 `startAgent()`，它按设置分给 `startClaude()`、`startAgy()` 或 `startApp()`（Antigravity 2.0 插件）。想换成 Codex 或别的命令行 AI，把这个仓库交给你的 AI，让它先读 `AGENTS.md` 的「换成别的 AI」，照着改这一个函数就行。
 
 ## 它是怎么运转的
 

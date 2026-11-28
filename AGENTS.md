@@ -25,7 +25,7 @@
 
 ## 换成别的 AI（Codex 等）
 
-已经接了 Antigravity CLI：`startAgent()` 按 `VIBE_LEARNING_AGENT` 或数据目录 `settings.json` 的 `agent`（`claude` | `agy`）分给 `startClaude()` 或 `startAgy()`；都没写时，找得到 `claude` 用 claude，否则找得到 `agy` 用 agy。`startAgy()` 用 `--input-format stream-json --output-format stream-json --mode accept-edits` 从 stdin 发一条消息，读 `step_update` 的 `text_delta` 和 tool 步骤、`result` 收尾。agy 没有按次的工具白名单，权限差异见 README「在 Windows 上用 Antigravity」。Windows 安装是 `install.ps1`。
+已经接了 Antigravity：`startAgent()` 按 `VIBE_LEARNING_AGENT` 或数据目录 `settings.json` 的 `agent`（`claude` | `agy` | `app`）分给 `startClaude()`、`startAgy()` 或 `startApp()`。`app` 是 Antigravity 2.0 插件模式：题目排进队列，2.0 里的面板（`antigravity/app.html`，MCP Apps 视图）经 `mcp-server.mjs` 的 `next_request` 取走，用 `ui/message` 交给 2.0 的 agent，agent 调 `submit_answer` 交回；插件清单是 `.antigravity-plugin/plugin.json` 和 `mcp_config.json`。都没写时，找得到 `claude` 用 claude，否则找得到 `agy` 用 agy。`startAgy()` 用 `--input-format stream-json --output-format stream-json --mode accept-edits` 从 stdin 发一条消息，读 `step_update` 的 `text_delta` 和 tool 步骤、`result` 收尾。agy 没有按次的工具白名单，权限差异见 README「在 Windows 上用 Antigravity」。Windows 安装是 `install.ps1`。
 
 原来只有 `startAgent()` 在调 `claude -p`：输入是一段文字（提示词），输出要边写边交出文字（`onDelta`），查资料时报个状态（`onStatus`），最后给出全文。换成别的命令行 AI，改这一个函数，再照 `CLAUDE_TOOLS` 的意思给它同样的权限（能上网、只读项目文件夹、只写 `files/`、不能运行命令）。画图的质量要实际问几个问题看看，回答格式在 `answer-spec.md`。
 
@@ -34,7 +34,8 @@
 | 文件 | 用途 |
 |---|---|
 | `SKILL.md` | Claude Code 的 skill：打开、我想学 X、更新、能读整台电脑、出问题、卸载 |
-| `install.ps1` | 安装和更新（Windows + Antigravity CLI）：找 agy、找或下载 Node、放到 `%LOCALAPPDATA%\vibe-learning\`、写 `"agent": "agy"`、可选放行上网、桌面快捷方式 |
+| `mcp-server.mjs`、`antigravity/app.html`、`.antigravity-plugin/`、`mcp_config.json` | Antigravity 2.0 插件：MCP 服务、面板、清单 |
+| `install.ps1` | 安装和更新（Windows）：选 2.0 插件（放进 `~/.gemini/config/plugins/vibe-learning/`）或 agy 命令行；后者找 agy、找或下载 Node、放到 `%LOCALAPPDATA%\vibe-learning\`、写 `"agent": "agy"`、可选放行上网、桌面快捷方式 |
 | `install.sh` | 安装和更新（Mac）：下载到 `~/.claude/skills/vibe-learning/`、找或下载 Node、运行 `setup.mjs` |
 | `setup.mjs` | 装好以后做的事：检查 Claude Code、做图标、桌面快捷方式、打开首页，最后打印给用户的几句用法 |
 | `serve.mjs` | 本机服务，也是命令行：`node serve.mjs` 打开首页，`node serve.mjs <项目>` 打开某个项目，`stop` 关掉，`run` 前台运行。首页、开新项目（后台开题）、学习页、存取问答、提问都在这里 |

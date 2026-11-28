@@ -1,4 +1,6 @@
-﻿# Vibe Learning：在 Windows 上安装或更新，用 Antigravity CLI（agy）回答。
+﻿# Vibe Learning：在 Windows 上安装或更新。两种用法：
+#   1（默认）Antigravity 2.0 里原生用：装成 2.0 的插件，学习页嵌在 2.0 的面板里，由 2.0 自己的 agent 回答，不用装 agy，也不用装 Node
+#   2 用 Antigravity CLI（agy）在后台回答，在浏览器里用
 #
 #   在 PowerShell 里运行：
 #   iex ((irm https://raw.githubusercontent.com/afterexam/vibe-learning/main/install.ps1) -replace '^\uFEFF')
@@ -13,7 +15,8 @@
 # 学习记录在 %USERPROFILE%\.vibe-learning\，更新时不动。
 #
 # 环境变量（平时不用）：VIBE_LEARNING_SOURCE（从本地文件夹装）、VIBE_LEARNING_DIR（装到哪）、VIBE_LEARNING_HOME（数据目录）、
-# VIBE_LEARNING_ALLOW_WEB（1 = 不问，直接放行上网；0 = 不放行）、VIBE_LEARNING_NO_OPEN（1 = 装完不打开）
+# VIBE_LEARNING_ALLOW_WEB（1 = 不问，直接放行上网；0 = 不放行）、VIBE_LEARNING_NO_OPEN（1 = 装完不打开）、
+# VIBE_LEARNING_MODE（app 或 agy，不问直接选）
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -40,6 +43,53 @@ $Repo = 'afterexam/vibe-learning'
 $Branch = 'main'
 $Dir = if ($env:VIBE_LEARNING_DIR) { $env:VIBE_LEARNING_DIR } else { Join-Path $env:LOCALAPPDATA 'vibe-learning' }
 $Data = if ($env:VIBE_LEARNING_HOME) { $env:VIBE_LEARNING_HOME } else { Join-Path $HOME '.vibe-learning' }
+
+# ---------- 选用法 ----------
+$Mode = $env:VIBE_LEARNING_MODE
+if (-not $Mode) {
+  Write-Host "`n怎么用 Vibe Learning？"
+  Write-Host '  1  在 Antigravity 2.0 里原生用（推荐）：2.0 的面板里打开，2.0 自己的 agent 回答'
+  Write-Host '  2  用 agy 命令行在后台回答，在浏览器里用'
+  $a = Read-Host '选 1 或 2（直接回车选 1）'
+  $Mode = if ($a -eq '2') { 'agy' } else { 'app' }
+}
+
+function Get-Source {
+  if ($env:VIBE_LEARNING_SOURCE) { return @{ Path = $env:VIBE_LEARNING_SOURCE; Temp = $null } }
+  $zip = Join-Path $env:TEMP 'vibe-learning.zip'
+  Invoke-WebRequest "https://codeload.github.com/$Repo/zip/refs/heads/$Branch" -OutFile $zip
+  $tmp = Join-Path $env:TEMP ('vl-src-' + [guid]::NewGuid())
+  Expand-Archive $zip -DestinationPath $tmp
+  Remove-Item -Force $zip
+  return @{ Path = (Get-ChildItem $tmp | Select-Object -First 1).FullName; Temp = $tmp }
+}
+
+if ($Mode -eq 'app') {
+  # 整个程序就是一个 Antigravity 插件（.antigravity-plugin/plugin.json + mcp_config.json），放进全局插件目录
+  $PluginDir = if ($env:VIBE_LEARNING_PLUGIN_DIR) { $env:VIBE_LEARNING_PLUGIN_DIR } else { Join-Path $HOME '.gemini\config\plugins\vibe-learning' }
+  Step "装成 Antigravity 插件：$PluginDir"
+  $src = Get-Source
+  if (Test-Path $PluginDir) { Remove-Item -Recurse -Force $PluginDir }
+  New-Item -ItemType Directory -Force -Path $PluginDir | Out-Null
+  # Windows 上以点开头的文件夹不算隐藏，* 会带上 .antigravity-plugin
+  Copy-Item -Recurse -Force (Join-Path $src.Path '*') $PluginDir
+  if ($src.Temp) { Remove-Item -Recurse -Force $src.Temp }
+  $sf = Join-Path $Data 'settings.json'
+  $s = Read-JsonFile $sf
+  Set-Prop $s 'agent' 'app'
+  Write-JsonFile $sf $s
+  Write-Host @"
+
+装好了。
+  · 重启 Antigravity 2.0（或在 Customizations > Installed 里确认 Vibe Learning 已启用）。
+  · 打开：左边栏 Plugins 里点 Vibe Learning 整页打开；或者在对话里说「打开 Vibe Learning」，它会在侧栏打开。
+  · 每问一句，面板会在同一个项目里另开一个后台对话交给 agent 答，答完自动显示在学习页上。
+    第一次 agent 调用 submit_answer 时会问你要不要允许，选「总是允许」，以后就不再问。
+  · 面板要开着才有人答；只在浏览器里开学习页、没开面板，会提示「没有人来答」。
+  · 学习记录只存在这台电脑上（$Data）。更新：再运行一次安装命令。
+"@
+  return
+}
 
 # ---------- 1. Antigravity CLI ----------
 Step '检查 Antigravity CLI（agy）'
@@ -94,19 +144,11 @@ Write-Host "  用这个：$Node"
 
 # ---------- 3. 程序 ----------
 Step "把程序放到 $Dir"
-if ($env:VIBE_LEARNING_SOURCE) {
-  $src = $env:VIBE_LEARNING_SOURCE
-} else {
-  $zip = Join-Path $env:TEMP 'vibe-learning.zip'
-  Invoke-WebRequest "https://codeload.github.com/$Repo/zip/refs/heads/$Branch" -OutFile $zip
-  $tmp = Join-Path $env:TEMP ('vl-src-' + [guid]::NewGuid())
-  Expand-Archive $zip -DestinationPath $tmp
-  $src = (Get-ChildItem $tmp | Select-Object -First 1).FullName
-}
+$src = Get-Source
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 Get-ChildItem $Dir -Force | Where-Object { $_.Name -ne 'local' } | Remove-Item -Recurse -Force
-Copy-Item -Recurse -Force (Join-Path $src '*') $Dir
-if (-not $env:VIBE_LEARNING_SOURCE) { Remove-Item -Force $zip; Remove-Item -Recurse -Force $tmp }
+Copy-Item -Recurse -Force (Join-Path $src.Path '*') $Dir
+if ($src.Temp) { Remove-Item -Recurse -Force $src.Temp }
 
 # ---------- 4. 用 agy 回答 ----------
 Step '设成用 Antigravity 回答'

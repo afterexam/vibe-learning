@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Vibe Learning</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #fbfaf7; font: 14px/1.6 system-ui, "Microsoft YaHei", sans-serif; color: #333; }
+  iframe { border: 0; width: 100%; height: 100%; display: block; }
+  #msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; }
+  #bar { position: absolute; right: 10px; bottom: 10px; font-size: 12px; background: rgba(0,0,0,.65); color: #fff; padding: 3px 9px; border-radius: 10px; display: none; }
+</style>
+</head>
+<body>
+<div id="msg">正在打开 Vibe Learning……</div>
+<iframe id="vl" title="Vibe Learning" hidden></iframe>
+<div id="bar"></div>
+<script>
+// Vibe Learning 在 Antigravity 2.0 里的面板（MCP Apps 视图）。
+// 嵌着本机学习页；替学习页把排队的题交给 2.0 的 agent（ui/message），agent 用 submit_answer 交回答案。
+(() => {
+  const BASE = '__VL_BASE__';
+  const $ = (id) => document.getElementById(id);
+  let nextId = 1;
+  const waiting = new Map();
+  function request(method, params) {
+    const id = nextId++;
+    window.parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
+    return new Promise((resolve, reject) => {
+      waiting.set(id, { resolve, reject });
+      setTimeout(() => { if (waiting.delete(id)) reject(new Error('timeout ' + method)); }, 60000);
+    });
+  }
+  const notify = (method, params) => window.parent.postMessage({ jsonrpc: '2.0', method, params }, '*');
+  window.addEventListener('message', (ev) => {
+    const m = ev.data;
+    if (!m || m.jsonrpc !== '2.0') return;
+    if (m.id != null && waiting.has(m.id) && !m.method) {
+      const w = waiting.get(m.id); waiting.delete(m.id);
+      if (m.error) w.reject(new Error(m.error.message || 'error')); else w.resolve(m.result);
+      return;
+    }
+    if (m.method === 'ui/notifications/tool-result') onToolResult(m.params);
+    else if (m.method === 'ping' && m.id != null) window.parent.postMessage({ jsonrpc: '2.0', id: m.id, result: {} }, '*');
+  });
+  const tool = async (name, args) => {
+    const r = await request('tools/call', { name, arguments: args || {} });
+    if (r && r.isError) throw new Error((r.content && r.content[0] && r.content[0].text) || name);
+    return (r && r.structuredContent) || {};
+  };
+  const show = (url) => {
+    const f = $('vl');
+    if (f.src !== url) f.src = url;
+    f.hidden = false; $('msg').hidden = true;
+  };
+  function onToolResult(p) {
+    const sc = p && p.structuredContent;
+    if (sc && typeof sc.url === 'string' && sc.url.indexOf(BASE) === 0) show(sc.url);
+  }
+  const bar = (t) => { $('bar').textContent = t; $('bar').style.display = t ? 'block' : 'none'; };
+
+  function wrap(req) {
+    return 'Vibe Learning 题目 id=' + req.id + '\n\n' +
+      '这是学习页「Vibe Learning」交给你的一道题。下面是完整的材料和回答格式。\n' +
+      '请照格式写出完整回答，然后调用工具 submit_answer（request_id 填 "' + req.id + '"，text 填回答全文，一行一个 JSON）。' +
+      '交上去以后在对话里只回一句「已交回」，不要把回答再写一遍。\n\n' +
+      '----- 材料开始 -----\n' + req.prompt + '\n----- 材料结束 -----';
+  }
+  let polling = false;
+  async function poll() {
+    if (polling) return;
+    polling = true;
+    try {
+      const { request: req } = await tool('next_request');
+      if (req) {
+        bar('已交给 Antigravity，等它答……');
+        try {
+          await request('ui/message', {
+            role: 'user',
+            content: [{ type: 'text', text: wrap(req) }],
+            // 在同一个项目里另开一个后台对话来答，不打扰当前对话
+            _meta: { 'com.google.antigravity/message': { target: 'new' } },
+          });
+        } catch (e) {
+          await tool('fail_request', { request_id: req.id, message: String(e.message || e) }).catch(() => {});
+        }
+        setTimeout(() => bar(''), 4000);
+      }
+    } catch (e) { /* 服务重启中，下次再取 */ }
+    polling = false;
+  }
+
+  (async () => {
+    try {
+      await request('ui/initialize', {
+        appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] },
+        appInfo: { name: 'vibe-learning', version: '1.0.0' },
+        protocolVersion: '2026-01-26',
+      });
+      notify('ui/notifications/initialized', {});
+    } catch (e) {
+      $('msg').textContent = '没连上 Antigravity：' + e.message;
+      return;
+    }
+    try {
+      const { url } = await tool('server_url');
+      if ($('vl').hidden) show((url || BASE) + '/');
+    } catch (e) {
+      $('msg').textContent = '学习页服务没开起来：' + e.message;
+    }
+    setInterval(poll, 1500);
+    poll();
+  })();
+})();
+</script>
+</body>
+</html>

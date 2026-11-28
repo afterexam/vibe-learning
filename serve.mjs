@@ -113,12 +113,15 @@ function serve() {
     console.error(e.code === 'EADDRINUSE' ? `端口 ${PORT} 被占用了` : e);
     process.exit(1);
   });
-  server.listen(PORT, HOST, () => console.log(`${new Date().toISOString()} Vibe Learning 已启动：${BASE}/（数据目录 ${ROOT}）`));
+  // 口令在开始监听后再写：这时整个模块已经加载完
+  server.listen(PORT, HOST, () => { writeAppToken(); console.log(`${new Date().toISOString()} Vibe Learning 已启动：${BASE}/（数据目录 ${ROOT}）`); });
 }
 
 async function handle(req, res) {
   // 只认本机地址，挡住借别的网站或 DNS 重绑定来调这个服务
   if (!ALLOWED_HOSTS.includes(req.headers.host)) return json(res, 403, { error: 'host' });
+  // Antigravity 2.0 插件（mcp-server.mjs）取题、交答案：凭数据目录里的口令，不走页面那套 Origin 检查
+  if (req.url.startsWith('/__app/')) return appRoute(req, res);
   if (req.method !== 'GET') {
     if (!ALLOWED_HOSTS.some((h) => req.headers.origin === 'http://' + h)) return json(res, 403, { error: 'origin' });
     if (req.method !== 'DELETE' && !String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: 'type' });
@@ -507,7 +510,8 @@ function runAgent(opts) {
   return run;
 }
 function startAgent(opts) {
-  return agentKind() === 'agy' ? startAgy(opts) : startClaude(opts);
+  const k = agentKind();
+  return k === 'app' ? startApp(opts) : k === 'agy' ? startAgy(opts) : startClaude(opts);
 }
 function startClaude({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
   const env = { ...process.env };
@@ -556,6 +560,71 @@ function startClaude({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => 
   return { done, kill: () => { if (!over) { finish({ error: 'cancelled', text }); child.kill('SIGTERM'); } } };
 }
 
+// ---------- Antigravity 2.0（App）里的原生模式 ----------
+// settings.json 的 "agent": "app"（或 VIBE_LEARNING_AGENT=app）：这里不自己起 AI，而是把题目排进队列。
+// Antigravity 2.0 里开着的 Vibe Learning 面板（app.html，经 mcp-server.mjs）每隔一会儿来取题，
+// 用 ui/message 交给 2.0 自己的 agent；agent 答完调用插件工具 submit_answer，mcp-server.mjs 再把答案 POST 回来。
+// 所以答题的是 2.0 本身，用它的登录和额度，不需要另装 agy。代价：答案是一整段回来的，不再边写边画。
+const APP_TOKEN_FILE = path.join(ROOT, '.app-token');
+let APP_TOKEN = '';
+function writeAppToken() {
+  APP_TOKEN = randomToken();
+  try { fs.mkdirSync(ROOT, { recursive: true }); fs.writeFileSync(APP_TOKEN_FILE, APP_TOKEN, { mode: 0o600 }); } catch (e) { console.error('写不了口令文件', e.message); }
+}
+function randomToken() {
+  const b = new Uint8Array(24);
+  globalThis.crypto.getRandomValues(b);
+  return Buffer.from(b).toString('hex');
+}
+const APP_QUEUE = new Map(); // id -> { id, prompt, cwd, picked, finish, onDelta, timer }
+const APP_PICKUP_MS = 20000;
+const APP_ANSWER_MS = 15 * 60000;
+function startApp({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
+  let settle;
+  const done = new Promise((r) => { settle = r; });
+  let over = false;
+  const id = randomToken().slice(0, 12);
+  const finish = (o) => { if (over) return; over = true; clearTimeout(item.timer); APP_QUEUE.delete(id); settle(o); };
+  const rule = tools === 'none'
+    ? '这次只用你已经知道的回答，不要读写文件、不要上网、不要运行命令。'
+    : '这个学习项目的文件夹是 ' + cwd + '。材料里说的 files/ 就是 ' + path.join(cwd, 'files') + '，只能往那里写；别处只读不写，不要运行命令。';
+  const item = {
+    id, cwd, picked: false, finish, onDelta,
+    prompt: SYSTEM + '\n' + rule + '\n\n' + prompt,
+    timer: setTimeout(() => finish({ error: 'app_not_open', message: 'Antigravity 里的 Vibe Learning 面板没有来取题', text: '' }), APP_PICKUP_MS),
+  };
+  APP_QUEUE.set(id, item);
+  onStatus('等 Antigravity 来答');
+  return { done, kill: () => finish({ error: 'cancelled', text: '' }) };
+}
+async function appRoute(req, res) {
+  const url = new URL(req.url, BASE);
+  if (!APP_TOKEN || req.headers['x-vl-token'] !== APP_TOKEN) return json(res, 403, { error: 'token' });
+  const op = url.pathname.slice('/__app/'.length);
+  if (op === 'next' && req.method === 'GET') {
+    const item = [...APP_QUEUE.values()].find((x) => !x.picked);
+    if (!item) return json(res, 200, { request: null });
+    item.picked = true;
+    clearTimeout(item.timer);
+    item.timer = setTimeout(() => item.finish({ error: 'upstream_error', message: 'Antigravity 太久没交答案', text: '' }), APP_ANSWER_MS);
+    return json(res, 200, { request: { id: item.id, prompt: item.prompt, cwd: item.cwd } });
+  }
+  if ((op === 'answer' || op === 'fail') && req.method === 'POST') {
+    const body = await readBody(req, res);
+    if (body === undefined) return;
+    const item = APP_QUEUE.get(String(body?.id ?? ''));
+    if (!item) return json(res, 404, { error: 'gone' });
+    if (op === 'fail') item.finish({ error: 'upstream_error', message: String(body?.message ?? '').slice(0, 400), text: '' });
+    else {
+      const text = String(body?.text ?? '');
+      if (text) item.onDelta(text);
+      item.finish({ text, model: 'antigravity-app' });
+    }
+    return json(res, 200, { ok: true });
+  }
+  return json(res, 404, { error: 'not_found' });
+}
+
 // ---------- 换成 Antigravity CLI（agy）----------
 // 用哪个 AI：环境变量 VIBE_LEARNING_AGENT 或数据目录 settings.json 的 "agent"（claude | agy）。
 // 都没写：找得到 claude 就用 claude；找不到 claude、找得到 agy（Windows 上常见）就用 agy。
@@ -564,6 +633,7 @@ function startClaude({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => 
 let KIND_CACHE;
 function agentKind() {
   const want = String(process.env.VIBE_LEARNING_AGENT || settings().agent || '').toLowerCase();
+  if (want === 'app' || want === 'antigravity-app') return 'app';
   if (want === 'agy' || want === 'antigravity') return 'agy';
   if (want === 'claude') return 'claude';
   if (KIND_CACHE) return KIND_CACHE;
