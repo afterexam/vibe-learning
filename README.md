@@ -75,12 +75,13 @@ iex ((irm https://raw.githubusercontent.com/afterexam/vibe-learning/main/install
 
 装成 Antigravity 2.0（App，v2.34 以上）的插件，放进 `~/.gemini/config/plugins/vibe-learning/`。不用装 agy，也不用装 Node（2.0 自带）。也可以用 agy 装：`agy plugin install https://github.com/afterexam/vibe-learning`。
 
-- **打开**：左边栏 Plugins 里点 Vibe Learning 整页打开；或者在对话里说「打开 Vibe Learning」「用 Vibe Learning 学 X」，它在侧栏打开。
+- **打开**：在对话里说「打开 Vibe Learning」「用 Vibe Learning 学 X」，它在对话旁的侧栏打开；也可以从侧栏的 **+** 菜单或 **⋯ > Plugins** 手动打开。没有做左边栏整页入口：整页没有所属对话，2.0 不让它把题交给 agent。
+- **迟迟没出字**：右下角会显示「Antigravity 在答 N 道题」。点开左边栏新生成的那个后台对话，看是不是在等你确认权限。
 - **谁来答**：学习页把题目排队，面板取走，用 MCP Apps 的 `ui/message` 交给 2.0 自己的 agent（在同一个项目里另开一个后台对话）；agent 答完调用插件工具 `submit_answer` 交回，学习页显示出来。用的是 2.0 的登录和额度。
 - **第一次**：agent 调用 `submit_answer` 时 2.0 可能会问要不要允许，选「总是允许」。
 - **交回前先检查**：agent 用 `blocks`（每个 JSON 对象一项）交回，不用自己转义；如果用 `text` 交、里面有解析不了的对象（比如图里 SVG 的引号没转义），工具会拒收并告诉它哪里坏了，让它整份重交，免得学习页把整张图静默丢掉。
 - **日志**：数据目录的 `server.log`（排队、取走、交回、超时）和 `mcp.log`（插件这边取题、交答案、被拒的原因）。
-- **和其它用法的区别**：答案是一整段回来的，不再边写边画；面板要开着才有人答（只在浏览器里开学习页会提示「没有人来答」）；每道题会在项目里多一个后台对话。
+- **和其它用法的区别**：答案是一整段回来的，不再边写边画；面板要开着才有人答（没开面板时 60 秒后提示「没有人来答」）；每道题会在项目里多一个后台对话。
 - 原理：`mcp-server.mjs` 是插件的 MCP 服务（`mcp_config.json`），提供面板 `antigravity/app.html`（里面嵌着 `http://127.0.0.1:4178/`）和几个工具；`serve.mjs` 在 `"agent": "app"` 时不自己起 AI，而是排队等面板来取（`/__app/next`、`/__app/answer`，凭数据目录里 `.app-token` 的口令）。
 
 ### 2. 用 agy 命令行在后台回答，在浏览器里用

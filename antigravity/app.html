@@ -72,9 +72,10 @@
     if (polling) return;
     polling = true;
     try {
-      const { request: req } = await tool('next_request');
+      const { request: req, answering } = await tool('next_request');
+      // 状态提示跟着「还在答的题数」走，答完才收起；不再定时清空
+      bar(answering ? 'Antigravity 在答 ' + answering + ' 道题（左边栏的后台对话里）。迟迟没出字，点开那个对话看看是不是在等你确认权限。' : '');
       if (req) {
-        bar('已交给 Antigravity（左边栏多了一个后台对话），等它答……');
         try {
           await request('ui/message', {
             role: 'user',
@@ -85,7 +86,6 @@
         } catch (e) {
           await tool('fail_request', { request_id: req.id, message: String(e.message || e) }).catch(() => {});
         }
-        setTimeout(() => bar(''), 8000);
       }
     } catch (e) { /* 服务重启中，下次再取 */ }
     polling = false;

@@ -105,7 +105,8 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { q: { type: 'string', description: '用户想学的一句话（可选）' } } },
     _meta: {
       ui: { resourceUri: UI_URI, visibility: ['model', 'app'] },
-      'com.google.antigravity/ui': { entrypoints: [{ type: 'aux_pane', title: 'Vibe Learning' }, { type: 'global', title: 'Vibe Learning' }] },
+      // 只开侧栏（aux_pane）：左边栏整页（global）没有所属对话，宿主不给 ui/message，在那里没法提问
+      'com.google.antigravity/ui': { entrypoints: [{ type: 'aux_pane', title: 'Vibe Learning' }] },
     },
   },
   {
@@ -163,7 +164,7 @@ async function callTool(name, args = {}) {
   if (name === 'next_request') {
     const j = await appCall('next');
     if (j.request) log('next_request picked', j.request.id, j.request.prompt.length + ' 字');
-    return text(j.request ? '有一道题' : '没有题', { request: j.request });
+    return text(j.request ? '有一道题' : '没有题', { request: j.request, answering: j.answering || 0 });
   }
   if (name === 'fail_request') {
     log('fail_request', String(args.request_id ?? ''), String(args.message ?? ''));
@@ -176,8 +177,11 @@ async function callTool(name, args = {}) {
     if (Array.isArray(args.blocks) && args.blocks.length) {
       // 结构化交回：每项是对象，这里统一转成一行一个 JSON，不会有漏转义
       const objs = args.blocks.map((b) => (typeof b === 'string' ? tryParse(b) : b));
-      const badAt = objs.findIndex((o) => !o || typeof o !== 'object');
-      if (badAt >= 0) return fail(id, 'blocks 第 ' + (badAt + 1) + ' 项不是 JSON 对象。每一项都要是对象，请改好后整份重交。');
+      const badAt = objs.findIndex((o) => !o || typeof o !== 'object' || Array.isArray(o));
+      if (badAt >= 0) return fail(id, 'blocks 第 ' + (badAt + 1) + ' 项不是 JSON 对象（数组也不行）。每一项都要是对象，请改好后整份重交。');
+      // 图：有 svg 就得是完整的 <svg>…</svg>，半截的学习页画不出来
+      const badSvg = objs.findIndex((o) => typeof o.svg === 'string' && !/^\s*<svg[\s>][\s\S]*<\/svg>\s*$/i.test(o.svg));
+      if (badSvg >= 0) return fail(id, 'blocks 第 ' + (badSvg + 1) + ' 项的 svg 不是完整的 <svg>…</svg>，请补完整后整份重交。');
       t = objs.map((o) => JSON.stringify(o)).join('\n') + '\n';
     } else {
       t = String(args.text ?? '');

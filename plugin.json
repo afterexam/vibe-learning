@@ -2,10 +2,19 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "vibe-learning",
   "displayName": "Vibe Learning",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "问一句，AI 边讲边画一张图讲给你听。学习页嵌在 Antigravity 面板里，由 Antigravity 自己的 agent 回答。",
-  "suggestedPrompts": ["打开 Vibe Learning", "用 Vibe Learning 学一下注意力机制"],
+  "suggestedPrompts": [
+    "打开 Vibe Learning",
+    "用 Vibe Learning 学一下注意力机制"
+  ],
   "repository": "https://github.com/afterexam/vibe-learning",
   "license": "MIT",
-  "keywords": ["learning", "education", "diagram", "mcp-app"]
+  "keywords": [
+    "learning",
+    "education",
+    "diagram",
+    "mcp-app"
+  ],
+  "logo": "assets/logo.svg"
 }

@@ -69,8 +69,14 @@ if ($Mode -eq 'app') {
   $PluginDir = if ($env:VIBE_LEARNING_PLUGIN_DIR) { $env:VIBE_LEARNING_PLUGIN_DIR } else { Join-Path $HOME '.gemini\config\plugins\vibe-learning' }
   Step "装成 Antigravity 插件：$PluginDir"
   $src = Get-Source
-  if (Test-Path $PluginDir) { Remove-Item -Recurse -Force $PluginDir }
+  # 2.0 开着时，插件目录是 MCP 服务的工作目录，Windows 锁着它不让删：先关掉学习页服务，只清空目录里面的东西
+  try {
+    $st = Invoke-RestMethod -TimeoutSec 2 'http://127.0.0.1:4178/__vl'
+    if ($st.app -eq 'vibe-learning' -and $st.pid) { Stop-Process -Id $st.pid -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 500 }
+  } catch { }
   New-Item -ItemType Directory -Force -Path $PluginDir | Out-Null
+  Get-ChildItem $PluginDir -Force | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+  if (Get-ChildItem $PluginDir -Force) { Write-Host '  有些旧文件被占用删不掉，会直接覆盖。装完重启一下 Antigravity 2.0。' -ForegroundColor Yellow }
   Copy-Item -Recurse -Force (Join-Path $src.Path '*') $PluginDir
   if ($src.Temp) { Remove-Item -Recurse -Force $src.Temp }
   $sf = Join-Path $Data 'settings.json'
@@ -81,10 +87,11 @@ if ($Mode -eq 'app') {
 
 装好了。
   · 重启 Antigravity 2.0（或在 Customizations > Installed 里确认 Vibe Learning 已启用）。
-  · 打开：左边栏 Plugins 里点 Vibe Learning 整页打开；或者在对话里说「打开 Vibe Learning」，它会在侧栏打开。
+  · 打开：在对话里说「打开 Vibe Learning」，它在对话旁的侧栏打开（也可以从侧栏的 + 菜单或 ⋯ > Plugins 打开）。
+  · 迟迟没出字：点开左边栏新生成的后台对话，看是不是在等你确认权限。
   · 每问一句，面板会在同一个项目里另开一个后台对话交给 agent 答，答完自动显示在学习页上。
     第一次 agent 调用 submit_answer 时会问你要不要允许，选「总是允许」，以后就不再问。
-  · 面板要开着才有人答；只在浏览器里开学习页、没开面板，会提示「没有人来答」。
+  · 面板要开着才有人答；没开面板，60 秒后会提示「没有人来答」。
   · 学习记录只存在这台电脑上（$Data）。更新：再运行一次安装命令。
 "@
   return
@@ -93,10 +100,8 @@ if ($Mode -eq 'app') {
 # ---------- 1. Antigravity CLI ----------
 Step '检查 Antigravity CLI（agy）'
 $Agy = (Get-Command agy -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-if (-not $Agy) {
-  $c = Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'
-  if (Test-Path $c) { $Agy = $c }
-}
+$AgyPaths = @((Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'), (Join-Path $HOME '.gemini\bin\agy.exe'))
+if (-not $Agy) { $Agy = $AgyPaths | Where-Object { Test-Path $_ } | Select-Object -First 1 }
 if (-not $Agy) {
   # 只装了 Antigravity IDE / App 不够：后台回答要用命令行版 agy（和 IDE 共用同一个 Google 登录）
   Write-Host '  没找到 agy。Antigravity IDE 本身不能被别的程序调用，需要再装一个官方的命令行版 agy。'
@@ -104,9 +109,8 @@ if (-not $Agy) {
   if ($a -match '^[nN]') { Fail '先装好 Antigravity CLI：irm https://antigravity.google/cli/install.ps1 | iex，在终端运行一次 agy 登录，再运行一次。' }
   Invoke-RestMethod 'https://antigravity.google/cli/install.ps1' | Invoke-Expression
   $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
-  $c = Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'
   $Agy = (Get-Command agy -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-  if (-not $Agy -and (Test-Path $c)) { $Agy = $c }
+  if (-not $Agy) { $Agy = $AgyPaths | Where-Object { Test-Path $_ } | Select-Object -First 1 }
   if (-not $Agy) { Fail 'agy 没装上。照 https://antigravity.google/docs/cli/getting-started 装好，再运行一次。' }
   Write-Host '  装好了。接下来会打开 agy 让你登录一次（用和 IDE 一样的 Google 账号），登录完输入 /exit 回来。'
   & $Agy

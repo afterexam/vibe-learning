@@ -578,7 +578,7 @@ function randomToken() {
 }
 const appLog = (...a) => console.log(new Date().toISOString(), 'app', ...a);
 const APP_QUEUE = new Map(); // id -> { id, prompt, cwd, picked, finish, onDelta, timer }
-const APP_PICKUP_MS = 20000;
+const APP_PICKUP_MS = 60000;
 const APP_ANSWER_MS = 15 * 60000;
 function startApp({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
   let settle;
@@ -606,12 +606,14 @@ async function appRoute(req, res) {
   const op = url.pathname.slice('/__app/'.length);
   if (op === 'next' && req.method === 'GET') {
     const item = [...APP_QUEUE.values()].find((x) => !x.picked);
-    if (!item) return json(res, 200, { request: null });
+    // answering：已经交给 agent、还没交回的题数，面板用它决定状态提示什么时候收起
+    const answering = [...APP_QUEUE.values()].filter((x) => x.picked).length;
+    if (!item) return json(res, 200, { request: null, answering });
     item.picked = true;
     appLog('picked', item.id);
     clearTimeout(item.timer);
     item.timer = setTimeout(() => item.finish({ error: 'upstream_error', message: 'Antigravity 太久没交答案', text: '' }), APP_ANSWER_MS);
-    return json(res, 200, { request: { id: item.id, prompt: item.prompt, cwd: item.cwd } });
+    return json(res, 200, { request: { id: item.id, prompt: item.prompt, cwd: item.cwd }, answering: answering + 1 });
   }
   if ((op === 'answer' || op === 'fail') && req.method === 'POST') {
     const body = await readBody(req, res);
@@ -655,13 +657,13 @@ function findOnPath(name) {
   }
   return '';
 }
-// agy 在 Windows 上默认装在 %LOCALAPPDATA%\agy\bin；VIBE_LEARNING_AGY 可以直接指定
+// agy 在 Windows 上装在 %LOCALAPPDATA%\agy\bin 或 %USERPROFILE%\.gemini\bin；VIBE_LEARNING_AGY 可以直接指定
 function findAgy() {
   if (process.env.VIBE_LEARNING_AGY) return process.env.VIBE_LEARNING_AGY;
   const hit = findOnPath('agy');
   if (hit) return hit;
   const extra = process.platform === 'win32'
-    ? [path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'agy', 'bin', 'agy.exe')]
+    ? [path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'agy', 'bin', 'agy.exe'), path.join(os.homedir(), '.gemini', 'bin', 'agy.exe')]
     : [path.join(os.homedir(), '.local', 'bin', 'agy')];
   return extra.find((f) => { try { return fs.statSync(f).isFile(); } catch { return false; } }) || '';
 }
