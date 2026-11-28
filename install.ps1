@@ -1,0 +1,149 @@
+﻿# Vibe Learning：在 Windows 上安装或更新，用 Antigravity CLI（agy）回答。
+#
+#   在 PowerShell 里运行：
+#   iex ((irm https://raw.githubusercontent.com/afterexam/vibe-learning/main/install.ps1) -replace '^\uFEFF')
+#
+# 做的事：
+#   1. 确认装了 Antigravity CLI（agy），并且登录过（在终端运行一次 agy 就会让你登录）
+#   2. 找一个 18 版以上的 Node；没有就下载官方的一份，只放在 %USERPROFILE%\.vibe-learning\_node\，不动系统
+#   3. 把程序放到 %LOCALAPPDATA%\vibe-learning\
+#   4. 在数据目录的 settings.json 里写 "agent": "agy"
+#   5. 问你要不要让它上网查资料（在 agy 的设置里放行 read_url(*)）
+#   6. 桌面放一个「Vibe Learning」快捷方式，打开首页
+# 学习记录在 %USERPROFILE%\.vibe-learning\，更新时不动。
+#
+# 环境变量（平时不用）：VIBE_LEARNING_SOURCE（从本地文件夹装）、VIBE_LEARNING_DIR（装到哪）、VIBE_LEARNING_HOME（数据目录）、
+# VIBE_LEARNING_ALLOW_WEB（1 = 不问，直接放行上网；0 = 不放行）、VIBE_LEARNING_NO_OPEN（1 = 装完不打开）
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+function Step($m) { Write-Host "`n> $m" -ForegroundColor Cyan }
+function Fail($m) { Write-Host "`n没装好：$m" -ForegroundColor Red; throw $m }
+$Utf8 = New-Object System.Text.UTF8Encoding($false)
+function Read-JsonFile($f) {
+  if (Test-Path $f) {
+    try { $o = ((Get-Content -Raw -Encoding UTF8 $f) -replace '^\uFEFF', '') | ConvertFrom-Json; if ($o -is [PSCustomObject]) { return $o } } catch { }
+  }
+  return New-Object PSObject
+}
+function Write-JsonFile($f, $o) {
+  New-Item -ItemType Directory -Force -Path (Split-Path $f) | Out-Null
+  [IO.File]::WriteAllText($f, ($o | ConvertTo-Json -Depth 20), $Utf8)
+}
+function Set-Prop($o, $k, $v) {
+  if ($o.PSObject.Properties[$k]) { $o.$k = $v } else { $o | Add-Member -NotePropertyName $k -NotePropertyValue $v }
+}
+
+$Repo = 'afterexam/vibe-learning'
+$Branch = 'main'
+$Dir = if ($env:VIBE_LEARNING_DIR) { $env:VIBE_LEARNING_DIR } else { Join-Path $env:LOCALAPPDATA 'vibe-learning' }
+$Data = if ($env:VIBE_LEARNING_HOME) { $env:VIBE_LEARNING_HOME } else { Join-Path $HOME '.vibe-learning' }
+
+# ---------- 1. Antigravity CLI ----------
+Step '检查 Antigravity CLI（agy）'
+$Agy = (Get-Command agy -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+if (-not $Agy) {
+  $c = Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'
+  if (Test-Path $c) { $Agy = $c }
+}
+if (-not $Agy) { Fail '找不到 agy。先装好 Antigravity CLI 并在终端运行一次 agy 登录（https://antigravity.google/docs/cli/getting-started），再运行一次。' }
+Write-Host "  找到了：$Agy"
+
+# ---------- 2. Node ----------
+Step '找 Node（18 版以上）'
+$Node = $null
+$n = Get-Command node -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($n) {
+  $v = (& $n.Source -v) -replace '^v', ''
+  if ([int]($v.Split('.')[0]) -ge 18) { $Node = $n.Source }
+}
+$Own = Join-Path $Data '_node\node.exe'
+if (-not $Node -and (Test-Path $Own)) { $Node = $Own }
+if (-not $Node) {
+  Write-Host '  没有合适的 Node，下载一份只给 Vibe Learning 用的……'
+  $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+  $idx = Invoke-RestMethod 'https://nodejs.org/dist/index.json'
+  $ver = ($idx | Where-Object { $_.version -like 'v22.*' } | Select-Object -First 1).version
+  $zip = Join-Path $env:TEMP "node-$ver-win-$arch.zip"
+  Invoke-WebRequest "https://nodejs.org/dist/$ver/node-$ver-win-$arch.zip" -OutFile $zip
+  $tmp = Join-Path $env:TEMP ('vl-node-' + [guid]::NewGuid())
+  Expand-Archive $zip -DestinationPath $tmp
+  $dst = Join-Path $Data '_node'
+  if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
+  New-Item -ItemType Directory -Force -Path $Data | Out-Null
+  Move-Item (Get-ChildItem $tmp | Select-Object -First 1).FullName $dst
+  Remove-Item -Force $zip; Remove-Item -Recurse -Force $tmp
+  $Node = $Own
+}
+Write-Host "  用这个：$Node"
+
+# ---------- 3. 程序 ----------
+Step "把程序放到 $Dir"
+if ($env:VIBE_LEARNING_SOURCE) {
+  $src = $env:VIBE_LEARNING_SOURCE
+} else {
+  $zip = Join-Path $env:TEMP 'vibe-learning.zip'
+  Invoke-WebRequest "https://codeload.github.com/$Repo/zip/refs/heads/$Branch" -OutFile $zip
+  $tmp = Join-Path $env:TEMP ('vl-src-' + [guid]::NewGuid())
+  Expand-Archive $zip -DestinationPath $tmp
+  $src = (Get-ChildItem $tmp | Select-Object -First 1).FullName
+}
+New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+Get-ChildItem $Dir -Force | Where-Object { $_.Name -ne 'local' } | Remove-Item -Recurse -Force
+Copy-Item -Recurse -Force (Join-Path $src '*') $Dir
+if (-not $env:VIBE_LEARNING_SOURCE) { Remove-Item -Force $zip; Remove-Item -Recurse -Force $tmp }
+
+# ---------- 4. 用 agy 回答 ----------
+Step '设成用 Antigravity 回答'
+$sf = Join-Path $Data 'settings.json'
+$s = Read-JsonFile $sf
+Set-Prop $s 'agent' 'agy'
+Write-JsonFile $sf $s
+Write-Host "  写进了 $sf"
+
+# ---------- 5. 上网查资料 ----------
+$agyCfg = Join-Path $HOME '.gemini\antigravity-cli\settings.json'
+$allow = $env:VIBE_LEARNING_ALLOW_WEB
+if (-not $allow) {
+  Write-Host "`nagy 在后台回答时没人点「允许」，所以默认上不了网，只能凭自己知道的讲。"
+  Write-Host "放行以后，agy 在任何地方读网页都不再问你（会改 $agyCfg）。"
+  $a = Read-Host '要让它能上网查资料吗？(y/N)'
+  $allow = if ($a -match '^[yY]') { '1' } else { '0' }
+}
+if ($allow -eq '1') {
+  $g = Read-JsonFile $agyCfg
+  if (-not $g.PSObject.Properties['permissions']) { Set-Prop $g 'permissions' (New-Object PSObject) }
+  $list = @()
+  if ($g.permissions.PSObject.Properties['allow']) { $list = @($g.permissions.allow) }
+  if ($list -notcontains 'read_url(*)') { $list += 'read_url(*)' }
+  Set-Prop $g.permissions 'allow' $list
+  Write-JsonFile $agyCfg $g
+  Write-Host "  已放行 read_url(*)。想收回，从 $agyCfg 的 permissions.allow 里删掉它。"
+}
+
+# ---------- 6. 快捷方式，打开 ----------
+Step '桌面放快捷方式'
+$desk = [Environment]::GetFolderPath('Desktop')
+$lnk = Join-Path $desk 'Vibe Learning.lnk'
+$sh = New-Object -ComObject WScript.Shell
+$sc = $sh.CreateShortcut($lnk)
+$sc.TargetPath = $Node
+$sc.Arguments = '"' + (Join-Path $Dir 'serve.mjs') + '"'
+$sc.WorkingDirectory = $Dir
+$sc.WindowStyle = 7
+$sc.Description = 'Vibe Learning'
+$sc.Save()
+Write-Host "  $lnk"
+
+if ($env:VIBE_LEARNING_NO_OPEN -ne '1') { & $Node (Join-Path $Dir 'serve.mjs') }
+
+Write-Host @"
+
+装好了。
+  · 打开：双击桌面上的「Vibe Learning」，浏览器里会开 http://127.0.0.1:4178/
+  · 回答用的是你自己 Antigravity CLI（agy）的登录和额度，一个回答一般要一两分钟。
+  · 学习记录只存在这台电脑上（$Data）。
+  · 更新：再运行一次安装命令。关掉服务：& "$Node" "$Dir\serve.mjs" stop
+"@

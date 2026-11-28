@@ -22,7 +22,7 @@ const APP = path.join(APP_DIR, NAME + '.app');
 const notes = [];
 
 if (process.platform !== 'darwin') {
-  console.error('Vibe Learning 目前只支持 Mac。');
+  console.error(process.platform === 'win32' ? 'Windows 上请用 install.ps1 安装（用 Antigravity CLI 回答），见 README「在 Windows 上用 Antigravity」。' : 'Vibe Learning 目前只支持 Mac 和 Windows。');
   process.exit(1);
 }
 

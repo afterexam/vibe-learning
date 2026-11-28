@@ -616,6 +616,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     prompt_too_large: '这次带的材料太长了。换个更具体的问题试试。',
     network: '连不上 Claude。先看看终端里的 Claude Code 能不能用；上网要开代理的话，打开代理再问一次。',
     upstream_error: '连接中断了。再问一次试试。',
+    // 用 Antigravity CLI（agy）回答时的几种
+    no_cli_agy: '这台电脑上找不到 agy 命令。装好 Antigravity CLI（agy）后，重新打开学习页。',
+    session_expired_agy: 'Antigravity CLI 没有登录。在终端运行 agy 登录一次，再回来问。',
+    rate_limited_agy: 'Antigravity 的额度到上限了，或者它现在太忙。过一会儿再试。',
+    network_agy: '连不上 Antigravity。先看看终端里的 agy 能不能用；上网要开代理的话，打开代理再问一次。',
   };
 
   const SVG_NS = 'http://www.w3.org/2000/svg';

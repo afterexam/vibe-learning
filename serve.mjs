@@ -73,7 +73,7 @@ async function open(slug) {
   if (!st) {
     fs.mkdirSync(ROOT, { recursive: true });
     const log = fs.openSync(LOG_FILE, 'a');
-    spawn(process.execPath, [SELF, 'run'], { detached: true, stdio: ['ignore', log, log] }).unref();
+    spawn(process.execPath, [SELF, 'run'], { detached: true, windowsHide: true, stdio: ['ignore', log, log] }).unref();
     for (let i = 0; i < 50 && !st; i++) {
       await sleep(100);
       st = await status();
@@ -84,7 +84,8 @@ async function open(slug) {
     }
   }
   const url = BASE + '/' + (slug ? slug + '/' : '');
-  execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], () => {});
+  if (process.platform === 'win32') execFile('cmd', ['/c', 'start', '""', url], { windowsHide: true }, () => {});
+  else execFile(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], () => {});
   console.log(`Vibe Learning：${url}`);
 }
 
@@ -487,7 +488,7 @@ function sourceDirs(cwd) {
   const topic = readJson(path.join(cwd, 'topic.json'));
   const out = new Set();
   for (const s of Array.isArray(topic?.sources) ? topic.sources : []) {
-    const p = typeof s?.path === 'string' ? s.path.replace(/^~(?=\/|$)/, os.homedir()) : '';
+    const p = typeof s?.path === 'string' ? s.path.replace(/^~(?=[\\/]|$)/, os.homedir()) : '';
     if (!p || !path.isAbsolute(p)) continue;
     try { out.add(fs.statSync(p).isDirectory() ? p : path.dirname(p)); } catch { /* 不在了 */ }
   }
@@ -505,7 +506,10 @@ function runAgent(opts) {
   run.done.then(() => { set.delete(run); if (!set.size && RUNS.get(opts.cwd) === set) RUNS.delete(opts.cwd); });
   return run;
 }
-function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
+function startAgent(opts) {
+  return agentKind() === 'agy' ? startAgy(opts) : startClaude(opts);
+}
+function startClaude({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
   const env = { ...process.env };
   for (const k of SESSION_ENV) delete env[k];
   const t = CLAUDE_TOOLS[tools];
@@ -550,6 +554,121 @@ function startAgent({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {
     finish(text ? { text, model: CLAUDE_MODEL } : { error: errorCode(stderr), message: stderr.trim().slice(-400), text });
   });
   return { done, kill: () => { if (!over) { finish({ error: 'cancelled', text }); child.kill('SIGTERM'); } } };
+}
+
+// ---------- 换成 Antigravity CLI（agy）----------
+// 用哪个 AI：环境变量 VIBE_LEARNING_AGENT 或数据目录 settings.json 的 "agent"（claude | agy）。
+// 都没写：找得到 claude 就用 claude；找不到 claude、找得到 agy（Windows 上常见）就用 agy。
+// agy 的无头模式：--input-format stream-json 从 stdin 收一条 {"event":"user",...}，
+// --output-format stream-json 一行一个事件（init、step_update、result），见 https://antigravity.google/docs/cli/headless
+let KIND_CACHE;
+function agentKind() {
+  const want = String(process.env.VIBE_LEARNING_AGENT || settings().agent || '').toLowerCase();
+  if (want === 'agy' || want === 'antigravity') return 'agy';
+  if (want === 'claude') return 'claude';
+  if (KIND_CACHE) return KIND_CACHE;
+  KIND_CACHE = findOnPath('claude') ? 'claude' : findAgy() ? 'agy' : 'claude';
+  return KIND_CACHE;
+}
+function findOnPath(name) {
+  const exts = process.platform === 'win32' ? (process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean) : [''];
+  for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    for (const e of exts) {
+      const f = path.join(dir, name + e.toLowerCase());
+      try { if (fs.statSync(f).isFile()) return f; } catch { /* 没有 */ }
+    }
+  }
+  return '';
+}
+// agy 在 Windows 上默认装在 %LOCALAPPDATA%\agy\bin；VIBE_LEARNING_AGY 可以直接指定
+function findAgy() {
+  if (process.env.VIBE_LEARNING_AGY) return process.env.VIBE_LEARNING_AGY;
+  const hit = findOnPath('agy');
+  if (hit) return hit;
+  const extra = process.platform === 'win32'
+    ? [path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'agy', 'bin', 'agy.exe')]
+    : [path.join(os.homedir(), '.local', 'bin', 'agy')];
+  return extra.find((f) => { try { return fs.statSync(f).isFile(); } catch { return false; } }) || '';
+}
+// 可选：VIBE_LEARNING_AGY_MODEL（agy models 里的名字）、VIBE_LEARNING_AGY_EFFORT（low…max，看模型）。不写就用 agy 自己的默认
+// 权限：agy 没有按次给工具白名单的参数，只能用 --mode 和 ~/.gemini/antigravity-cli/settings.json 的 permissions。
+//   · 一律 --mode accept-edits：工作目录（这个项目的文件夹）里的读写自动放行；命令要审批，无头模式下没人批，就被拒（不能运行命令）。
+//   · 上网（read_url）默认也要审批，会被拒。想让它能上网查，在 agy 的 settings.json 的 permissions.allow 里加 "read_url(*)"（install.ps1 -AllowWeb 会加）。
+//   · 和 Claude 版的区别：agy 能写整个项目文件夹，不只是 files/；readAnywhere 要在 agy 设置里开 allowNonWorkspaceAccess。回答格式里仍要求只写 files/。
+function startAgy({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
+  const bin = findAgy();
+  let text = '';
+  let stderr = '';
+  let settle;
+  const done = new Promise((r) => { settle = r; });
+  let over = false;
+  const finish = (o) => { if (!over) { over = true; settle(o); } };
+  if (!bin) { finish({ error: 'no_cli_agy', message: 'agy not found', text }); return { done, kill: () => {} }; }
+  const t = CLAUDE_TOOLS[tools];
+  const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode', 'accept-edits', '--disable-slash-commands'];
+  if (t) for (const d of sourceDirs(cwd)) args.push('--add-dir', d);
+  if (process.env.VIBE_LEARNING_AGY_MODEL) args.push('--model', process.env.VIBE_LEARNING_AGY_MODEL);
+  if (process.env.VIBE_LEARNING_AGY_EFFORT) args.push('--effort', process.env.VIBE_LEARNING_AGY_EFFORT);
+  // .cmd/.bat 只能经过 shell 起；参数都是上面固定的字面量和本机路径，加引号
+  const viaShell = /\.(cmd|bat)$/i.test(bin);
+  const q = (a) => (viaShell && /[\s"&|<>^]/.test(a) ? '"' + a.replace(/"/g, '""') + '"' : a);
+  const child = spawn(viaShell ? '"' + bin + '"' : bin, viaShell ? args.map(q) : args, { cwd, env: { ...process.env }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: viaShell });
+  const sys = SYSTEM + (t ? '\n（你只该往这个项目的 files/ 里写东西，别处不要写；不要运行命令。）' : '\n（这次不要读写文件、不要运行命令。）');
+  child.on('error', (e) => finish({ error: e.code === 'ENOENT' ? 'no_cli_agy' : 'upstream_error', message: e.message, text }));
+  child.stdin.on('error', () => {});
+  // 一条用户消息，写完就关 stdin：agy 答完这一轮就退出
+  child.stdin.end(JSON.stringify({ event: 'user', message: { content: sys + '\n\n' + prompt } }) + '\n');
+  child.stderr.on('data', (b) => { stderr = (stderr + b).slice(-4000); });
+  const seenTool = new Set();
+  readline.createInterface({ input: child.stdout }).on('line', (line) => {
+    let o;
+    try { o = JSON.parse(line); } catch { return; }
+    if (o.event === 'step_update') {
+      const s = o.step_update ?? {};
+      if (s.step_type === 'agent_response' && typeof s.text_delta === 'string' && s.text_delta) {
+        text += s.text_delta;
+        if (!over) onDelta(s.text_delta);
+      } else if (s.step_type === 'tool' && !seenTool.has(s.step_index)) {
+        seenTool.add(s.step_index);
+        // 它去查资料了：之前说的话作废（和 Claude 版一样）
+        text = '';
+        if (!over) onStatus(agyToolStatus(s.tool_name || s.tool_info?.name, s.tool_info?.parameters));
+      }
+    } else if (o.event === 'result') {
+      const r = o.result ?? {};
+      if (r.status === 'SUCCESS') finish({ text: typeof r.response === 'string' && r.response ? r.response : text, model: 'agy' + (process.env.VIBE_LEARNING_AGY_MODEL ? ':' + process.env.VIBE_LEARNING_AGY_MODEL : '') });
+      else if (r.status === 'CANCELED' || r.status === 'INTERRUPTED') finish({ error: 'cancelled', text });
+      else finish({ error: agyErrorCode(r.error ?? r.status), message: String(r.error ?? r.status ?? '').slice(0, 400), text });
+    }
+  });
+  child.on('close', () => {
+    if (stderr.trim()) console.error(new Date().toISOString(), 'agy：', stderr.trim().slice(-800));
+    if (over) return;
+    finish(text ? { text, model: 'agy' } : { error: agyErrorCode(stderr), message: stderr.trim().slice(-400), text });
+  });
+  return { done, kill: () => { if (!over) { finish({ error: 'cancelled', text }); child.kill(); } } };
+}
+function agyErrorCode(msg) {
+  const s = String(msg ?? '');
+  if (/authentication required|not (signed|logged) in|sign ?in|login|unauthenticated|401/i.test(s)) return 'session_expired_agy';
+  if (/quota|credit|rate.?limit|resource.?exhausted|429|503|overloaded/i.test(s)) return 'rate_limited_agy';
+  const c = errorCode(s);
+  return c === 'network' ? 'network_agy' : c;
+}
+function agyToolStatus(name, p) {
+  const i = p ?? {};
+  const pick = (...k) => { for (const x of k) if (i[x] != null) return i[x]; return ''; };
+  const base = (f) => String(f ?? '').split(/[\\/]/).filter(Boolean).pop() ?? '';
+  const cut = (v) => { const t = String(v ?? ''); return t.length > 40 ? t.slice(0, 40) + '…' : t; };
+  const n = String(name ?? '').toLowerCase();
+  if (/search_web|web_search|google_search/.test(n)) return '在网上搜「' + cut(pick('query', 'Query')) + '」';
+  if (/read_url|url|fetch|browser/.test(n)) { try { return '在看网页 ' + new URL(pick('url', 'Url', 'URL')).host; } catch { return '在看网页'; } }
+  if (/write|edit|replace/.test(n)) return '在存 ' + base(pick('TargetFile', 'file_path', 'path', 'AbsolutePath'));
+  if (/grep|search/.test(n)) return '在搜「' + cut(pick('Query', 'query', 'pattern', 'Pattern')) + '」';
+  if (/find|list|glob/.test(n)) return '在找文件';
+  if (/view|read/.test(n)) return '在读 ' + base(pick('AbsolutePath', 'file_path', 'path', 'TargetFile'));
+  return '在查资料';
 }
 
 function toolStatus(name, input) {

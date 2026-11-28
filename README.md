@@ -54,16 +54,37 @@ curl -fsSL https://raw.githubusercontent.com/Tasihi89/vibe-learning/main/install
 - **花的是你 Claude Code 的额度**。每个回答都用 Opus 认真想，一个回答一般要一两分钟，比平时聊天花得多。
 - **学习记录**存在 `~/.vibe-learning/`，只在你的电脑上。
 - **AI 能碰什么**：能上网查资料；只读得到每个学习项目自己的文件夹；只能往项目的 `files/` 里存东西；不能运行命令。想让它讲你电脑上的代码、软件，在 Claude Code 里说「让 Vibe Learning 能读我电脑上的文件」（会先跟你说清楚风险）。
-- 目前只支持 Mac，页面和回答都是中文。
+- 支持 Mac（Claude Code）和 Windows（Antigravity CLI），页面和回答都是中文。
 
 ## 更新和卸载
 
 - **更新**：在 Claude Code 里说「更新 Vibe Learning」，或者再运行一次上面那行安装命令。学习记录不动。
 - **卸载**：在 Claude Code 里说「卸载 Vibe Learning」。
 
+## 在 Windows 上用 Antigravity
+
+Windows 上可以不用 Claude Code，改用 Google 的 [Antigravity CLI](https://antigravity.google/docs/cli/headless)（`agy` 命令）回答。
+
+1. 装好 Antigravity CLI，在终端运行一次 `agy`，照提示登录。
+2. 打开 PowerShell，粘贴这一行，按回车：
+
+```
+iex ((irm https://raw.githubusercontent.com/afterexam/vibe-learning/main/install.ps1) -replace '^\uFEFF')
+```
+
+它会找 Node（没有就下载一份只给它用的）、把程序放到 `%LOCALAPPDATA%\vibe-learning\`、在数据目录的 `settings.json` 里写 `"agent": "agy"`、桌面放一个「Vibe Learning」快捷方式、打开首页。中途会问你要不要让它上网查资料。
+
+和 Mac + Claude Code 版的区别：
+
+- **上网**：`agy` 在后台回答时没人点「允许」，要审批的操作会被直接拒掉。读网页默认要审批，所以不放行就上不了网。安装时答 `y`，会在 `~/.gemini/antigravity-cli/settings.json` 的 `permissions.allow` 里加 `read_url(*)`，这是 agy 的全局设置，在别处用 agy 读网页也不再问你。
+- **能写哪里**：用 `--mode accept-edits` 运行，项目文件夹里的文件它都能写，不只是 `files/`（回答格式里仍要求它只写 `files/`）。运行命令要审批，所以一律被拒。
+- **读整台电脑**：`readAnywhere` 对 agy 不起作用；要在 agy 的设置里开 `allowNonWorkspaceAccess`。
+- **模型**：默认用 agy 自己设的模型。想指定，设环境变量 `VIBE_LEARNING_AGY_MODEL`（`agy models` 里的名字）和 `VIBE_LEARNING_AGY_EFFORT`（low…max）。
+- 在 Mac 上也能用 agy：数据目录 `settings.json` 里写 `"agent": "agy"`，或设 `VIBE_LEARNING_AGENT=agy`。
+
 ## 想用 Codex 或别的 AI
 
-现在只支持 Claude Code。整个程序只有一处在调用 Claude：`serve.mjs` 里的 `startAgent()`。想换成 Codex 或别的命令行 AI，把这个仓库交给你的 AI，让它先读 `AGENTS.md` 的「换成别的 AI」，照着改这一个函数就行。
+现在支持 Claude Code 和 Antigravity CLI（`agy`）。整个程序只有一处在调用 AI：`serve.mjs` 里的 `startAgent()`，它按设置分给 `startClaude()` 或 `startAgy()`。想换成 Codex 或别的命令行 AI，把这个仓库交给你的 AI，让它先读 `AGENTS.md` 的「换成别的 AI」，照着改这一个函数就行。
 
 ## 它是怎么运转的
 
