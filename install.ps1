@@ -48,7 +48,20 @@ if (-not $Agy) {
   $c = Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'
   if (Test-Path $c) { $Agy = $c }
 }
-if (-not $Agy) { Fail '找不到 agy。先装好 Antigravity CLI 并在终端运行一次 agy 登录（https://antigravity.google/docs/cli/getting-started），再运行一次。' }
+if (-not $Agy) {
+  # 只装了 Antigravity IDE / App 不够：后台回答要用命令行版 agy（和 IDE 共用同一个 Google 登录）
+  Write-Host '  没找到 agy。Antigravity IDE 本身不能被别的程序调用，需要再装一个官方的命令行版 agy。'
+  $a = Read-Host '  现在用官方安装命令装 agy 吗？(Y/n)'
+  if ($a -match '^[nN]') { Fail '先装好 Antigravity CLI：irm https://antigravity.google/cli/install.ps1 | iex，在终端运行一次 agy 登录，再运行一次。' }
+  Invoke-RestMethod 'https://antigravity.google/cli/install.ps1' | Invoke-Expression
+  $env:Path = [Environment]::GetEnvironmentVariable('Path', 'User') + ';' + [Environment]::GetEnvironmentVariable('Path', 'Machine')
+  $c = Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe'
+  $Agy = (Get-Command agy -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+  if (-not $Agy -and (Test-Path $c)) { $Agy = $c }
+  if (-not $Agy) { Fail 'agy 没装上。照 https://antigravity.google/docs/cli/getting-started 装好，再运行一次。' }
+  Write-Host '  装好了。接下来会打开 agy 让你登录一次（用和 IDE 一样的 Google 账号），登录完输入 /exit 回来。'
+  & $Agy
+}
 Write-Host "  找到了：$Agy"
 
 # ---------- 2. Node ----------

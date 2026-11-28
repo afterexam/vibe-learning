@@ -65,7 +65,7 @@ curl -fsSL https://raw.githubusercontent.com/Tasihi89/vibe-learning/main/install
 
 Windows 上可以不用 Claude Code，改用 Google 的 [Antigravity CLI](https://antigravity.google/docs/cli/headless)（`agy` 命令）回答。
 
-1. 装好 Antigravity CLI，在终端运行一次 `agy`，照提示登录。
+1. 只装了 Antigravity IDE 不够：IDE 不能被别的程序调用，后台回答要用命令行版 `agy`（和 IDE 用同一个 Google 账号登录）。没装的话，下面的安装命令会问你要不要用官方命令装上（`irm https://antigravity.google/cli/install.ps1 | iex`），装完让你登录一次。
 2. 打开 PowerShell，粘贴这一行，按回车：
 
 ```
