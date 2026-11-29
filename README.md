@@ -97,6 +97,18 @@ Antigravity IDE 本身不能被别的程序调用，这种用法要装官方命�
 
 两种用法用数据目录 `settings.json` 的 `agent`（`app` | `agy` | `claude`）切换，学习记录是同一份。注意：在 2.0 里打开面板会把它设成 `app`。
 
+## 接 OpenAI 兼容接口（自建反代、OpenRouter 等）
+
+数据目录 `settings.json` 写：
+
+```
+{ "agent": "openai", "openai": { "base": "http://127.0.0.1:5002/v1", "model": "模型名", "key": "可不填" } }
+```
+
+或用环境变量 `VIBE_LEARNING_OPENAI_BASE` / `_MODEL` / `_KEY`。这种方式没有工具：不上网、不读写文件，只凭模型自己知道的回答，回答边写边画。
+
+放到服务器上给手机访问：设 `VIBE_LEARNING_LISTEN=0.0.0.0` 和 `VIBE_LEARNING_PUBLIC_HOST=你的域名`（不带协议，页面走 https），前面一定要有带口令或登录的代理，服务本身不做登录。
+
 ## 想用 Codex 或别的 AI
 
 现在支持 Claude Code 和 Antigravity CLI（`agy`）。整个程序只有一处在调用 AI：`serve.mjs` 里的 `startAgent()`，它按设置分给 `startClaude()`、`startAgy()` 或 `startApp()`（Antigravity 2.0 插件）。想换成 Codex 或别的命令行 AI，把这个仓库交给你的 AI，让它先读 `AGENTS.md` 的「换成别的 AI」，照着改这一个函数就行。

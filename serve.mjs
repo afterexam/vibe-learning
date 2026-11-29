@@ -23,7 +23,12 @@ const ROOT = process.env.VIBE_LEARNING_HOME || process.env.VISUAL_LEARNING_HOME 
 const PORT = Number(process.env.VIBE_LEARNING_PORT || process.env.VISUAL_LEARNING_PORT) || 4178;
 const HOST = '127.0.0.1';
 const BASE = `http://${HOST}:${PORT}`;
-const ALLOWED_HOSTS = [`${HOST}:${PORT}`, `localhost:${PORT}`];
+// 放到服务器上给别处访问（比如 InstaBox 公开端口）：VIBE_LEARNING_LISTEN 设监听地址（如 0.0.0.0），
+// VIBE_LEARNING_PUBLIC_HOST 设对外的域名（不带协议）。这时页面走 https，访问控制交给前面的代理（比如带口令的私有端口）
+const LISTEN = process.env.VIBE_LEARNING_LISTEN || HOST;
+const PUBLIC_HOST = String(process.env.VIBE_LEARNING_PUBLIC_HOST || '').trim().toLowerCase();
+const ALLOWED_HOSTS = [`${HOST}:${PORT}`, `localhost:${PORT}`, ...(PUBLIC_HOST ? [PUBLIC_HOST] : [])];
+const ALLOWED_ORIGINS = [`http://${HOST}:${PORT}`, `http://localhost:${PORT}`, ...(PUBLIC_HOST ? ['https://' + PUBLIC_HOST] : [])];
 const LOG_FILE = path.join(ROOT, 'server.log');
 const SELF = fileURLToPath(import.meta.url);
 const APP = 'vibe-learning';
@@ -114,7 +119,7 @@ function serve() {
     process.exit(1);
   });
   // 口令在开始监听后再写：这时整个模块已经加载完
-  server.listen(PORT, HOST, () => { writeAppToken(); console.log(`${new Date().toISOString()} Vibe Learning 已启动：${BASE}/（数据目录 ${ROOT}）`); });
+  server.listen(PORT, LISTEN, () => { writeAppToken(); console.log(`${new Date().toISOString()} Vibe Learning 已启动：${BASE}/（数据目录 ${ROOT}）`); });
 }
 
 async function handle(req, res) {
@@ -123,7 +128,7 @@ async function handle(req, res) {
   // Antigravity 2.0 插件（mcp-server.mjs）取题、交答案：凭数据目录里的口令，不走页面那套 Origin 检查
   if (req.url.startsWith('/__app/')) return appRoute(req, res);
   if (req.method !== 'GET') {
-    if (!ALLOWED_HOSTS.some((h) => req.headers.origin === 'http://' + h)) return json(res, 403, { error: 'origin' });
+    if (!ALLOWED_ORIGINS.includes(req.headers.origin)) return json(res, 403, { error: 'origin' });
     if (req.method !== 'DELETE' && !String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: 'type' });
   }
   const url = new URL(req.url, BASE);
@@ -511,7 +516,7 @@ function runAgent(opts) {
 }
 function startAgent(opts) {
   const k = agentKind();
-  return k === 'app' ? startApp(opts) : k === 'agy' ? startAgy(opts) : startClaude(opts);
+  return k === 'app' ? startApp(opts) : k === 'agy' ? startAgy(opts) : k === 'openai' ? startOpenAI(opts) : startClaude(opts);
 }
 function startClaude({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
   const env = { ...process.env };
@@ -659,6 +664,77 @@ async function appRoute(req, res) {
   return json(res, 404, { error: 'not_found' });
 }
 
+// ---------- OpenAI 兼容接口（"agent": "openai"）----------
+// 任何 /v1/chat/completions 兼容的服务都能用：自建反代（比如武大 DeepSeek 反代）、OpenRouter、各家官方 API。
+// 设置：数据目录 settings.json 的 "openai": { "base": "http://127.0.0.1:5002/v1", "model": "deepseek", "key": "..." }，
+// 或环境变量 VIBE_LEARNING_OPENAI_BASE / _MODEL / _KEY。没有工具：不上网、不读写文件，只凭模型自己知道的回答。
+function openaiConf() {
+  const o = settings().openai || {};
+  return {
+    base: String(process.env.VIBE_LEARNING_OPENAI_BASE || o.base || '').replace(/\/+$/, ''),
+    model: String(process.env.VIBE_LEARNING_OPENAI_MODEL || o.model || ''),
+    key: String(process.env.VIBE_LEARNING_OPENAI_KEY || o.key || ''),
+  };
+}
+function startOpenAI({ prompt, onDelta = () => {}, onStatus = () => {} }) {
+  const conf = openaiConf();
+  const ctl = new AbortController();
+  let killed = false;
+  const done = (async () => {
+    if (!conf.base) return { error: 'no_cli', message: '没有设置 OpenAI 兼容接口的地址（settings.json 的 openai.base）', text: '' };
+    let text = '';
+    try {
+      onStatus('在想');
+      const r = await fetch(conf.base + '/chat/completions', {
+        method: 'POST',
+        signal: ctl.signal,
+        headers: { 'Content-Type': 'application/json', ...(conf.key ? { Authorization: 'Bearer ' + conf.key } : {}) },
+        body: JSON.stringify({
+          model: conf.model || undefined,
+          stream: true,
+          messages: [
+            { role: 'system', content: SYSTEM + '\n这次没有任何工具：不能上网、不能读写文件，只用你已经知道的回答；材料里要你写文件或输出 saved 的，都跳过。' },
+            { role: 'user', content: prompt },
+          ],
+        }),
+      });
+      if (!r.ok || !r.body) {
+        const body = await r.text().catch(() => '');
+        return { error: r.status === 401 || r.status === 403 ? 'session_expired' : r.status === 429 ? 'rate_limited' : errorCode(body), message: 'HTTP ' + r.status + ' ' + body.slice(0, 300), text: '' };
+      }
+      const dec = new TextDecoder();
+      let buf = '';
+      let started = false;
+      for await (const chunk of r.body) {
+        buf += dec.decode(chunk, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i).trim();
+          buf = buf.slice(i + 1);
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (data === '[DONE]') continue;
+          let m;
+          try { m = JSON.parse(data); } catch { continue; }
+          if (m.error) return { error: errorCode(m.error.message || JSON.stringify(m.error)), message: String(m.error.message || ''), text };
+          const d = m.choices && m.choices[0] && m.choices[0].delta;
+          const piece = d && typeof d.content === 'string' ? d.content : '';
+          if (!piece) continue;
+          // 先流出思考过程的接口（reasoning_content）不显示；正文第一段到了再清掉「在想」
+          if (!started) { started = true; onStatus('', true); }
+          text += piece;
+          onDelta(piece);
+        }
+      }
+      return { text, model: conf.model || 'openai' };
+    } catch (e) {
+      if (killed) return { error: 'cancelled', text };
+      return { error: errorCode(e && (e.cause?.code || e.message)), message: String(e && e.message || e), text };
+    }
+  })();
+  return { done, kill: () => { killed = true; ctl.abort(); } };
+}
+
 // ---------- 换成 Antigravity CLI（agy）----------
 // 用哪个 AI：环境变量 VIBE_LEARNING_AGENT 或数据目录 settings.json 的 "agent"（claude | agy）。
 // 都没写：找得到 claude 就用 claude；找不到 claude、找得到 agy（Windows 上常见）就用 agy。
@@ -670,6 +746,7 @@ function agentKind() {
   if (want === 'app' || want === 'antigravity-app') return 'app';
   if (want === 'agy' || want === 'antigravity') return 'agy';
   if (want === 'claude') return 'claude';
+  if (want === 'openai' || want === 'api') return 'openai';
   if (KIND_CACHE) return KIND_CACHE;
   KIND_CACHE = findOnPath('claude') ? 'claude' : findAgy() ? 'agy' : 'claude';
   return KIND_CACHE;
