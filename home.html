@@ -65,6 +65,11 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .send:active { transform: scale(.94); }
 #q:placeholder-shown ~ .send, .send:disabled { background: color-mix(in srgb, var(--ink-3) 28%, var(--paper)); color: var(--sheet); cursor: default; transform: none; }
 .status { margin: 10px 4px 0; color: var(--ink-3); font-size: 13px; }
+/* 两种回答模式：深度思考 / 快速。只有一个模式时不显示 */
+.modes { display: flex; gap: 8px; margin: 14px 2px 0; }
+.modes button { padding: 7px 14px; border: 1px solid var(--rule); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 14px; cursor: pointer; transition: border-color .15s, color .15s, background .15s; }
+.modes button:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); color: var(--ink); }
+.modes button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
 /* 学过的项目：一张一张的卡片，最近问过的在前 */
 .list-h { margin: 52px 4px 12px; color: var(--ink-3); font-size: 13px; font-weight: 500; }
 .list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 22px 12px; }
@@ -117,6 +122,10 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     <textarea id="q" rows="1" placeholder="想学什么？" autofocus></textarea>
     <button type="submit" class="send" id="go" title="开始（Enter）" aria-label="开始"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   </form>
+  <div class="modes" id="modes" hidden>
+    <button type="button" data-mode="deep" title="深度思考模式：whu DeepSeek，慢慢想">深度思考</button>
+    <button type="button" data-mode="fast" title="快速模式：aibqh.tech 免费池，答得快">快速</button>
+  </div>
   <div class="starters" id="starters" hidden></div>
   <p class="status" id="status" hidden></p>
   <div id="projects" hidden><p class="list-h">我的学习</p><div class="list" id="list"></div></div>
@@ -131,6 +140,24 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   let data = { topics: [], models: [], page: 0 };
   try { data = JSON.parse($('home-data').textContent); } catch { /* 直接双击打开的文件，没有数据 */ }
+
+  // 回答模式：深度思考（whu DeepSeek）/ 快速（aibqh.tech 免费池）。服务端只给一个模式时不显示切换
+  let mode = 'deep';
+  try { const saved = localStorage.getItem('vl-mode'); if (saved) mode = saved; } catch { /* 隐私模式下读不到 */ }
+  function renderModes() {
+    const ms = data.modes || ['deep'];
+    if (data.course) { $('modes').hidden = true; return; }
+    $('modes').hidden = ms.length < 2;
+    if (!ms.includes(mode)) mode = 'deep';
+    document.querySelectorAll('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
+  }
+  $('modes').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    mode = b.dataset.mode;
+    try { localStorage.setItem('vl-mode', mode); } catch { /* 隐私模式下写不进 */ }
+    renderModes();
+  });
 
   // 多久以前
   function ago(iso) {
@@ -191,6 +218,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     return sec ? '约 ' + Math.round(sec / 3600) + ' 小时' : '';
   }
   function render() {
+    renderModes();
     const ts = data.topics || [];
     if (data.course) { renderCourse(ts); return; }
     // 一门课的几集收成一张叠起来的卡片，放在这门课最近学过的那一集的位置
@@ -296,7 +324,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     $('go').disabled = true;
     say('');
     try {
-      const r = await fetch('/api/new', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ q: text }) });
+      const r = await fetch('/api/new', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ q: text, mode }) });
       const j = await r.json();
       if (!r.ok || !j.slug) throw new Error(j.error || 'new');
       location.href = '/' + encodeURIComponent(j.slug) + '/?ask=' + encodeURIComponent(text);

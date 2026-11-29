@@ -106,6 +106,8 @@ a { color: var(--accent); }
 .crumb-up { flex: none; padding: 2px 6px; border-radius: 6px; color: var(--ink-2); font-size: 15px; text-decoration: none; }
 .crumb-up:hover { background: var(--code-bg); color: var(--ink); }
 .crumb-sep { flex: none; color: var(--ink-3); margin: 0 2px; }
+/* 这个项目用的回答模式：快速 / 深度思考 */
+.mode-badge { flex: none; font: 600 12px/1 var(--f-body); color: var(--ink-2); border: 1px solid var(--rule); border-radius: 999px; padding: 4px 8px; margin-left: 2px; }
 .view { position: relative; min-height: 0; display: flex; flex-direction: column; }
 .scroll { position: relative; flex: 1; min-height: 0; overflow: auto; }
 /* 三栏：左边留白、问答、备注栏。左右两栏一样宽，问答就在窗口正中；窗口不够宽时左边先让出来，备注栏至少 280 */
@@ -1475,7 +1477,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     // 课程的一集：标题前面是课名，点了回到这门课的页
     const c = COURSE();
     $('crumbs').innerHTML = (courseUrl() ? '<a class="crumb-up" href="' + courseUrl() + '" title="这门课的每一集">' + esc(c.name) + '</a><span class="crumb-sep" aria-hidden="true">/</span>' : '') +
-      '<button type="button" class="crumb" data-go="" title="回到开头那一页">' + esc(TOPIC.title) + '</button>';
+      '<button type="button" class="crumb" data-go="" title="回到开头那一页">' + esc(TOPIC.title) + '</button>' +
+      '<span class="mode-badge" title="' + (TOPIC.mode === 'fast' ? '快速模式：aibqh.tech 免费池' : '深度思考模式：whu DeepSeek') + '">' + (TOPIC.mode === 'fast' ? '快速' : '深度思考') + '</span>';
     $('ask-input').placeholder = retellOf(S.page) && !pageQAs(S.page).length ? '用自己的话讲讲' : S.page ? '在这一页接着问' : '想到什么就问';
     // 复述合集页上没有可问的；有过复述，顶栏才有「复述」
     $('ask-form').hidden = S.page === RT;
