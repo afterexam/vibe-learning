@@ -437,7 +437,7 @@ function sendVideo(req, res, dir) {
 function rev(dir) {
   const mtime = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
   const files = listFiles(dir);
-  const out = { page: codeRev(), topic: mtime(path.join(dir, 'topic.json')), files: files.length + ':' + (files[0]?.mtime ?? 0), docs: {} };
+  const out = { page: codeRev(), topic: mtime(path.join(dir, 'topic.json')), files: files.length + ':' + (files[0]?.mtime ?? 0), docs: {}, modes: availableModes() };
   for (const col of COLS) {
     let names = [];
     try { names = fs.readdirSync(path.join(dir, 'data', col)); } catch { continue; }
@@ -454,8 +454,10 @@ async function ask(req, res, dir) {
   if (!turns.length) return json(res, 400, { error: 'turns' });
   const useTools = body.tools !== false;
   if (useTools) fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
-  // 这个项目开题时选的模式（老项目没有，默认深度思考）；前端只传问题，不传模式
-  const mode = validMode(readJson(path.join(dir, 'topic.json'))?.mode);
+  // 本次提问的模式：提问框上选的优先，没传用话题存的（老话题默认深度思考）；切了就写回话题，下次打开接着用
+  const stored = readJson(path.join(dir, 'topic.json'));
+  const mode = validMode(body?.mode || stored?.mode);
+  if (stored && mode !== stored.mode) writeJson(path.join(dir, 'topic.json'), { ...stored, mode });
 
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
   const send = (o) => { if (!res.destroyed && !res.writableEnded) res.write(JSON.stringify(o) + '\n'); };

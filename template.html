@@ -190,6 +190,11 @@ button.trail-i:hover { color: var(--accent); }
 #ask-input:placeholder-shown ~ #btn-send, .send:disabled { background: color-mix(in srgb, var(--ink-3) 28%, var(--paper)); color: var(--sheet); cursor: default; transform: none; }
 .send.stop { background: var(--ink); color: var(--sheet); }
 #ask-status { margin-top: 6px; }
+/* 提问框上面切模式：深度思考 / 快速。只有一个模式时不显示 */
+.ask-modes { display: flex; gap: 6px; margin: 0 0 8px; }
+.ask-modes button { padding: 4px 12px; border: 1px solid var(--rule); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 13px; cursor: pointer; }
+.ask-modes button:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); color: var(--ink); }
+.ask-modes button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
 
 /* ---------- 选中一段：问 Claude、标记 ---------- */
 mark.hl { background: var(--marker); color: var(--marker-ink); border-radius: 2px; cursor: pointer; }
@@ -565,6 +570,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     <div class="scroll" id="stream-scroll"><div class="grid" id="stream"></div></div>
     <form class="composer" id="ask-form">
       <div class="grid"><div class="composer-in">
+        <div class="ask-modes" id="ask-modes" hidden>
+          <button type="button" data-mode="deep" title="深度思考模式：whu DeepSeek，慢慢想">深度思考</button>
+          <button type="button" data-mode="fast" title="快速模式：aibqh.tech 免费池，答得快">快速</button>
+        </div>
         <div class="ask-row">
           <label class="sr" for="ask-input">你的问题</label>
           <textarea id="ask-input" rows="1" placeholder="想到什么就问"></textarea>
@@ -594,6 +603,19 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const $ = (id) => document.getElementById(id);
   // 项目本身。刚开的项目，后台起好标题和底稿后会换成新的（见 topicChanged）
   let TOPIC = JSON.parse($('topic-data').textContent);
+  // 这次提问用的模式：打开话题时用话题存的模式（老话题默认深度思考）；在提问框上切了就记下来
+  let askMode = TOPIC.mode === 'fast' ? 'fast' : 'deep';
+  function renderAskModes() {
+    const ms = (S.modes || ['deep']);
+    $('ask-modes').hidden = ms.length < 2;
+    document.querySelectorAll('#ask-modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === askMode));
+  }
+  function setAskMode(m) {
+    askMode = m === 'fast' ? 'fast' : 'deep';
+    try { localStorage.setItem('vl-mode', askMode); } catch { /* 隐私模式下写不进 */ }
+    renderAskModes();
+    renderCrumbs();
+  }
   const SPEC = JSON.parse($('spec-data').textContent);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const now = () => new Date().toISOString();
@@ -650,6 +672,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   // ---------- 状态 ----------
   const S = {
     sample: undefined, // undefined：连接中；null：用不了
+    modes: ['deep'], // 服务说能用的回答模式（rev 里给）
     db: null,
     qas: [],
     pending: null,
@@ -1478,7 +1501,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const c = COURSE();
     $('crumbs').innerHTML = (courseUrl() ? '<a class="crumb-up" href="' + courseUrl() + '" title="这门课的每一集">' + esc(c.name) + '</a><span class="crumb-sep" aria-hidden="true">/</span>' : '') +
       '<button type="button" class="crumb" data-go="" title="回到开头那一页">' + esc(TOPIC.title) + '</button>' +
-      '<span class="mode-badge" title="' + (TOPIC.mode === 'fast' ? '快速模式：aibqh.tech 免费池' : '深度思考模式：whu DeepSeek') + '">' + (TOPIC.mode === 'fast' ? '快速' : '深度思考') + '</span>';
+      '<span class="mode-badge" title="' + (askMode === 'fast' ? '快速模式：aibqh.tech 免费池' : '深度思考模式：whu DeepSeek') + '">' + (askMode === 'fast' ? '快速' : '深度思考') + '</span>';
     $('ask-input').placeholder = retellOf(S.page) && !pageQAs(S.page).length ? '用自己的话讲讲' : S.page ? '在这一页接着问' : '想到什么就问';
     // 复述合集页上没有可问的；有过复述，顶栏才有「复述」
     $('ask-form').hidden = S.page === RT;
@@ -1722,6 +1745,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
 
   function renderComposer() {
+    renderAskModes();
     const busy = !!S.pending;
     const off = !S.sample;
     $('btn-send').disabled = busy || off;
@@ -2189,6 +2213,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); ask($('ask-input').value); }
   });
   $('ask-input').addEventListener('input', autosize);
+  $('ask-modes').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    setAskMode(b.dataset.mode);
+  });
   $('btn-stop').addEventListener('click', () => { if (S.pending) S.pending.ctl.abort(); });
   $('btn-map').addEventListener('click', openMap);
   // 返回：开着地图就先关上地图；不然退回上一步
@@ -2236,6 +2265,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       .then((first) => (first && first.docs ? makeService(first) : null), () => null);
   }
   function makeService(first) {
+    S.modes = Array.isArray(first.modes) && first.modes.length ? first.modes : ['deep'];
     const q = encodeURIComponent;
     const fail = (code, extra) => Object.assign(new Error(code), { code }, extra);
     const body = (method, data) => ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
@@ -2266,6 +2296,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       try {
         const r = await call('api/rev');
         revs = r.docs || {};
+        if (Array.isArray(r.modes) && r.modes.length) { S.modes = r.modes; renderAskModes(); }
         if (r.page !== page) { page = r.page; pageChanged(); }
         if (r.topic !== topicRev) { topicRev = r.topic; topicChanged(); }
         for (const s of subs) if (sigOf(s) !== s.sig) fire(s);
@@ -2289,7 +2320,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       let end = null;
       let r;
       try {
-        r = await fetch('api/ask', Object.assign(body('POST', { turns }), { signal: opts.signal }));
+        r = await fetch('api/ask', Object.assign(body('POST', { turns, mode: askMode }), { signal: opts.signal }));
       } catch { throw fail(aborted() ? 'cancelled' : 'service_down', { text }); }
       if (!r.ok || !r.body) throw fail('upstream_error', { text });
       const reader = r.body.getReader();
