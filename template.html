@@ -1837,11 +1837,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const w = bar.offsetWidth;
     const h = bar.offsetHeight;
     const head = document.querySelector('.top').getBoundingClientRect().bottom;
-    const top = rect.top - h - 10 < head ? rect.bottom + 10 : rect.top - h - 10;
+    // 手机上系统自己的「复制 / 全选」菜单浮在选区上方：工具条放到选区下方（再让开选区的拖动把手）
+    const top = COARSE ? rect.bottom + 30 : rect.top - h - 10 < head ? rect.bottom + 10 : rect.top - h - 10;
     bar.style.top = Math.min(innerHeight - h - 8, Math.max(head + 4, top)) + 'px';
     bar.style.left = Math.max(8, Math.min(innerWidth - w - 8, rect.left + rect.width / 2 - w / 2)) + 'px';
   }
   function hideBar() { bar.hidden = true; SB = null; }
+  var COARSE = window.matchMedia && matchMedia('(pointer: coarse)').matches;
   function checkSelection() {
     const info = selectionInfo();
     if (info) showBar(info, info.rect);
@@ -1896,6 +1898,20 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
   }
   bar.addEventListener('mousedown', (e) => e.preventDefault()); // 点工具条时别把选中的字弄丢
+  // 手机上长按选字不会触发 mouseup：改听 selectionchange（停手一会儿再查）。
+  // 点工具条那一下系统会先把选区清掉，按下工具条后的一小段时间里不收工具条，让 click 能接着执行
+  let barPress = 0;
+  bar.addEventListener('pointerdown', () => { barPress = Date.now(); });
+  let selTimer = 0;
+  document.addEventListener('selectionchange', () => {
+    if (!COARSE) return;
+    clearTimeout(selTimer);
+    selTimer = setTimeout(() => {
+      if (Date.now() - barPress < 800) return;
+      if (SB && SB.mark != null && window.getSelection().isCollapsed) return;
+      checkSelection();
+    }, 350);
+  });
   bar.addEventListener('click', (e) => { const b = e.target.closest('[data-sb]'); if (b) barAction(b.dataset.sb); });
   document.addEventListener('mouseup', (e) => {
     if (bar.contains(e.target)) return;
