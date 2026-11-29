@@ -705,6 +705,8 @@ function startOpenAI({ prompt, onDelta = () => {}, onStatus = () => {} }) {
       const dec = new TextDecoder();
       let buf = '';
       let started = false;
+      let thought = 0;
+      let lastTell = 0;
       for await (const chunk of r.body) {
         buf += dec.decode(chunk, { stream: true });
         let i;
@@ -719,6 +721,12 @@ function startOpenAI({ prompt, onDelta = () => {}, onStatus = () => {} }) {
           if (m.error) return { error: errorCode(m.error.message || JSON.stringify(m.error)), message: String(m.error.message || ''), text };
           const d = m.choices && m.choices[0] && m.choices[0].delta;
           const piece = d && typeof d.content === 'string' ? d.content : '';
+          // 先想后答的模型（DeepSeek 等）会先流出很长的 reasoning_content：不显示内容，只报想了多少字，免得页面看着像卡住
+          const think = d && typeof (d.reasoning_content ?? d.reasoning) === 'string' ? (d.reasoning_content ?? d.reasoning) : '';
+          if (think && !started) {
+            thought += think.length;
+            if (Date.now() - lastTell > 1500) { lastTell = Date.now(); onStatus('在想（已想 ' + thought + ' 字）'); }
+          }
           if (!piece) continue;
           // 先流出思考过程的接口（reasoning_content）不显示；正文第一段到了再清掉「在想」
           if (!started) { started = true; onStatus('', true); }
