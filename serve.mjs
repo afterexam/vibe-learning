@@ -128,6 +128,8 @@ async function handle(req, res) {
   if (!ALLOWED_HOSTS.includes(req.headers.host)) return json(res, 403, { error: 'host' });
   // Antigravity 2.0 插件（mcp-server.mjs）取题、交答案：凭数据目录里的口令，不走页面那套 Origin 检查
   if (req.url.startsWith('/__app/')) return appRoute(req, res);
+  // 密码门（可选）：设了 VIBE_LEARNING_PASSWORD_HASH 或数据目录里有 password-hash 才启用
+  if (await gate(req, res)) return;
   if (req.method !== 'GET') {
     if (!ALLOWED_ORIGINS.includes(req.headers.origin)) return json(res, 403, { error: 'origin' });
     if (req.method !== 'DELETE' && !String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: 'type' });
@@ -618,6 +620,167 @@ function filePath(dir, name) {
   const base = path.join(dir, 'files');
   const f = path.resolve(base, String(name ?? ''));
   return name && f.startsWith(base + path.sep) ? f : null;
+}
+
+// ---------- 密码门（可选）----------
+// 放到公网上时用：环境变量 VIBE_LEARNING_PASSWORD_HASH，或数据目录里的 password-hash 文件（随时换，不用重启）。
+// 格式 scrypt$N$r$p$盐(base64)$哈希(base64)，哈希 = crypto.scryptSync(密码, 盐的字节, 哈希长度, { N, r, p })。
+// 都没有就不启用，和原来一样只给本机用。登录后发一个 30 天的签名 cookie，签名密钥在数据目录 session-secret。
+// 插件带 X-VL-Token（数据目录 .app-token 里的口令）的请求不用登录。
+const PW_FILE = path.join(ROOT, 'password-hash');
+const SECRET_FILE = path.join(ROOT, 'session-secret');
+const COOKIE = 'vl_session';
+const SESSION_MS = 30 * 24 * 3600 * 1000;
+const LOGIN_FAILS = new Map(); // ip -> 最近一分钟内登录失败的时间
+function pwHash() {
+  const e = String(process.env.VIBE_LEARNING_PASSWORD_HASH || '').trim();
+  if (e) return e;
+  try { return fs.readFileSync(PW_FILE, 'utf8').trim(); } catch { return ''; }
+}
+let SESSION_SECRET = '';
+function sessionSecret() {
+  if (SESSION_SECRET) return SESSION_SECRET;
+  try { SESSION_SECRET = fs.readFileSync(SECRET_FILE, 'utf8').trim(); } catch { /* 还没有 */ }
+  if (SESSION_SECRET.length < 32) {
+    SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+    fs.mkdirSync(ROOT, { recursive: true });
+    fs.writeFileSync(SECRET_FILE, SESSION_SECRET, { mode: 0o600 });
+  }
+  return SESSION_SECRET;
+}
+function checkPassword(pw, h) {
+  const m = /^scrypt\$(\d+)\$(\d+)\$(\d+)\$([A-Za-z0-9+/=]+)\$([A-Za-z0-9+/=]+)$/.exec(h);
+  if (!m || typeof pw !== 'string' || !pw || pw.length > 1024) return false;
+  const [N, r, p] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const want = Buffer.from(m[5], 'base64');
+  try {
+    const got = crypto.scryptSync(pw, Buffer.from(m[4], 'base64'), want.length, { N, r, p, maxmem: 256 * N * r + (1 << 20) });
+    return got.length === want.length && crypto.timingSafeEqual(got, want);
+  } catch { return false; }
+}
+// 签名里带上密码哈希的指纹：换了密码，旧 cookie 全部失效
+const sessionSig = (v, h) => crypto.createHmac('sha256', sessionSecret()).update(v + '|' + crypto.createHash('sha256').update(h).digest('hex')).digest('base64url');
+function makeSession(h) {
+  const v = (Date.now() + SESSION_MS) + '.' + crypto.randomBytes(9).toString('base64url');
+  return v + '.' + sessionSig(v, h);
+}
+function validSession(c, h) {
+  const m = /^(\d{10,16})\.([A-Za-z0-9_-]{8,32})\.([A-Za-z0-9_-]{20,64})$/.exec(c || '');
+  if (!m || Number(m[1]) < Date.now()) return false;
+  const want = Buffer.from(sessionSig(m[1] + '.' + m[2], h));
+  const got = Buffer.from(m[3]);
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
+}
+function readCookie(req, name) {
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return '';
+}
+// 走 Cloudflare 隧道或 nginx 进来时，真正的来源在 CF-Connecting-IP / X-Forwarded-For
+const clientIp = (req) => String(req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0] || req.socket.remoteAddress || '').trim();
+function tooManyFails(ip) {
+  const now = Date.now();
+  const a = (LOGIN_FAILS.get(ip) || []).filter((t) => now - t < 60000);
+  if (a.length) LOGIN_FAILS.set(ip, a); else LOGIN_FAILS.delete(ip);
+  if (LOGIN_FAILS.size > 5000) LOGIN_FAILS.clear();
+  return a.length >= 5;
+}
+const isHttps = (req) => (PUBLIC_HOST && req.headers.host === PUBLIC_HOST) || req.headers['x-forwarded-proto'] === 'https';
+const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !n.startsWith('//') && !n.startsWith('/\\') && !n.startsWith('/_login') ? n : '/');
+// 返回 true 表示这个请求已经由密码门回了（登录页、登录、退出、没登录）
+async function gate(req, res) {
+  const h = pwHash();
+  if (!h) return false;
+  const url = new URL(req.url, BASE);
+  if (url.pathname === '/__vl') return false;
+  if (url.pathname === '/_login') {
+    if (req.method === 'GET') return loginPage(res, 200, '', safeNext(url.searchParams.get('next'))), true;
+    if (req.method !== 'POST') return json(res, 405, { error: 'method' }), true;
+    if (!ALLOWED_ORIGINS.includes(req.headers.origin)) return json(res, 403, { error: 'origin' }), true;
+    const ip = clientIp(req);
+    const raw = await readRaw(req, 8192);
+    const ct = String(req.headers['content-type'] || '');
+    let pw = '', next = '/';
+    if (raw != null) {
+      if (ct.startsWith('application/json')) { try { const j = JSON.parse(raw); pw = j.password; next = j.next; } catch { /* 当成空密码 */ } }
+      else { const f = new URLSearchParams(raw); pw = f.get('password') || ''; next = f.get('next') || '/'; }
+    }
+    next = safeNext(next);
+    if (tooManyFails(ip)) return loginPage(res, 429, '试得太多了，请一分钟后再试', next), true;
+    if (!checkPassword(pw, h)) {
+      LOGIN_FAILS.set(ip, [...(LOGIN_FAILS.get(ip) || []), Date.now()]);
+      console.log(new Date().toISOString(), 'login fail', ip);
+      return loginPage(res, 401, '密码不对', next), true;
+    }
+    LOGIN_FAILS.delete(ip);
+    res.writeHead(303, {
+      Location: next,
+      'Set-Cookie': `${COOKIE}=${makeSession(h)}; Path=/; Max-Age=${SESSION_MS / 1000}; HttpOnly; SameSite=Lax${isHttps(req) ? '; Secure' : ''}`,
+      'Cache-Control': 'no-store',
+    });
+    return res.end(), true;
+  }
+  if (url.pathname === '/_logout') {
+    res.writeHead(303, { Location: '/_login', 'Set-Cookie': `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${isHttps(req) ? '; Secure' : ''}`, 'Cache-Control': 'no-store' });
+    return res.end(), true;
+  }
+  if (validSession(readCookie(req, COOKIE), h)) return false;
+  if (APP_TOKEN && req.headers['x-vl-token'] === APP_TOKEN) return false;
+  // 没登录：网页跳去登录页，接口和别的文件回 401
+  const wantsPage = req.method === 'GET' && !url.pathname.split('/').includes('api') && !url.pathname.startsWith('/_vendor/') && /text\/html/.test(String(req.headers.accept || ''));
+  if (wantsPage) {
+    res.writeHead(302, { Location: '/_login' + (url.pathname === '/' && !url.search ? '' : '?next=' + encodeURIComponent(url.pathname + url.search)), 'Cache-Control': 'no-store' });
+    return res.end(), true;
+  }
+  return json(res, 401, { error: 'login' }), true;
+}
+function readRaw(req, max) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', (c) => { size += c.length; if (size <= max) chunks.push(c); });
+    req.on('end', () => resolve(size > max ? null : Buffer.concat(chunks).toString('utf8')));
+    req.on('error', () => resolve(null));
+  });
+}
+const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function loginPage(res, code, err, next) {
+  res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY' });
+  res.end(`<!DOCTYPE html>
+<html lang="zh-CN">
+<title>Vibe Learning</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { color-scheme: light dark; --paper: #F2F4F7; --sheet: #FFFFFF; --ink: #16202B; --ink-3: #7A8491; --rule: #DCE1E7; --accent: #2E44C6; --accent-ink: #FFFFFF; --bad: #B3261E;
+  --shadow: 0 1px 2px rgba(22, 32, 43, .05), 0 8px 28px rgba(22, 32, 43, .07);
+  --f-display: "Noto Serif SC", "Songti SC", "STSong", serif;
+  --f-body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif; }
+@media (prefers-color-scheme: dark) { :root { --paper: #0F141A; --sheet: #161C24; --ink: #E3E8EE; --ink-3: #737E8A; --rule: #27303B; --accent: #8D9CFF; --accent-ink: #0F141A; --bad: #F2867C;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 28px rgba(0, 0, 0, .35); } }
+html, body { margin: 0; min-height: 100%; }
+*, *::before, *::after { box-sizing: border-box; }
+body { background: var(--paper); color: var(--ink); font: 15px/1.6 var(--f-body); -webkit-font-smoothing: antialiased; }
+.box { max-width: 380px; margin: 0 auto; padding: 18vh 24px 60px; }
+h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); letter-spacing: .02em; }
+form { display: flex; gap: 8px; align-items: center; border: 1px solid var(--rule); border-radius: 18px; background: var(--sheet); padding: 8px 8px 8px 18px; box-shadow: var(--shadow); }
+form:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--rule)); }
+input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: inherit; color: inherit; padding: 6px 0; }
+button { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border: 0; border-radius: 50%; padding: 0; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
+.err { margin: 12px 0 0; text-align: center; color: var(--bad); font-size: 14px; }
+</style>
+<div class="box">
+  <h1>Vibe Learning</h1>
+  <form method="post" action="/_login">
+    <input type="password" name="password" placeholder="输入密码" aria-label="密码" autocomplete="current-password" required autofocus>
+    <input type="hidden" name="next" value="${escHtml(next)}">
+    <button type="submit" title="进入" aria-label="进入"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  </form>
+  ${err ? `<p class="err">${escHtml(err)}</p>` : ''}
+</div>
+`);
 }
 
 // ---------- 页面用的开源库：vendor/ 下的文件 ----------

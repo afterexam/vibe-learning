@@ -6,3 +6,5 @@ local/
 *.bak-*
 wajo-key
 .env
+password-hash
+session-secret

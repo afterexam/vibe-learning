@@ -154,7 +154,7 @@ async function callTool(name, args = {}) {
     let url = base + '/';
     if (q) {
       // 和首页一样开一个新项目，面板跳过去自己开始回答这句话
-      const r = await fetch(base + '/api/new', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify({ q }) });
+      const r = await fetch(base + '/api/new', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base, 'X-VL-Token': token() }, body: JSON.stringify({ q }) });
       const j = await r.json().catch(() => ({}));
       if (j.slug) url = base + '/' + encodeURIComponent(j.slug) + '/?ask=' + encodeURIComponent(q);
     }
