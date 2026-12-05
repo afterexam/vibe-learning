@@ -642,6 +642,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
               <button type="button" class="modesel-opt" data-mode="deep" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>深度思考</b><small>whu DeepSeek，慢慢想</small></span></button>
               <button type="button" class="modesel-opt" data-mode="fast" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>快速</b><small>aibqh.tech 免费池，答得快</small></span></button>
               <button type="button" class="modesel-opt" data-mode="balanced" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>均衡</b><small>Wajo Fo，约一分钟，一次出整段</small></span></button>
+              <button type="button" class="modesel-opt" data-mode="custom" role="option" hidden><span class="modesel-check">✓</span><span class="modesel-txt"><b>自定义 API</b><small>你自己的接口，浏览器直连，key 不经过服务器</small></span></button>
+              <button type="button" class="modesel-opt" data-act="custom-setup"><span class="modesel-check"></span><span class="modesel-txt"><b id="ask-modes-setup">设置自定义 API…</b></span></button>
             </div>
           </div>
           <button type="button" class="send stop" id="btn-stop" title="停止回答" aria-label="停止回答" hidden><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg></button>
@@ -662,6 +664,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 <script src="/_vendor/marked.min.js"></script>
 <script src="/_vendor/purify.min.js"></script>
 <script src="/_vendor/katex/katex.min.js"></script>
+<script src="/_vendor/vl-custom-api.js"></script>
 <script type="application/json" id="topic-data">__TOPIC_JSON__</script>
 <script type="application/json" id="spec-data">__SPEC_JSON__</script>
 <script>
@@ -671,17 +674,23 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   // 项目本身。刚开的项目，后台起好标题和底稿后会换成新的（见 topicChanged）
   let TOPIC = JSON.parse($('topic-data').textContent);
   // 这次提问用的模式：打开话题时用话题存的模式（老话题默认深度思考）；在提问框上切了就记下来
-  let askMode = ['fast', 'balanced'].includes(TOPIC.mode) ? TOPIC.mode : 'deep';
-  const MODE_LABEL = { deep: '深度思考', fast: '快速', balanced: '均衡' };
+  // 自定义 API（custom）：这个浏览器里存了配置才能选，回答由页面自己直连（见 vendor/vl-custom-api.js）
+  const VLC = window.VLCustom || null;
+  const hasCustom = () => !!(VLC && VLC.get());
+  let askMode = ['fast', 'balanced'].includes(TOPIC.mode) ? TOPIC.mode : TOPIC.mode === 'custom' && hasCustom() ? 'custom' : 'deep';
+  const MODE_LABEL = { deep: '深度思考', fast: '快速', balanced: '均衡', custom: '自定义 API' };
   function renderAskModes() {
-    const ms = (S.modes || ['deep']);
-    $('ask-modes').hidden = ms.length < 2;
+    const ms = (S.modes || ['deep']).concat(hasCustom() ? ['custom'] : []);
+    if (askMode === 'custom' && !hasCustom()) askMode = 'deep';
+    $('ask-modes').hidden = ms.length < 2 && !VLC;
     $('ask-modes-cur').textContent = MODE_LABEL[askMode] || askMode;
-    document.querySelectorAll('#ask-modes-menu .modesel-opt').forEach((b) => { b.classList.toggle('on', b.dataset.mode === askMode); b.hidden = !ms.includes(b.dataset.mode); });
+    document.querySelectorAll('#ask-modes-menu .modesel-opt[data-mode]').forEach((b) => { b.classList.toggle('on', b.dataset.mode === askMode); b.hidden = !ms.includes(b.dataset.mode); });
+    const su = document.querySelector('#ask-modes-menu [data-act="custom-setup"]');
+    if (su) { su.hidden = !VLC; $('ask-modes-setup').textContent = hasCustom() ? '自定义 API 设置…' : '设置自定义 API…'; }
   }
   function closeAskModes() { $('ask-modes').classList.remove('open'); $('ask-modes-menu').hidden = true; $('ask-modes-btn').setAttribute('aria-expanded', 'false'); }
   function setAskMode(m) {
-    askMode = ['fast', 'balanced'].includes(m) ? m : 'deep';
+    askMode = ['fast', 'balanced'].includes(m) || (m === 'custom' && hasCustom()) ? m : 'deep';
     try { localStorage.setItem('vl-mode', askMode); } catch { /* 隐私模式下写不进 */ }
     renderAskModes();
     renderCrumbs();
@@ -1376,7 +1385,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         if (!p.card && imgs.length && !S.imgs.length) { S.imgs = imgs; renderImgs(); }
         renderStream();
       }
-      if (code !== 'cancelled') toast(ERR[code] || ERR.upstream_error);
+      if (code !== 'cancelled') toast((e && e.userMsg) || ERR[code] || ERR.upstream_error, e && e.userMsg ? 9000 : undefined);
     } finally {
       clearInterval(tick);
       dropP();
@@ -2079,7 +2088,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const c = COURSE();
     $('crumbs').innerHTML = (courseUrl() ? '<a class="crumb-up" href="' + courseUrl() + '" title="这门课的每一集">' + esc(c.name) + '</a><span class="crumb-sep" aria-hidden="true">/</span>' : '') +
       '<button type="button" class="crumb" data-go="" title="回到开头那一页">' + esc(TOPIC.title) + '</button>' +
-      '<span class="mode-badge" title="' + ({ fast: '快速模式：aibqh.tech 免费池', balanced: '均衡模式：Wajo Fo' }[askMode] || '深度思考模式：whu DeepSeek') + '">' + (MODE_LABEL[askMode] || '深度思考') + '</span>';
+      '<span class="mode-badge" title="' + ({ fast: '快速模式：aibqh.tech 免费池', balanced: '均衡模式：Wajo Fo', custom: '自定义 API：浏览器直连你自己的接口' }[askMode] || '深度思考模式：whu DeepSeek') + '">' + (MODE_LABEL[askMode] || '深度思考') + '</span>';
     $('ask-input').placeholder = retellOf(S.page) && !pageQAs(S.page).length ? '用自己的话讲讲' : S.page ? '在这一页接着问' : '想到什么就问';
     // 复述合集页上没有可问的；有过复述，顶栏才有「复述」
     $('ask-form').hidden = S.page === RT;
@@ -2353,12 +2362,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     } catch { toast('打不开这个文件。'); }
   }
   let toastTimer = 0;
-  function toast(msg) {
+  function toast(msg, ms) {
     const el = $('toast');
     el.textContent = msg;
     el.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, 3600);
+    toastTimer = setTimeout(() => { el.hidden = true; }, ms || 3600);
   }
 
   // ---------- 选中一段：加备注、标记 ----------
@@ -2889,8 +2898,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   $('ask-modes-menu').addEventListener('click', (e) => {
     const b = e.target.closest('.modesel-opt');
     if (!b) return;
-    setAskMode(b.dataset.mode);
     closeAskModes();
+    if (b.dataset.act === 'custom-setup') {
+      VLC.openSettings((c) => setAskMode(c ? 'custom' : askMode === 'custom' ? 'deep' : askMode));
+      return;
+    }
+    setAskMode(b.dataset.mode);
   });
   document.addEventListener('click', (e) => { if (!e.target.closest('#ask-modes')) closeAskModes(); });
   // ---------- 附图 ----------
@@ -3073,8 +3086,42 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     };
     const files = { read: (name) => call('api/file?name=' + q(name)) };
     // 问 Claude：服务转给本机的 claude -p，一行一行流回来
+    // 自定义 API：服务端只给这一问的 messages（api/prompt），页面自己连学习者的接口、悄悄答完，
+    // 整段交给 api/submit 检查格式、存好。key 和接口地址都不发给服务端
+    async function customSample(turns, opts) {
+      const cfg = VLC && VLC.get();
+      if (!cfg) throw fail('custom_config', { text: '', userMsg: '还没设置自定义 API。在提问框上的模式菜单里设置一下。' });
+      const say = (st) => { if (opts.onStatus) opts.onStatus(st, false); };
+      say('在准备');
+      let pr;
+      try { pr = await call('api/prompt', body('POST', { turns, qa: opts.qa, images: opts.images, mode: 'custom' })); } catch { throw fail('service_down', { text: '' }); }
+      say('在想（自定义 API）');
+      let out;
+      try {
+        out = await VLC.complete(cfg, pr.messages, {
+          signal: opts.signal,
+          hasImages: pr.images > 0,
+          onProgress: ({ thought, written }) => say(written ? '在写（已写 ' + written + ' 字）' : '在想（已想 ' + thought + ' 字）'),
+        });
+      } catch (e) {
+        if (e && e.code === 'cancelled') throw fail('cancelled', { text: '' });
+        throw fail((e && e.code) || 'upstream_error', { text: '', userMsg: (e && e.userMsg) || ERR.upstream_error });
+      }
+      // 原文先留在浏览器里：格式不对、没交上时还在
+      try { localStorage.setItem('vl-custom-last-raw', JSON.stringify({ at: now(), q: opts.qa && opts.qa.q, text: out.text })); } catch { /* 太大或存不了 */ }
+      say('在检查格式');
+      let r;
+      try { r = await fetch('api/submit', Object.assign({ cache: 'no-store' }, body('POST', { qa: opts.qa, text: out.text }))); } catch { throw fail('service_down', { text: '' }); }
+      if (!r.ok) {
+        const j = await r.json().catch(() => null);
+        if (r.status === 422) throw fail('custom_format', { text: '', userMsg: '回答格式不对：' + ((j && j.message) || '解析不了') + '。原文留在这个浏览器里了，可以再问一次。' });
+        throw fail('upstream_error', { text: '' });
+      }
+      return { text: out.text };
+    }
     async function sample(turns, opts) {
       opts = opts || {};
+      if (askMode === 'custom') return customSample(turns, opts);
       const aborted = () => !!(opts.signal && opts.signal.aborted);
       let text = '';
       let end = null;

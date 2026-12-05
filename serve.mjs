@@ -233,6 +233,11 @@ async function handle(req, res) {
     }
     case 'POST ask':
       return ask(req, res, dir);
+    // 自定义 API 模式：页面自己连学习者填的服务商回答。服务端只给提示词、收答案，不碰那个接口和它的 key
+    case 'POST prompt':
+      return customPrompt(req, res, dir);
+    case 'POST submit':
+      return customSubmit(req, res, dir);
     case 'GET files':
       return json(res, 200, { files: listFiles(dir) });
     case 'GET file': {
@@ -261,7 +266,8 @@ async function newTopic(req, res) {
   if (body === undefined) return;
   const q = String(body?.q ?? '').trim();
   if (!q || q.length > 4000) return json(res, 400, { error: 'q' });
-  const mode = validMode(body?.mode);
+  // custom（自定义 API）只在浏览器里答；开题、出基础题这些后台活儿仍用服务端自己的模式
+  const mode = body?.mode === CUSTOM ? CUSTOM : validMode(body?.mode);
   const imgNames = upNames(body?.images);
   let slug;
   do slug = Date.now().toString(36) + Math.random().toString(36).slice(2, 5); while (fs.existsSync(path.join(ROOT, slug)));
@@ -291,7 +297,7 @@ async function newTopic(req, res) {
     }
   }
   const images = askImages(dir, moved);
-  prepareTopic(dir, q, mode, images).catch((e) => console.error(new Date().toISOString(), '开题', slug, e));
+  prepareTopic(dir, q, mode === CUSTOM ? (availableModes().includes('fast') ? 'fast' : 'deep') : mode, images).catch((e) => console.error(new Date().toISOString(), '开题', slug, e));
   probeTopic(dir, q, images).catch((e) => console.error(new Date().toISOString(), '问基础', slug, e));
   return json(res, 200, { slug, images: moved });
 }
@@ -621,7 +627,8 @@ function sendVendor(res, rel) {
   const f = path.resolve(base, rel);
   const type = VENDOR_TYPES[path.extname(f)];
   if (!type || !f.startsWith(base + path.sep) || !fs.existsSync(f)) return json(res, 404, { error: 'not_found' });
-  res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'max-age=86400', 'X-Content-Type-Options': 'nosniff' });
+  // vl- 开头的是这个项目自己的脚本（比如自定义 API），会跟着更新，不让浏览器缓存
+  res.writeHead(200, { 'Content-Type': type, 'Cache-Control': path.basename(f).startsWith('vl-') ? 'no-cache' : 'max-age=86400', 'X-Content-Type-Options': 'nosniff' });
   fs.createReadStream(f).pipe(res);
 }
 
@@ -843,6 +850,88 @@ async function ask(req, res, dir) {
   }
   if (res.destroyed || res.writableEnded) return;
   res.end(JSON.stringify(r.error ? { error: r.error, message: r.message, text: r.text } : { done: true, text: r.text, model: r.model }) + '\n');
+}
+
+// ---------- 自定义 API 模式（mode = "custom"）----------
+// 学习者在浏览器里填了自己的 OpenAI 兼容接口（地址、key、模型名），只存在那个浏览器的 localStorage。
+// 页面先 POST api/prompt 拿到这一问要发的 messages（和 openai 模式发的一模一样），自己去连那个接口、悄悄答完，
+// 再把整段原文 POST api/submit。服务端不发任何请求，也从来见不到 key 和服务商地址。
+const CUSTOM = 'custom';
+async function customPrompt(req, res, dir) {
+  const body = await readBody(req, res);
+  if (body === undefined) return;
+  const turns = Array.isArray(body?.turns) ? body.turns.filter((t) => t && typeof t.content === 'string') : [];
+  if (!turns.length) return json(res, 400, { error: 'turns' });
+  const images = askImages(dir, body?.images);
+  const stored = readJson(path.join(dir, 'topic.json'));
+  if (stored && stored.mode !== CUSTOM) writeJson(path.join(dir, 'topic.json'), { ...stored, mode: CUSTOM });
+  const prompt = flatten(turns);
+  // 和 api/ask 一样，把这次的提示词存一份：data/prompts/<问答 id>.txt
+  const qa = qaMeta(body?.qa);
+  if (qa) {
+    try {
+      fs.mkdirSync(path.join(dir, 'data', 'prompts'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'data', 'prompts', qa.id + '.txt'),
+        '# ' + new Date().toISOString() + ' mode=' + CUSTOM + ' tools=none turns=' + turns.length + (images.length ? ' images=' + images.map((x) => x.name).join(',') : '') + '\n\n' + prompt);
+    } catch (e) { console.log(new Date().toISOString(), '存提示词失败', e.message); }
+  }
+  // 图：和快速模式一样，原图（data: 地址）接在问题后面；模型看不了图的，服务商会报错，页面照实说
+  return json(res, 200, { messages: openaiMessages(images.length ? imageUser(prompt, images) : prompt), images: images.length });
+}
+// 检查交回来的回答：和学习页一样按大括号切出每个对象（LaTeX 少写的反斜杠照样补），
+// 再照 Antigravity App 模式交答案时的规矩查：每个对象都要解析得了、最后一个要写完、svg 要是完整的 <svg>…</svg>
+function checkAnswer(text) {
+  const objs = [];
+  let depth = 0, start = -1, inStr = false, escp = false, n = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (escp) escp = false;
+      else if (ch === '\\') escp = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { if (depth > 0) inStr = true; continue; }
+    if (ch === '{') { if (depth === 0) start = i; depth++; }
+    else if (ch === '}' && depth > 0) {
+      depth--;
+      if (depth === 0) {
+        n++;
+        const seg = text.slice(start, i + 1);
+        let o;
+        try { o = JSON.parse(fixEscapes(seg)); } catch {
+          try { o = JSON.parse(seg); } catch (e) { return { error: '第 ' + n + ' 个 JSON 对象解析不了（' + String(e.message).slice(0, 80) + '），多半是图里 SVG 的引号没转义' }; }
+        }
+        if (!o || typeof o !== 'object' || Array.isArray(o)) return { error: '第 ' + n + ' 项不是 JSON 对象' };
+        if (typeof o.svg === 'string' && !/^\s*<svg[\s>][\s\S]*<\/svg>\s*$/i.test(o.svg)) return { error: '第 ' + n + ' 个对象的 svg 不是完整的 <svg>…</svg>' };
+        objs.push(o);
+        start = -1;
+      }
+    }
+  }
+  if (depth > 0) return { error: '最后一个 JSON 对象没写完（大括号没闭合），回答可能被截断了' };
+  if (!objs.length) return { error: '回答里没有一行 JSON（要照回答格式一行一个 JSON 对象）' };
+  const usable = objs.filter((o) => (o.t === 'text' && typeof o.md === 'string' && o.md.trim()) || (o.t === 'view' && typeof o.kind === 'string') || (o.t === 'saved' && typeof o.path === 'string'));
+  if (!usable.length) return { error: '回答里的 JSON 对象没有一个是 text 或 view' };
+  return { objs };
+}
+async function customSubmit(req, res, dir) {
+  const body = await readBody(req, res);
+  if (body === undefined) return;
+  const qa = qaMeta(body?.qa);
+  if (!qa) return json(res, 400, { error: 'qa' });
+  const text = Array.isArray(body?.blocks) ? body.blocks.map((b) => (typeof b === 'string' ? b : JSON.stringify(b))).join('\n') : String(body?.text ?? '');
+  if (!text.trim()) return json(res, 422, { error: 'format', message: '模型没有回答任何内容' });
+  const r = checkAnswer(text);
+  if (r.error) {
+    console.log(new Date().toISOString(), '自定义 API 交回的回答格式不对', path.basename(dir), qa.id, r.error);
+    return json(res, 422, { error: 'format', message: r.error });
+  }
+  // 和后台答完时一样存：原文放 raw，学习页用自己的解析换成 blocks（提问的页面自己也会马上存一份 blocks）
+  const raw = text;
+  writeJson(path.join(dir, 'data', 'qa', qa.id + '.json'), { ...qa, raw });
+  console.log(new Date().toISOString(), '自定义 API 答完，已存', path.basename(dir), qa.id, raw.length + ' 字');
+  return json(res, 200, { ok: true, id: qa.id, objects: r.objs.length });
 }
 
 // ---------- 本机的 AI ----------
@@ -1141,6 +1230,11 @@ async function wajoImages(ims, signal, onStatus) {
 function validMode(m) {
   return availableModes().includes(m) ? m : 'deep';
 }
+// OpenAI 兼容接口收到的消息：一条 system、一条 user。自定义 API 模式（api/prompt）也用这一份，交给页面自己发
+const OPENAI_SYSTEM = SYSTEM + '\n这次没有任何工具：不能上网、不能读写文件，只用你已经知道的回答；材料里要你写文件或输出 saved 的，都跳过。';
+const openaiMessages = (user) => [{ role: 'system', content: OPENAI_SYSTEM }, { role: 'user', content: user }];
+// 能看图的模型：问题后面接原图（data: 地址）
+const imageUser = (prompt, images) => [{ type: 'text', text: prompt + IMG_NOTE(images.length) }, ...imgParts(images)];
 function startOpenAI({ prompt, images = [], onDelta = () => {}, onStatus = () => {}, mode }) {
   const m0 = validMode(mode);
   const conf = openaiConf(m0);
@@ -1152,7 +1246,7 @@ function startOpenAI({ prompt, images = [], onDelta = () => {}, onStatus = () =>
     try {
       // 快速模式的模型能看图：原图直接发；深度模式看不了：先转成文字接在问题后面
       let user = prompt;
-      if (images.length && m0 === 'fast') user = [{ type: 'text', text: prompt + IMG_NOTE(images.length) }, ...imgParts(images)];
+      if (images.length && m0 === 'fast') user = imageUser(prompt, images);
       else if (images.length) {
         onStatus('在看图（' + images.length + ' 张）');
         user = prompt + IMG_NOTE(images.length) + '\n图里的内容（转成了文字）：\n' + await describeImages(images, ctl.signal);
@@ -1165,10 +1259,7 @@ function startOpenAI({ prompt, images = [], onDelta = () => {}, onStatus = () =>
         body: JSON.stringify({
           model: conf.model || undefined,
           stream: true,
-          messages: [
-            { role: 'system', content: SYSTEM + '\n这次没有任何工具：不能上网、不能读写文件，只用你已经知道的回答；材料里要你写文件或输出 saved 的，都跳过。' },
-            { role: 'user', content: user },
-          ],
+          messages: openaiMessages(user),
         }),
       });
       if (!r.ok || !r.body) {

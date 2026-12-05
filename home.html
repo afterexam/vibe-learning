@@ -154,6 +154,8 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
         <button type="button" class="modesel-opt" data-mode="deep" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>深度思考</b><small>whu DeepSeek，慢慢想</small></span></button>
         <button type="button" class="modesel-opt" data-mode="fast" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>快速</b><small>aibqh.tech 免费池，答得快</small></span></button>
         <button type="button" class="modesel-opt" data-mode="balanced" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>均衡</b><small>Wajo Fo，约一分钟，一次出整段</small></span></button>
+        <button type="button" class="modesel-opt" data-mode="custom" role="option" hidden><span class="modesel-check">✓</span><span class="modesel-txt"><b>自定义 API</b><small>你自己的接口，浏览器直连，key 不经过服务器</small></span></button>
+        <button type="button" class="modesel-opt" data-act="custom-setup"><span class="modesel-check"></span><span class="modesel-txt"><b id="modes-setup">设置自定义 API…</b></span></button>
       </div>
     </div>
     <button type="submit" class="send" id="go" title="开始（Enter）" aria-label="开始"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
@@ -164,6 +166,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
   <div id="models" hidden><p class="list-h">思维模型</p><div class="mlist" id="mlist"></div></div>
 </main>
 <script src="/_vendor/purify.min.js"></script>
+<script src="/_vendor/vl-custom-api.js"></script>
 <script type="application/json" id="home-data">__HOME_JSON__</script>
 <script>
 (() => {
@@ -176,14 +179,18 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
   // 回答模式：深度思考（whu DeepSeek）/ 快速（aibqh.tech 免费池）。服务端只给一个模式时不显示切换
   let mode = 'deep';
   try { const saved = localStorage.getItem('vl-mode'); if (saved) mode = saved; } catch { /* 隐私模式下读不到 */ }
-  const MODE_LABEL = { deep: '深度思考', fast: '快速', balanced: '均衡' };
+  const MODE_LABEL = { deep: '深度思考', fast: '快速', balanced: '均衡', custom: '自定义 API' };
+  // 自定义 API：这个浏览器里存了配置才能选（见 vendor/vl-custom-api.js）
+  const VLC = window.VLCustom || null;
   function renderModes() {
-    const ms = data.modes || ['deep'];
+    const ms = (data.modes || ['deep']).concat(VLC && VLC.get() ? ['custom'] : []);
     if (data.course) { $('modes').hidden = true; return; }
-    $('modes').hidden = ms.length < 2;
+    $('modes').hidden = ms.length < 2 && !VLC;
     if (!ms.includes(mode)) mode = 'deep';
     $('modes-cur').textContent = MODE_LABEL[mode] || mode;
-    document.querySelectorAll('#modes-menu .modesel-opt').forEach((b) => { b.classList.toggle('on', b.dataset.mode === mode); b.hidden = !ms.includes(b.dataset.mode); });
+    document.querySelectorAll('#modes-menu .modesel-opt[data-mode]').forEach((b) => { b.classList.toggle('on', b.dataset.mode === mode); b.hidden = !ms.includes(b.dataset.mode); });
+    const su = document.querySelector('#modes-menu [data-act="custom-setup"]');
+    if (su) { su.hidden = !VLC; $('modes-setup').textContent = VLC && VLC.get() ? '自定义 API 设置…' : '设置自定义 API…'; }
   }
   function closeModes() { $('modes').classList.remove('open'); $('modes-menu').hidden = true; $('modes-btn').setAttribute('aria-expanded', 'false'); }
   $('modes-btn').addEventListener('click', (e) => {
@@ -195,6 +202,15 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
   $('modes-menu').addEventListener('click', (e) => {
     const b = e.target.closest('.modesel-opt');
     if (!b) return;
+    if (b.dataset.act === 'custom-setup') {
+      closeModes();
+      VLC.openSettings((c) => {
+        if (c) mode = 'custom'; else if (mode === 'custom') mode = 'deep';
+        try { localStorage.setItem('vl-mode', mode); } catch { /* 隐私模式下写不进 */ }
+        renderModes();
+      });
+      return;
+    }
     mode = b.dataset.mode;
     try { localStorage.setItem('vl-mode', mode); } catch { /* 隐私模式下写不进 */ }
     closeModes();
