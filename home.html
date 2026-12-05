@@ -64,12 +64,33 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .send:hover { background: color-mix(in srgb, var(--accent) 85%, var(--ink)); }
 .send:active { transform: scale(.94); }
 #q:placeholder-shown ~ .send, .send:disabled { background: color-mix(in srgb, var(--ink-3) 28%, var(--paper)); color: var(--sheet); cursor: default; transform: none; }
+/* 附图：回形针在输入框左边，缩略图在输入框上面 */
+.attach { flex: none; align-self: flex-end; display: grid; place-items: center; width: 38px; height: 38px; margin-left: -10px; border: 0; border-radius: 50%; padding: 0; background: none; color: var(--ink-3); cursor: pointer; }
+.attach:hover { color: var(--ink); background: color-mix(in srgb, var(--ink-3) 12%, transparent); }
+.ask-imgs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 4px 10px; }
+.ask-imgs[hidden] { display: none; }
+.ask-img { position: relative; width: 58px; height: 58px; border-radius: 10px; overflow: hidden; border: 1px solid var(--rule); background: var(--paper); }
+.ask-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ask-img.up img { opacity: .45; }
+.ask-img.up::after { content: "上传中"; position: absolute; inset: auto 0 4px; text-align: center; font-size: 11px; color: var(--ink-2); }
+.ask-img button { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; border: 0; border-radius: 50%; padding: 0; background: color-mix(in srgb, var(--ink) 70%, transparent); color: var(--sheet); font-size: 13px; line-height: 20px; cursor: pointer; }
+.ask-row.has-img .send { background: var(--accent); color: var(--accent-ink); cursor: pointer; }
 .status { margin: 10px 4px 0; color: var(--ink-3); font-size: 13px; }
-/* 两种回答模式：深度思考 / 快速。只有一个模式时不显示 */
-.modes { display: flex; gap: 8px; margin: 14px 2px 0; }
-.modes button { padding: 7px 14px; border: 1px solid var(--rule); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 14px; cursor: pointer; transition: border-color .15s, color .15s, background .15s; }
-.modes button:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); color: var(--ink); }
-.modes button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+/* 回答模式选择器：一个下拉按钮（Codex 风格）。只有一个模式时不显示 */
+.modesel { position: relative; display: inline-flex; align-self: center; flex: none; margin: 0; }
+.modesel-btn { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px 6px 13px; border: 1px solid var(--rule); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 13.5px; cursor: pointer; transition: border-color .15s, color .15s, background .15s; }
+.modesel-btn:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); color: var(--ink); }
+.modesel.open .modesel-btn { border-color: var(--accent); color: var(--accent); }
+.modesel-caret { opacity: .65; transition: transform .15s; }
+.modesel.open .modesel-caret { transform: rotate(180deg); }
+.modesel-menu { position: absolute; right: 0; top: calc(100% + 6px); min-width: 232px; padding: 6px; border: 1px solid var(--rule); border-radius: 12px; background: var(--sheet); box-shadow: var(--shadow); z-index: 40; }
+.modesel-opt { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.modesel-opt:hover { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.modesel-check { flex: none; width: 15px; color: var(--accent); opacity: 0; font-size: 13px; line-height: 1.55; }
+.modesel-opt.on .modesel-check { opacity: 1; }
+.modesel-txt { display: flex; flex-direction: column; gap: 2px; }
+.modesel-txt b { font-size: 14px; font-weight: 600; }
+.modesel-txt small { color: var(--ink-3); font-size: 12px; }
 /* 学过的项目：一张一张的卡片，最近问过的在前 */
 .list-h { margin: 52px 4px 12px; color: var(--ink-3); font-size: 13px; font-weight: 500; }
 .list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 22px 12px; }
@@ -116,16 +137,27 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 
 <main class="home" id="home">
   <header class="course-head" id="course-head" hidden></header>
+  <button type="button" class="vt-fab" id="btn-tour">教程</button>
   <h1 id="home-title">Vibe Learning</h1>
+  <div class="ask-imgs" id="imgs" hidden></div>
   <form class="ask-row" id="new">
+    <button type="button" class="attach" id="btn-attach" title="附图（最多 10 张，也可以直接粘贴）" aria-label="附图"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M20.5 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <input type="file" id="file" accept="image/*" multiple hidden>
     <label for="q" hidden>想学什么</label>
     <textarea id="q" rows="1" placeholder="想学什么？" autofocus></textarea>
+    <div class="modesel" id="modes" hidden>
+      <button type="button" class="modesel-btn" id="modes-btn" aria-haspopup="listbox" aria-expanded="false">
+        <span id="modes-cur">深度思考</span>
+        <svg class="modesel-caret" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <div class="modesel-menu" id="modes-menu" role="listbox" hidden>
+        <button type="button" class="modesel-opt" data-mode="deep" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>深度思考</b><small>whu DeepSeek，慢慢想</small></span></button>
+        <button type="button" class="modesel-opt" data-mode="fast" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>快速</b><small>aibqh.tech 免费池，答得快</small></span></button>
+        <button type="button" class="modesel-opt" data-mode="balanced" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>均衡</b><small>Wajo Fo，约一分钟，一次出整段</small></span></button>
+      </div>
+    </div>
     <button type="submit" class="send" id="go" title="开始（Enter）" aria-label="开始"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   </form>
-  <div class="modes" id="modes" hidden>
-    <button type="button" data-mode="deep" title="深度思考模式：whu DeepSeek，慢慢想">深度思考</button>
-    <button type="button" data-mode="fast" title="快速模式：aibqh.tech 免费池，答得快">快速</button>
-  </div>
   <div class="starters" id="starters" hidden></div>
   <p class="status" id="status" hidden></p>
   <div id="projects" hidden><p class="list-h">我的学习</p><div class="list" id="list"></div></div>
@@ -144,20 +176,32 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
   // 回答模式：深度思考（whu DeepSeek）/ 快速（aibqh.tech 免费池）。服务端只给一个模式时不显示切换
   let mode = 'deep';
   try { const saved = localStorage.getItem('vl-mode'); if (saved) mode = saved; } catch { /* 隐私模式下读不到 */ }
+  const MODE_LABEL = { deep: '深度思考', fast: '快速', balanced: '均衡' };
   function renderModes() {
     const ms = data.modes || ['deep'];
     if (data.course) { $('modes').hidden = true; return; }
     $('modes').hidden = ms.length < 2;
     if (!ms.includes(mode)) mode = 'deep';
-    document.querySelectorAll('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
+    $('modes-cur').textContent = MODE_LABEL[mode] || mode;
+    document.querySelectorAll('#modes-menu .modesel-opt').forEach((b) => { b.classList.toggle('on', b.dataset.mode === mode); b.hidden = !ms.includes(b.dataset.mode); });
   }
-  $('modes').addEventListener('click', (e) => {
-    const b = e.target.closest('button');
+  function closeModes() { $('modes').classList.remove('open'); $('modes-menu').hidden = true; $('modes-btn').setAttribute('aria-expanded', 'false'); }
+  $('modes-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const open = $('modes').classList.toggle('open');
+    $('modes-menu').hidden = !open;
+    $('modes-btn').setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  $('modes-menu').addEventListener('click', (e) => {
+    const b = e.target.closest('.modesel-opt');
     if (!b) return;
     mode = b.dataset.mode;
     try { localStorage.setItem('vl-mode', mode); } catch { /* 隐私模式下写不进 */ }
+    closeModes();
     renderModes();
   });
+  document.addEventListener('click', (e) => { if (!e.target.closest('#modes')) closeModes(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModes(); });
 
   // 多久以前
   function ago(iso) {
@@ -317,17 +361,90 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 
   // 写了一句话：开一个新项目，跳进去，让它回答这句话
   let busy = false;
+  // ---------- 附图：和学习页一样，压小后先传上去（暂存），开项目时挪进项目 ----------
+  const IMG_MAX = 10;
+  let imgs = [];
+  const newId = () => Math.random().toString(36).slice(2, 10);
+  function renderImgs() {
+    const box = $('imgs');
+    box.innerHTML = imgs.map((x) => '<div class="ask-img' + (x.name ? '' : ' up') + '"><img src="' + esc(x.src) + '" alt="附图"><button type="button" data-unimg="' + esc(x.id) + '" aria-label="去掉这张">×</button></div>').join('');
+    box.hidden = !imgs.length;
+    $('new').classList.toggle('has-img', imgs.length > 0);
+  }
+  function shrink(file) {
+    return new Promise((ok, bad) => {
+      const url = URL.createObjectURL(file);
+      const im = new Image();
+      im.onload = () => {
+        URL.revokeObjectURL(url);
+        const k = Math.min(1, 1600 / Math.max(im.naturalWidth, im.naturalHeight));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(im.naturalWidth * k));
+        c.height = Math.max(1, Math.round(im.naturalHeight * k));
+        const g = c.getContext('2d');
+        g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(im, 0, 0, c.width, c.height);
+        let qq = 0.88, d = c.toDataURL('image/jpeg', qq);
+        while (d.length > 900000 && qq > 0.4) { qq -= 0.12; d = c.toDataURL('image/jpeg', qq); }
+        if (d.length > 900000) { const c2 = document.createElement('canvas'); c2.width = Math.round(c.width / 2); c2.height = Math.round(c.height / 2); c2.getContext('2d').drawImage(c, 0, 0, c2.width, c2.height); d = c2.toDataURL('image/jpeg', 0.8); }
+        ok(d);
+      };
+      im.onerror = () => { URL.revokeObjectURL(url); bad(new Error('读不了这张图')); };
+      im.src = url;
+    });
+  }
+  async function addImages(files) {
+    files = [...files].filter((f) => f && /^image\//.test(f.type));
+    if (!files.length) return;
+    if (location.protocol === 'file:') { say('没连上本机服务，不能附图。'); return; }
+    const room = IMG_MAX - imgs.length;
+    if (room <= 0) { say('一次最多附 ' + IMG_MAX + ' 张图。'); return; }
+    say(files.length > room ? '一次最多附 ' + IMG_MAX + ' 张图，多的没加上。' : '');
+    for (const f of files.slice(0, room)) {
+      const x = { id: newId(), src: '', name: '' };
+      try { x.src = await shrink(f); } catch { say('有一张图读不了，跳过了。'); continue; }
+      imgs.push(x);
+      renderImgs();
+      try {
+        const r = await fetch('/api/upload', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: x.src }) });
+        const j = r.ok ? await r.json() : null;
+        if (!j || !j.name) throw new Error();
+        x.name = j.name;
+      } catch {
+        imgs = imgs.filter((y) => y !== x);
+        say('有一张图没传上去，再试一次。');
+      }
+      renderImgs();
+    }
+  }
+  $('btn-attach').addEventListener('click', () => $('file').click());
+  $('file').addEventListener('change', (e) => { addImages(e.target.files); e.target.value = ''; });
+  q.addEventListener('paste', (e) => {
+    const fl = [...((e.clipboardData && e.clipboardData.items) || [])].filter((it) => it.kind === 'file' && /^image\//.test(it.type)).map((it) => it.getAsFile());
+    if (fl.length) { e.preventDefault(); addImages(fl); }
+  });
+  $('imgs').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-unimg]');
+    if (!b) return;
+    imgs = imgs.filter((x) => x.id !== b.dataset.unimg);
+    renderImgs();
+  });
   async function start() {
-    const text = q.value.trim();
-    if (!text || busy) return;
+    let text = q.value.trim();
+    if (busy) return;
+    if (imgs.some((x) => !x.name)) { say('图还在上传，等一下再开始。'); return; }
+    const names = imgs.map((x) => x.name);
+    if (!text && names.length) text = '看看这' + (names.length > 1 ? '几' : '') + '张图';
+    if (!text) return;
     busy = true;
     $('go').disabled = true;
     say('');
     try {
-      const r = await fetch('/api/new', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ q: text, mode }) });
+      const r = await fetch('/api/new', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ q: text, mode, images: names }) });
       const j = await r.json();
       if (!r.ok || !j.slug) throw new Error(j.error || 'new');
-      location.href = '/' + encodeURIComponent(j.slug) + '/?ask=' + encodeURIComponent(text);
+      const got = Array.isArray(j.images) ? j.images : [];
+      location.href = '/' + encodeURIComponent(j.slug) + '/?ask=' + encodeURIComponent(text) + (got.length ? '&img=' + encodeURIComponent(got.join(',')) : '');
     } catch {
       say(location.protocol === 'file:' ? '没连上本机服务。' : '没开成，再试一次。');
       busy = false;
@@ -348,6 +465,93 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     } catch { /* 服务暂时连不上，下一轮再试 */ }
   }
   setInterval(poll, 4000);
+})();
+</script>
+<style>
+/* 教程：引导式上手。亮出一个东西，旁边一个小气泡：一句说明、进度、跳过、下一步（2026-12-01） */
+.vt-block { position: fixed; inset: 0; z-index: 900; background: transparent; }
+.vt-hole { position: fixed; z-index: 901; border-radius: 10px; box-shadow: 0 0 0 9999px rgba(10, 14, 20, .58); pointer-events: none; transition: top .2s, left .2s, width .2s, height .2s; }
+.vt-tip { position: fixed; z-index: 902; width: min(320px, calc(100vw - 24px)); padding: 14px 16px 12px; border-radius: 14px; background: var(--sheet); color: var(--ink); border: 1px solid var(--rule); box-shadow: 0 10px 34px rgba(0, 0, 0, .3); font: 14.5px/1.6 var(--f-body); }
+.vt-tip p { margin: 0 0 12px; }
+.vt-row { display: flex; align-items: center; gap: 8px; }
+.vt-n { color: var(--ink-3); font-size: 12.5px; margin-right: auto; }
+.vt-row button { border: 1px solid var(--rule); background: var(--sheet); color: var(--ink-2); padding: 6px 13px; border-radius: 8px; font: inherit; font-size: 13.5px; cursor: pointer; }
+.vt-row button.vt-next { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.vt-show { opacity: 1 !important; }
+.vt-fab { position: fixed; top: max(12px, env(safe-area-inset-top, 0px)); right: max(14px, env(safe-area-inset-right, 0px)); z-index: 30; border: 1px solid var(--rule); background: var(--sheet); color: var(--ink-2); padding: 6px 13px; border-radius: 8px; font: 13.5px/1.35 var(--f-body); cursor: pointer; }
+</style>
+<script>
+(() => {
+  'use strict';
+  const ok = (el) => el && el.getClientRects().length && !el.closest('[hidden]');
+  let cur = null;
+  function stop(key) {
+    if (!cur) return;
+    try { localStorage.setItem(key, '1'); } catch { /* 隐私模式 */ }
+    cur.nodes.forEach((n) => n.remove());
+    document.querySelectorAll('.vt-show').forEach((n) => n.classList.remove('vt-show'));
+    window.removeEventListener('resize', cur.place, true);
+    window.removeEventListener('scroll', cur.place, true);
+    document.removeEventListener('keydown', cur.esc, true);
+    cur = null;
+  }
+  // steps: [{ sel, text, show }]，找不到或看不见的那步自动跳过
+  window.vlTour = function (steps, key) {
+    if (cur) return;
+    const list = steps.map((s) => Object.assign({}, s, { el: [].concat(s.sel).map((q) => [...document.querySelectorAll(q)].find(ok)).find(Boolean) })).filter((s) => s.el);
+    if (!list.length) return;
+    const block = document.createElement('div'); block.className = 'vt-block';
+    const hole = document.createElement('div'); hole.className = 'vt-hole';
+    const tip = document.createElement('div'); tip.className = 'vt-tip'; tip.setAttribute('role', 'dialog');
+    document.body.append(block, hole, tip);
+    let i = 0;
+    const place = () => {
+      const s = list[i]; if (!s) return;
+      const r = s.el.getBoundingClientRect(); const pad = 6;
+      Object.assign(hole.style, { top: r.top - pad + 'px', left: r.left - pad + 'px', width: r.width + pad * 2 + 'px', height: r.height + pad * 2 + 'px' });
+      const vw = innerWidth, vh = innerHeight, tw = tip.offsetWidth, th = tip.offsetHeight;
+      let top = r.bottom + pad + 10;
+      if (top + th > vh - 10) top = r.top - pad - 10 - th;
+      if (top < 10) top = Math.max(10, Math.min(vh - th - 10, r.top + 20));
+      const left = Math.max(12, Math.min(vw - tw - 12, r.left + r.width / 2 - tw / 2));
+      tip.style.top = top + 'px'; tip.style.left = left + 'px';
+    };
+    const show = () => {
+      const s = list[i];
+      document.querySelectorAll('.vt-show').forEach((n) => n.classList.remove('vt-show'));
+      if (s.show) s.el.classList.add('vt-show');
+      const last = i === list.length - 1;
+      tip.innerHTML = '<p></p><div class="vt-row"><span class="vt-n">' + (i + 1) + ' / ' + list.length + '</span>' + (last ? '' : '<button type="button" class="vt-skip">跳过</button>') + '<button type="button" class="vt-next">' + (last ? '知道了' : '下一步') + '</button></div>';
+      tip.querySelector('p').textContent = s.text;
+      tip.querySelector('.vt-next').onclick = () => { if (last) stop(key); else { i++; show(); } };
+      const sk = tip.querySelector('.vt-skip'); if (sk) sk.onclick = () => stop(key);
+      s.el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      place(); setTimeout(place, 350);
+      tip.querySelector('.vt-next').focus({ preventScroll: true });
+    };
+    const esc = (e) => { if (e.key === 'Escape') stop(key); };
+    cur = { nodes: [block, hole, tip], place, esc };
+    window.addEventListener('resize', place, true);
+    window.addEventListener('scroll', place, true);
+    document.addEventListener('keydown', esc, true);
+    show();
+  };
+  window.vlTourDone = (key) => { try { return localStorage.getItem(key) === '1'; } catch { return true; } };
+})();
+</script>
+<script>
+(() => {
+  const KEY = 'vl-tour-home';
+  const steps = [
+    { sel: '#q', text: '在这里写一句你想学的东西，比如「卡方检验是干嘛的」。一句话就够，不用写得很专业。' },
+    { sel: '#modes-btn', text: '选回答方式：快速几秒出字，适合小问题；均衡约一分钟，质量好还能上网搜；深度最慢，留给难题。' },
+    { sel: '#go', text: '点这里开始。开题前会先问你两三个小问题，选了答得更对口，不想选可以跳过。' },
+    { sel: ['#starters button', '#starters'], text: '不知道问什么，就点一个现成的问题试试。' },
+    { sel: '#list', text: '学过的都在这里，点开接着学。这个列表大家共用，别删别人的。' },
+    { sel: '#btn-tour', text: '想再看一遍，随时点「教程」。' },
+  ];
+  document.getElementById('btn-tour').addEventListener('click', () => window.vlTour(steps, KEY));
+  if (!window.vlTourDone(KEY)) setTimeout(() => { if (!window.vlTourDone(KEY)) window.vlTour(steps, KEY); }, 700);
 })();
 </script>
 </html>
