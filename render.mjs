@@ -15,8 +15,9 @@ export const embed = (v) => JSON.stringify(v).replace(/</g, '\\u003c').replace(/
 export const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
 // 学习页：模板 + 这个项目的 topic.json + 回答格式
-export function renderTopic(dir) {
-  const topic = readJson(path.join(dir, 'topic.json'));
+// serve：给页面之前再加工一下（serve.mjs 用它接上学习画像）；check.mjs 不传，原样
+export function renderTopic(dir, serve = (t) => t) {
+  const topic = serve(readJson(path.join(dir, 'topic.json')));
   if (!topic) return null;
   const spec = fs.readFileSync(path.join(HERE, 'answer-spec.md'), 'utf8');
   const template = fs.readFileSync(path.join(HERE, 'template.html'), 'utf8');
