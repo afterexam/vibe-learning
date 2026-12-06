@@ -227,6 +227,13 @@ button.trail-i:hover { color: var(--accent); }
 .q-imgs { display: flex; flex-wrap: wrap; gap: 8px; margin: -4px 0 12px; }
 .q-imgs a { display: block; width: 84px; height: 84px; border-radius: 10px; overflow: hidden; border: 1px solid var(--rule); }
 .q-imgs img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* 均衡模式附的文件：一个带原文件名的小条，点了下载 */
+.ask-img.file { width: auto; max-width: 200px; display: flex; align-items: center; padding: 0 28px 0 10px; font-size: 12px; color: var(--ink-2); }
+.ask-img.file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-img.file.up::after { content: none; }
+.ask-img.file.up span { opacity: .5; }
+.q-imgs a.q-file { width: auto; height: auto; max-width: 260px; padding: 6px 10px; font-size: 13px; color: var(--ink-2); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q-imgs a.q-file:hover { color: var(--ink); }
 /* 提问框上面切模式：深度思考 / 快速。只有一个模式时不显示 */
 .modesel { position: relative; display: inline-flex; align-self: center; flex: none; margin: 0; }
 .modesel-btn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px 5px 12px; border: 1px solid var(--rule); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 13px; cursor: pointer; transition: border-color .15s, color .15s; }
@@ -687,13 +694,28 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     document.querySelectorAll('#ask-modes-menu .modesel-opt[data-mode]').forEach((b) => { b.classList.toggle('on', b.dataset.mode === askMode); b.hidden = !ms.includes(b.dataset.mode); });
     const su = document.querySelector('#ask-modes-menu [data-act="custom-setup"]');
     if (su) { su.hidden = !VLC; $('ask-modes-setup').textContent = hasCustom() ? '自定义 API 设置…' : '设置自定义 API…'; }
+    // 均衡模式（Fo 能自己下载打开）可以附文件；别的模式只能附图
+    $('ask-file').accept = askMode === 'balanced' ? 'image/*,' + FILE_ACCEPT : 'image/*';
+    $('btn-attach').title = askMode === 'balanced' ? '附图或文件（最多 10 个，图也可以直接粘贴）' : '附图（最多 10 张，也可以直接粘贴）';
   }
+  // 均衡模式能附的文件（服务端 FILE_NAME 认的后缀）
+  const FILE_EXT = /\.(pdf|docx|xlsx|pptx|doc|xls|ppt|zip|tar\.gz|tgz|7z|txt|md|csv|json|py|ipynb|js|ts|java|c|cpp|h|go|rs|sh|tex)$/i;
+  const FILE_ACCEPT = '.pdf,.docx,.xlsx,.pptx,.doc,.xls,.ppt,.zip,.gz,.tgz,.7z,.txt,.md,.csv,.json,.py,.ipynb,.js,.ts,.java,.c,.cpp,.h,.go,.rs,.sh,.tex';
+  const FILE_MAX = 20 << 20;
+  const UP_RE = /^up-[0-9a-f]{24}\.(png|jpg|webp|gif|pdf|docx|xlsx|pptx|doc|xls|ppt|zip|tar\.gz|tgz|7z|txt|md|csv|json|py|ipynb|js|ts|java|c|cpp|h|go|rs|sh|tex)$/;
+  const IMG_RE = /^up-[0-9a-f]{24}\.(png|jpg|webp|gif)$/;
   function closeAskModes() { $('ask-modes').classList.remove('open'); $('ask-modes-menu').hidden = true; $('ask-modes-btn').setAttribute('aria-expanded', 'false'); }
   function setAskMode(m) {
     askMode = ['fast', 'balanced'].includes(m) || (m === 'custom' && hasCustom()) ? m : 'deep';
     try { localStorage.setItem('vl-mode', askMode); } catch { /* 隐私模式下写不进 */ }
     renderAskModes();
     renderCrumbs();
+    // 只有均衡模式能带文件：切走了就把已附的文件去掉，只留图
+    if (askMode !== 'balanced' && S.imgs && S.imgs.some((x) => x.file)) {
+      S.imgs = S.imgs.filter((x) => !x.file);
+      renderImgs();
+      toast('只有均衡模式能读附件，附的文件先去掉了，图还在。');
+    }
   }
   const SPEC = JSON.parse($('spec-data').textContent);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -719,6 +741,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     prompt_too_large: '这次带的材料太长了。换个更具体的问题试试。',
     network: '连不上 Claude。先看看终端里的 Claude Code 能不能用；上网要开代理的话，打开代理再问一次。',
     upstream_error: '连接中断了。再问一次试试。',
+    no_public_host: '这台服务没有公网地址，均衡模式拿不到附的文件。去掉文件再问，或者在有公网地址的服务上问。',
     busy: '这条分支里有人正在提问，等它答完再问；别的分支可以接着问。',
     // 用 Antigravity CLI（agy）回答时的几种
     no_cli_agy: '这台电脑上找不到 agy 命令。装好 Antigravity CLI（agy）后，重新打开学习页。',
@@ -1342,12 +1365,15 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     question = String(question || '').trim();
     // 底部提问框附的图跟着这一问走（备注卡片里不带图）
     const imgs = opt.card ? [] : S.imgs.slice();
-    if (imgs.some((x) => !x.name)) { toast('图还在上传，等一下再问。'); return; }
-    if (!question && imgs.length) question = '看看这' + (imgs.length > 1 ? '几' : '') + '张图';
+    if (imgs.some((x) => !x.name)) { toast('附件还在上传，等一下再问。'); return; }
+    if (!question && imgs.length) question = imgs.some((x) => x.file) ? '看看这' + (imgs.length > 1 ? '几个' : '个') + '附件' : '看看这' + (imgs.length > 1 ? '几' : '') + '张图';
     if (!question || !ready(t)) return;
     const images = imgs.map((x) => x.name);
+    const fnames = {};
+    for (const x of imgs) if (x.file) fnames[x.name] = x.fname;
+    const fn = Object.keys(fnames).length ? fnames : undefined;
     const draft = S.draft && S.draft.t === t ? S.draft : null;
-    const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, images: images.length ? images : undefined, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now() };
+    const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, images: images.length ? images : undefined, fnames: fn, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now() };
     S.pends.set(t || '', p);
     const dropP = () => { if (S.pends.get(t || '') === p) S.pends.delete(t || ''); };
     if (p.card) { delete S.inputs[t]; S.active = t; } else { $('ask-input').value = ''; autosize(); S.imgs = []; renderImgs(); }
@@ -1360,7 +1386,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const r = await S.sample([{ role: 'user', content: buildPrompt(question, t, p.card, p.near) }], {
         signal: p.ctl.signal,
         images: p.images,
-        qa: { id: p.qid, at: p.at, q: p.q, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, images: p.images },
+        qa: { id: p.qid, at: p.at, q: p.q, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, images: p.images, fnames: p.fnames },
         onText: ({ text }) => {
           p.text = text;
           p.status = ''; // 查完资料开始写了
@@ -1394,7 +1420,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   async function settle(p, blocks, interrupted) {
     if (S.pends.get(p.t || '') === p) S.pends.delete(p.t || '');
-    const qa = { id: p.qid || newId(), at: p.at || now(), q: p.q, images: p.images, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, blocks, interrupted: interrupted || undefined };
+    const qa = { id: p.qid || newId(), at: p.at || now(), q: p.q, images: p.images, fnames: p.fnames, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, blocks, interrupted: interrupted || undefined };
     const pre = 'pending:' + p.qid + ':';
     for (const k of Object.keys(S.stepAt)) if (k.startsWith(pre)) { S.stepAt[qa.id + ':' + k.slice(pre.length)] = S.stepAt[k]; delete S.stepAt[k]; }
     S.qas.push(qa);
@@ -1455,7 +1481,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   // class 后面跟什么都认（layer、says……）：以前只认 layer，话画在图里的一步步的图一重画（比如点「问 Claude」）就跳回第一页
   const keySteps = (h, key) => h.replace(/<div class="st(?: [^"]*)?">/, (m) => m.slice(0, -1) + ' data-key="' + esc(key) + '">');
   const keyedBlockHTML = (b, key) => (b && b.t === 'view' && b.kind === 'steps' ? keySteps(blockHTML(b, key), key) : blockHTML(b, key));
-  const qImgs = (ns) => (Array.isArray(ns) && ns.length ? '<div class="q-imgs">' + ns.filter((n) => /^up-[0-9a-f]{24}\.(png|jpg|webp|gif)$/.test(n)).map((n) => '<a href="media/' + n + '" target="_blank" rel="noopener"><img src="media/' + n + '" alt="附图" loading="lazy"></a>').join('') + '</div>' : '');
+  // 附图是小图；附的文件（均衡模式）是带原文件名的下载链接
+  const qImgs = (ns, fn) => (Array.isArray(ns) && ns.length ? '<div class="q-imgs">' + ns.filter((n) => UP_RE.test(n)).map((n) => IMG_RE.test(n)
+    ? '<a href="media/' + n + '" target="_blank" rel="noopener"><img src="media/' + n + '" alt="附图" loading="lazy"></a>'
+    : '<a class="q-file" href="media/' + n + '" download="' + esc((fn && fn[n]) || n) + '" title="下载附件">📎 ' + esc((fn && fn[n]) || n) + '</a>').join('') + '</div>' : '');
   function qaHTML(qa) {
     // 旧数据里「换个角度」加上的图，接在原回答后面
     const blocks = arr(qa.blocks).concat(...arr(qa.extra).map((ex) => arr(ex.blocks)));
@@ -1473,7 +1502,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const rt = inRetell ? '' : '<button type="button" class="ico rt' + (retellsOf(qa.id).length ? ' on' : '') + '" data-retell="' + esc(qa.id) + '" aria-label="复述" data-tip="复述">' + ICON_RETELL + '</button>';
     // 课程里：预先放好的笔记带 lesson；学习者在笔记某一块旁边问的（near），接在那一块后面，往里缩一点
     const cls = isLesson(qa) ? ' lesson' : !qa.thread && qa.near && COURSE() ? ' asked' : '';
-    return '<article class="qa' + cls + '" id="qa-' + esc(qa.id) + '" data-qa="' + esc(qa.id) + '"><div class="q">' + esc(qa.q) + '</div>' + qImgs(qa.images) +
+    return '<article class="qa' + cls + '" id="qa-' + esc(qa.id) + '" data-qa="' + esc(qa.id) + '"><div class="q">' + esc(qa.q) + '</div>' + qImgs(qa.images, qa.fnames) +
       '<div class="a">' + inner + (qa.interrupted ? '<p class="hint">回答中断了，上面是收到的部分。</p>' : '') + undo + rt + '</div></article>';
   }
   // 一页的问答。课程的开头那一页：这一集的标题，然后笔记一块一块排下来，分三段；
@@ -1511,7 +1540,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const L = liveOn(t);
     if (L) qs = qs.filter((q) => !(q.pending && q.id === L.id));
     const tail = L ? liveHTML(L) : '';
-    const pend = () => '<article class="qa' + (p.near ? ' asked' : '') + '"><div class="q">' + esc(p.q) + '</div>' + qImgs(p.images) + '<div class="a" data-pend="' + esc(p.qid) + '">' + pendingInner(p) + '</div></article>';
+    const pend = () => '<article class="qa' + (p.near ? ' asked' : '') + '"><div class="q">' + esc(p.q) + '</div>' + qImgs(p.images, p.fnames) + '<div class="a" data-pend="' + esc(p.qid) + '">' + pendingInner(p) + '</div></article>';
     const lessons = !t && COURSE() ? qs.filter(isLesson) : [];
     if (!lessons.length) return qs.map(qaHTML).join('') + (p ? pend() : '') + tail;
     const ids = new Set(lessons.map((q) => q.id));
@@ -2910,7 +2939,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const IMG_MAX = 10;
   function renderImgs() {
     const box = $('ask-imgs');
-    box.innerHTML = S.imgs.map((x) => '<div class="ask-img' + (x.name ? '' : ' up') + '"><img src="' + esc(x.src) + '" alt="附图"><button type="button" data-unimg="' + esc(x.id) + '" aria-label="去掉这张">×</button></div>').join('');
+    box.innerHTML = S.imgs.map((x) => x.file
+      ? '<div class="ask-img file' + (x.name ? '' : ' up') + '" title="' + esc(x.fname) + '"><span>📎 ' + esc(x.fname) + '</span><button type="button" data-unimg="' + esc(x.id) + '" aria-label="去掉这个">×</button></div>'
+      : '<div class="ask-img' + (x.name ? '' : ' up') + '"><img src="' + esc(x.src) + '" alt="附图"><button type="button" data-unimg="' + esc(x.id) + '" aria-label="去掉这张">×</button></div>').join('');
     box.hidden = !S.imgs.length;
     document.querySelector('.ask-row').classList.toggle('has-img', S.imgs.length > 0);
   }
@@ -2938,13 +2969,41 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     });
   }
   async function addImages(files) {
-    files = [...files].filter((f) => f && /^image\//.test(f.type));
+    files = [...files].filter(Boolean);
+    const isImg = (f) => /^image\//.test(f.type);
+    // 文件（PDF、Word、压缩包……）只有均衡模式收
+    const nonImg = files.filter((f) => !isImg(f));
+    if (nonImg.length) {
+      if (askMode !== 'balanced') toast('只有均衡模式能读附件（PDF、Word、压缩包……），先在模式菜单里切到均衡。');
+      else if (nonImg.some((f) => !FILE_EXT.test(f.name))) toast('有的文件类型读不了，跳过了。');
+      else if (nonImg.some((f) => f.size > FILE_MAX)) toast('一个文件最多 20 MB，太大的跳过了。');
+    }
+    files = files.filter((f) => isImg(f) || (askMode === 'balanced' && FILE_EXT.test(f.name) && f.size > 0 && f.size <= FILE_MAX));
     if (!files.length) return;
     if (!S.sample) { toast('没连上本机服务，不能附图。'); return; }
+    const many = askMode === 'balanced' ? ' 个附件' : ' 张图';
     const room = IMG_MAX - S.imgs.length;
-    if (room <= 0) { toast('一次最多附 ' + IMG_MAX + ' 张图。'); return; }
-    if (files.length > room) toast('一次最多附 ' + IMG_MAX + ' 张图，多的没加上。');
+    if (room <= 0) { toast('一次最多附 ' + IMG_MAX + many + '。'); return; }
+    if (files.length > room) toast('一次最多附 ' + IMG_MAX + many + '，多的没加上。');
     for (const f of files.slice(0, room)) {
+      if (!isImg(f)) {
+        // 文件不压：原样字节传上去，原名放在 X-Filename 头里
+        const x = { id: newId(), src: '', name: '', file: true, fname: f.name };
+        S.imgs.push(x);
+        renderImgs();
+        try {
+          const r = await fetch('api/upload', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': encodeURIComponent(f.name) }, body: f });
+          const j = r.ok ? await r.json() : null;
+          if (!j || !j.name) throw new Error();
+          x.name = j.name;
+          x.fname = j.fname || f.name;
+        } catch {
+          S.imgs = S.imgs.filter((y) => y !== x);
+          toast('有一个文件没传上去，再试一次。');
+        }
+        renderImgs();
+        continue;
+      }
       const x = { id: newId(), src: '', name: '' };
       try { x.src = await shrink(f); } catch { toast('有一张图读不了，跳过了。'); continue; }
       S.imgs.push(x);
@@ -3171,8 +3230,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     try { history.replaceState(history.state, '', location.pathname + location.hash); } catch { /* 本地文件打开时不改地址 */ }
     if (S.qas.length || S.page || S.pends.size) return;
     // 首页附的图（已挪进项目的 media/）：放进底部提问框，第一问带上
-    const homeImgs = String(sp.get('img') || '').split(',').filter((n) => /^up-[0-9a-f]{24}\.(png|jpg|webp|gif)$/.test(n)).slice(0, IMG_MAX);
-    if (homeImgs.length) { S.imgs = homeImgs.map((n) => ({ id: newId(), src: 'media/' + n, name: n })); renderImgs(); }
+    const homeImgs = String(sp.get('img') || '').split(',').filter((n) => UP_RE.test(n)).slice(0, IMG_MAX);
+    let homeFn = {};
+    try { homeFn = JSON.parse(sp.get('fn') || '{}') || {}; } catch { /* 没带原名就用随机名 */ }
+    if (homeImgs.length) { S.imgs = homeImgs.map((n) => IMG_RE.test(n) ? { id: newId(), src: 'media/' + n, name: n } : { id: newId(), src: '', name: n, file: true, fname: typeof homeFn[n] === 'string' ? homeFn[n] : n }); renderImgs(); }
     if (!TOPIC.probeDone && (TOPIC.probing || arr(TOPIC.probe).length)) {
       S.homeQ = q;
       S.probeSel = {};

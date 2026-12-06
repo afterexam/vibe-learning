@@ -74,6 +74,10 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .ask-img.up img { opacity: .45; }
 .ask-img.up::after { content: "上传中"; position: absolute; inset: auto 0 4px; text-align: center; font-size: 11px; color: var(--ink-2); }
 .ask-img button { position: absolute; top: 2px; right: 2px; width: 20px; height: 20px; border: 0; border-radius: 50%; padding: 0; background: color-mix(in srgb, var(--ink) 70%, transparent); color: var(--sheet); font-size: 13px; line-height: 20px; cursor: pointer; }
+.ask-img.file { width: auto; max-width: 200px; display: flex; align-items: center; padding: 0 28px 0 10px; font-size: 12px; color: var(--ink-2); }
+.ask-img.file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask-img.file.up::after { content: none; }
+.ask-img.file.up span { opacity: .5; }
 .ask-row.has-img .send { background: var(--accent); color: var(--accent-ink); cursor: pointer; }
 .status { margin: 10px 4px 0; color: var(--ink-3); font-size: 13px; }
 /* 回答模式选择器：一个下拉按钮（Codex 风格）。只有一个模式时不显示 */
@@ -191,6 +195,20 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     document.querySelectorAll('#modes-menu .modesel-opt[data-mode]').forEach((b) => { b.classList.toggle('on', b.dataset.mode === mode); b.hidden = !ms.includes(b.dataset.mode); });
     const su = document.querySelector('#modes-menu [data-act="custom-setup"]');
     if (su) { su.hidden = !VLC; $('modes-setup').textContent = VLC && VLC.get() ? '自定义 API 设置…' : '设置自定义 API…'; }
+    // 均衡模式（Fo 能自己下载打开）可以附文件；别的模式只能附图
+    $('file').accept = mode === 'balanced' ? 'image/*,' + FILE_ACCEPT : 'image/*';
+    $('btn-attach').title = mode === 'balanced' ? '附图或文件（最多 10 个，图也可以直接粘贴）' : '附图（最多 10 张，也可以直接粘贴）';
+  }
+  // 均衡模式能附的文件（服务端 FILE_NAME 认的后缀）
+  const FILE_EXT = /\.(pdf|docx|xlsx|pptx|doc|xls|ppt|zip|tar\.gz|tgz|7z|txt|md|csv|json|py|ipynb|js|ts|java|c|cpp|h|go|rs|sh|tex)$/i;
+  const FILE_ACCEPT = '.pdf,.docx,.xlsx,.pptx,.doc,.xls,.ppt,.zip,.gz,.tgz,.7z,.txt,.md,.csv,.json,.py,.ipynb,.js,.ts,.java,.c,.cpp,.h,.go,.rs,.sh,.tex';
+  const FILE_MAX = 20 << 20;
+  // 切走均衡模式：已附的文件去掉，只留图
+  function dropFiles() {
+    if (mode === 'balanced' || !imgs.some((x) => x.file)) return;
+    imgs = imgs.filter((x) => !x.file);
+    renderImgs();
+    say('只有均衡模式能读附件，附的文件先去掉了，图还在。');
   }
   function closeModes() { $('modes').classList.remove('open'); $('modes-menu').hidden = true; $('modes-btn').setAttribute('aria-expanded', 'false'); }
   $('modes-btn').addEventListener('click', (e) => {
@@ -208,6 +226,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
         if (c) mode = 'custom'; else if (mode === 'custom') mode = 'deep';
         try { localStorage.setItem('vl-mode', mode); } catch { /* 隐私模式下写不进 */ }
         renderModes();
+        dropFiles();
       });
       return;
     }
@@ -215,6 +234,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     try { localStorage.setItem('vl-mode', mode); } catch { /* 隐私模式下写不进 */ }
     closeModes();
     renderModes();
+    dropFiles();
   });
   document.addEventListener('click', (e) => { if (!e.target.closest('#modes')) closeModes(); });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModes(); });
@@ -383,7 +403,9 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
   const newId = () => Math.random().toString(36).slice(2, 10);
   function renderImgs() {
     const box = $('imgs');
-    box.innerHTML = imgs.map((x) => '<div class="ask-img' + (x.name ? '' : ' up') + '"><img src="' + esc(x.src) + '" alt="附图"><button type="button" data-unimg="' + esc(x.id) + '" aria-label="去掉这张">×</button></div>').join('');
+    box.innerHTML = imgs.map((x) => x.file
+      ? '<div class="ask-img file' + (x.name ? '' : ' up') + '" title="' + esc(x.fname) + '"><span>📎 ' + esc(x.fname) + '</span><button type="button" data-unimg="' + esc(x.id) + '" aria-label="去掉这个">×</button></div>'
+      : '<div class="ask-img' + (x.name ? '' : ' up') + '"><img src="' + esc(x.src) + '" alt="附图"><button type="button" data-unimg="' + esc(x.id) + '" aria-label="去掉这张">×</button></div>').join('');
     box.hidden = !imgs.length;
     $('new').classList.toggle('has-img', imgs.length > 0);
   }
@@ -410,13 +432,42 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     });
   }
   async function addImages(files) {
-    files = [...files].filter((f) => f && /^image\//.test(f.type));
-    if (!files.length) return;
+    files = [...files].filter(Boolean);
+    const isImg = (f) => /^image\//.test(f.type);
+    // 文件（PDF、Word、压缩包……）只有均衡模式收
+    const nonImg = files.filter((f) => !isImg(f));
+    let warn = '';
+    if (nonImg.length) {
+      if (mode !== 'balanced') warn = '只有均衡模式能读附件（PDF、Word、压缩包……），先在模式菜单里切到均衡。';
+      else if (nonImg.some((f) => !FILE_EXT.test(f.name))) warn = '有的文件类型读不了，跳过了。';
+      else if (nonImg.some((f) => f.size > FILE_MAX)) warn = '一个文件最多 20 MB，太大的跳过了。';
+    }
+    files = files.filter((f) => isImg(f) || (mode === 'balanced' && FILE_EXT.test(f.name) && f.size > 0 && f.size <= FILE_MAX));
+    if (!files.length) { if (warn) say(warn); return; }
     if (location.protocol === 'file:') { say('没连上本机服务，不能附图。'); return; }
+    const many = mode === 'balanced' ? ' 个附件' : ' 张图';
     const room = IMG_MAX - imgs.length;
-    if (room <= 0) { say('一次最多附 ' + IMG_MAX + ' 张图。'); return; }
-    say(files.length > room ? '一次最多附 ' + IMG_MAX + ' 张图，多的没加上。' : '');
+    if (room <= 0) { say('一次最多附 ' + IMG_MAX + many + '。'); return; }
+    say(files.length > room ? '一次最多附 ' + IMG_MAX + many + '，多的没加上。' : warn);
     for (const f of files.slice(0, room)) {
+      if (!isImg(f)) {
+        // 文件不压：原样字节传上去，原名放在 X-Filename 头里
+        const x = { id: newId(), src: '', name: '', file: true, fname: f.name };
+        imgs.push(x);
+        renderImgs();
+        try {
+          const r = await fetch('/api/upload', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': encodeURIComponent(f.name) }, body: f });
+          const j = r.ok ? await r.json() : null;
+          if (!j || !j.name) throw new Error();
+          x.name = j.name;
+          x.fname = j.fname || f.name;
+        } catch {
+          imgs = imgs.filter((y) => y !== x);
+          say('有一个文件没传上去，再试一次。');
+        }
+        renderImgs();
+        continue;
+      }
       const x = { id: newId(), src: '', name: '' };
       try { x.src = await shrink(f); } catch { say('有一张图读不了，跳过了。'); continue; }
       imgs.push(x);
@@ -448,9 +499,9 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
   async function start() {
     let text = q.value.trim();
     if (busy) return;
-    if (imgs.some((x) => !x.name)) { say('图还在上传，等一下再开始。'); return; }
+    if (imgs.some((x) => !x.name)) { say('附件还在上传，等一下再开始。'); return; }
     const names = imgs.map((x) => x.name);
-    if (!text && names.length) text = '看看这' + (names.length > 1 ? '几' : '') + '张图';
+    if (!text && names.length) text = imgs.some((x) => x.file) ? '看看这' + (names.length > 1 ? '几个' : '个') + '附件' : '看看这' + (names.length > 1 ? '几' : '') + '张图';
     if (!text) return;
     busy = true;
     $('go').disabled = true;
@@ -460,7 +511,8 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
       const j = await r.json();
       if (!r.ok || !j.slug) throw new Error(j.error || 'new');
       const got = Array.isArray(j.images) ? j.images : [];
-      location.href = '/' + encodeURIComponent(j.slug) + '/?ask=' + encodeURIComponent(text) + (got.length ? '&img=' + encodeURIComponent(got.join(',')) : '');
+      const fn = j.fnames && typeof j.fnames === 'object' && Object.keys(j.fnames).length ? '&fn=' + encodeURIComponent(JSON.stringify(j.fnames)) : '';
+      location.href = '/' + encodeURIComponent(j.slug) + '/?ask=' + encodeURIComponent(text) + (got.length ? '&img=' + encodeURIComponent(got.join(',')) : '') + fn;
     } catch {
       say(location.protocol === 'file:' ? '没连上本机服务。' : '没开成，再试一次。');
       busy = false;
