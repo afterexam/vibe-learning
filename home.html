@@ -181,7 +181,8 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
   try { data = JSON.parse($('home-data').textContent); } catch { /* 直接双击打开的文件，没有数据 */ }
 
   // 回答模式：深度思考（whu DeepSeek）/ 快速（aibqh.tech 免费池）。服务端只给一个模式时不显示切换
-  let mode = 'deep';
+  // 没选过的访客默认均衡；服务端没开均衡时退回深度
+  let mode = 'balanced';
   try { const saved = localStorage.getItem('vl-mode'); if (saved) mode = saved; } catch { /* 隐私模式下读不到 */ }
   const MODE_LABEL = { deep: '深度思考', fast: '快速', balanced: '均衡', custom: '自定义 API' };
   // 自定义 API：这个浏览器里存了配置才能选（见 vendor/vl-custom-api.js）
@@ -190,7 +191,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     const ms = (data.modes || ['deep']).concat(VLC && VLC.get() ? ['custom'] : []);
     if (data.course) { $('modes').hidden = true; return; }
     $('modes').hidden = ms.length < 2 && !VLC;
-    if (!ms.includes(mode)) mode = 'deep';
+    if (!ms.includes(mode)) mode = ms.includes('balanced') ? 'balanced' : 'deep';
     $('modes-cur').textContent = MODE_LABEL[mode] || mode;
     document.querySelectorAll('#modes-menu .modesel-opt[data-mode]').forEach((b) => { b.classList.toggle('on', b.dataset.mode === mode); b.hidden = !ms.includes(b.dataset.mode); });
     const su = document.querySelector('#modes-menu [data-act="custom-setup"]');
