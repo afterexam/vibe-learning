@@ -98,8 +98,9 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 /* 学过的项目：一张一张的卡片，最近问过的在前 */
 .list-h { margin: 52px 4px 12px; color: var(--ink-3); font-size: 13px; font-weight: 500; }
 .list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 22px 12px; }
-.proj { display: flex; flex-direction: column; gap: 6px; min-height: 118px; padding: 14px 16px; border: 1px solid var(--rule); border-radius: 14px; background: var(--sheet); color: inherit; text-decoration: none; transition: border-color .15s, box-shadow .15s, transform .15s; }
+.proj { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 118px; padding: 14px 16px; border: 1px solid var(--rule); border-radius: 14px; background: var(--sheet); color: inherit; text-decoration: none; transition: border-color .15s, box-shadow .15s, transform .15s; }
 .proj:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--rule)); box-shadow: var(--shadow); transform: translateY(-1px); }
+.proj b, .proj p { overflow-wrap: anywhere; word-break: break-word; }
 .proj b { font-size: 15.5px; font-weight: 600; line-height: 1.4; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .proj p { margin: 0; flex: 1; color: var(--ink-2); font-size: 13.5px; line-height: 1.55; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .proj span { color: var(--ink-3); font-size: 12.5px; }
@@ -111,7 +112,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .proj.stack::before { content: ''; position: absolute; z-index: -1; left: 14px; right: 14px; top: 12px; bottom: -9px; border: 1px solid var(--rule); border-radius: 12px; background: color-mix(in srgb, var(--sheet) 45%, var(--paper)); }
 .proj small { color: var(--ink-3); font-size: 12.5px; font-weight: 500; }
 /* 删除：平时不露，鼠标移到卡片上才出来，在卡片右下角；点一下变成红字「确定删除」，再点才删（2026-11-18） */
-.pw { position: relative; display: grid; }
+.pw { position: relative; display: grid; min-width: 0; }
 .pdel { position: absolute; right: 12px; bottom: 13px; border: 0; background: var(--sheet); padding: 2px 4px; cursor: pointer; color: var(--ink-3); font: inherit; font-size: 12.5px; visibility: hidden; }
 .pdel:hover, .pdel.arm { color: var(--r-contrast); }
 .pdel.arm { font-weight: 600; }
@@ -157,7 +158,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
       <div class="modesel-menu" id="modes-menu" role="listbox" hidden>
         <button type="button" class="modesel-opt" data-mode="deep" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>深度思考</b><small>whu DeepSeek，慢慢想</small></span></button>
         <button type="button" class="modesel-opt" data-mode="fast" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>快速</b><small>aibqh.tech 免费池，答得快</small></span></button>
-        <button type="button" class="modesel-opt" data-mode="balanced" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>均衡</b><small>Wajo Fo，约一分钟，一次出整段</small></span></button>
+        <button type="button" class="modesel-opt" data-mode="balanced" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>均衡（推荐使用）</b><small>Wajo Fo，约一分钟，一次出整段</small></span></button>
         <button type="button" class="modesel-opt" data-mode="custom" role="option" hidden><span class="modesel-check">✓</span><span class="modesel-txt"><b>自定义 API</b><small>你自己的接口，浏览器直连，key 不经过服务器</small></span></button>
         <button type="button" class="modesel-opt" data-act="custom-setup"><span class="modesel-check"></span><span class="modesel-txt"><b id="modes-setup">设置自定义 API…</b></span></button>
       </div>
