@@ -3044,6 +3044,30 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   $('map-close').addEventListener('click', closeMap);
   $('modal-close').addEventListener('click', () => { $('modal').hidden = true; });
   $('modal').addEventListener('click', (e) => { if (e.target === $('modal')) $('modal').hidden = true; });
+  // 键盘 ← →：等于点那张一步步的图的「上一步」「下一步」（鼠标照样能点）。翻刚点过的那张；没点过就翻屏幕上离中间最近的那张。
+  // 正在打字、拼音没上屏、带修饰键、开着地图或弹窗时不管（2026-12-07）
+  let stLast = null;
+  document.addEventListener('pointerdown', (e) => { const st = e.target.closest && e.target.closest('.st'); if (st) stLast = st; }, true);
+  document.addEventListener('keydown', (e) => {
+    if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.isComposing || e.defaultPrevented) return;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    if (!$('modal').hidden || !$('mapview').hidden || document.querySelector('.vt-tip')) return;
+    const vh = innerHeight, seen = (st) => { const r = st.getBoundingClientRect(); return r.bottom > 40 && r.top < vh - 40 && r.width > 0; };
+    let st = stLast && stLast.isConnected && seen(stLast) ? stLast : null;
+    if (!st) {
+      let best = Infinity;
+      document.querySelectorAll('#stream .qa:not(.live-qa) .st').forEach((x) => {
+        if (!seen(x)) return;
+        const r = x.getBoundingClientRect(), d = Math.abs((r.top + r.bottom) / 2 - vh / 2);
+        if (d < best) { best = d; st = x; }
+      });
+    }
+    if (!st) return;
+    const b = st.querySelector('[data-stmove="' + (e.key === 'ArrowRight' ? 1 : -1) + '"]');
+    e.preventDefault();
+    if (b && !b.disabled) { stLast = st; b.click(); }
+  });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('modal').hidden = true; hideBar(); closeColorPop(); closeMap(); closeAskModes(); } });
 
   // ---------- 启动 ----------
