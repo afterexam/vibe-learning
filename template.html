@@ -1136,7 +1136,36 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     return { objs, tail: depth > 0 ? start : -1 };
   }
-  const parseObjects = (text) => scan(text).objs;
+  // 模型漏了转义、字符串里直接写了 " 的一行：串里的 " 后面不是 , } ] : 的，当成内容补上反斜杠
+  function fixQuotes(s) {
+    let o = '';
+    let inStr = false;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (inStr && c === '\\') { o += c + (s[i + 1] || ''); i++; continue; }
+      if (c !== '"') { o += c; continue; }
+      if (!inStr) { inStr = true; o += c; continue; }
+      let j = i + 1;
+      while (j < s.length && /\s/.test(s[j])) j++;
+      if (j >= s.length || ',}]:'.includes(s[j])) { inStr = false; o += c; } else o += '\\"';
+    }
+    return o;
+  }
+  // 一行一个对象分开解析：一行坏了只丢这一行，不会把后面整段一起吞掉（2026-12-10：一个没转义的引号让回答只剩两段字、图全没了）
+  function parseObjects(text) {
+    const out = [];
+    for (const line of String(text || '').split('\n')) {
+      const s = line.trim();
+      if (!s) continue;
+      if (s[0] === '{' && s[s.length - 1] === '}') {
+        let o = null;
+        try { o = parseLoose(s); } catch { try { o = parseLoose(fixQuotes(s)); } catch { /* 下面再按括号找 */ } }
+        if (o) { out.push(o); continue; }
+      }
+      out.push(...scan(s).objs);
+    }
+    return out;
+  }
   // 流式显示：把还没写完的对象补上引号和括号，先画出已经到的部分。
   // 先试直接补全（正在写的字也能显示）；不行就退到上一个逗号或闭合括号再补
   function repair(s) {
@@ -1233,13 +1262,20 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function pageLabel(t) {
     if (!t) return TOPIC.title;
     if (t === RT) return '复述';
+    const lf = leafOf(t);
+    if (lf) return plain(lf.q);
     const r = retellOf(t);
     if (r) { const src = qaById(r.qa); return src ? plain(src.q) : '原回答找不到了'; }
     const an = anchorOf(t);
     return plain(an ? an.text : '');
   }
+  // 拆过的话题：原话是虚的根（开头那一页），不作答；每个小问题自己一页（叶子），父亲是开头那一页（2026-12-10）
+  const LEAVES = () => arr(TOPIC.leaves).filter((x) => x && typeof x.t === 'string' && str(x.q));
+  const leafOf = (t) => (t ? LEAVES().find((x) => x.t === t) || null : null);
+  const isSplit = () => LEAVES().length > 0 && !COURSE();
   function parentOf(t) {
     if (t === RT) return '';
+    if (leafOf(t)) return '';
     if (retellOf(t)) return RT;
     const an = anchorOf(t);
     const src = an && qaById(an.qa);
@@ -1340,6 +1376,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       courseBrief(t, near),
       retell ? retellBrief(t) : '',
       inRetell ? '【这一页在一页复述里】他在复述「' + pageLabel(inRetell) + '」那个回答时，选中一段接着问。' : '',
+      leafOf(t) ? '【这一页是怎么来的】他在首页问的是「' + TOPIC.title + '」。这句话太宽，拆成了几个小问题，一页答一个：\n' + LEAVES().map((x, i) => (i + 1) + '. ' + x.q).join('\n') + '\n这一页只回答第 ' + (LEAVES().indexOf(leafOf(t)) + 1) + ' 个；别的小问题有自己的页，这里不展开，需要时一句带过。' : '',
       chain.length ? '【这一页是怎么来的】这是一条备注，他选中一段文字问出来的，围绕那一段回答：\n' + chain.join('\n接着，') : '',
       '【这一页最近的问答】\n' + recent,
       card ? '【这次的回答显示在侧栏的备注卡片里】卡片很窄，照回答格式里「备注卡片」那一节答。' : '',
@@ -1363,6 +1400,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     opt = opt || {};
     const t = opt.t != null ? opt.t : S.page;
     question = String(question || '').trim();
+    // 拆过的话题，开头那一页是虚的根：在这里问，就多长一个叶子，去那一页问
+    if (!t && !opt.card && isSplit() && question && !S.imgs.length) {
+      try {
+        const r = await fetch('api/leaf', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ q: question }) });
+        const j = r.ok ? await r.json() : null;
+        if (j && j.topic && j.leaf) { TOPIC = j.topic; $('ask-input').value = ''; autosize(); renderToc(); navigate(j.leaf.t); return; }
+      } catch { /* 开不了新叶子就照旧问在开头那一页 */ }
+    }
     // 底部提问框附的图跟着这一问走（备注卡片里不带图）
     const imgs = opt.card ? [] : S.imgs.slice();
     if (imgs.some((x) => !x.name)) { toast('附件还在上传，等一下再问。'); return; }
@@ -1376,8 +1421,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, images: images.length ? images : undefined, fnames: fn, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now() };
     S.pends.set(t || '', p);
     const dropP = () => { if (S.pends.get(t || '') === p) S.pends.delete(t || ''); };
-    if (p.card) { delete S.inputs[t]; S.active = t; } else { $('ask-input').value = ''; autosize(); S.imgs = []; renderImgs(); }
-    renderStream(!p.card && !p.near);
+    if (p.card) { delete S.inputs[t]; S.active = t; } else if (!opt.bg) { $('ask-input').value = ''; autosize(); S.imgs = []; renderImgs(); }
+    renderStream(!p.card && !p.near && !opt.bg);
     // 课程里在某一块旁边问的：回答接在那一块后面，滚过去看它
     if (p.near) { const el = pendEl(p); if (el) el.closest('.qa').scrollIntoView({ block: 'start' }); }
     renderComposer();
@@ -1451,6 +1496,26 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       '<p class="probe-ask">你的问题：' + esc(S.homeQ) + '</p>' + body +
       '<div class="probe-act">' + (TOPIC.probing ? '' : '<button type="button" class="fq probe-go" data-probe-go>好了，开始回答</button>') + '<button type="button" class="fq" data-probe-skip>跳过</button></div></section>';
   }
+  // 首页那句话问出去：拆问题跟开题一起跑，等它（最多 4 分钟）；拆了就去第一个叶子，所有叶子同时答（2026-12-10）
+  async function startHome(q) {
+    if (TOPIC.splitting && !COURSE()) {
+      S.splitWait = true;
+      renderStream();
+      for (let n = 0; n < 120 && TOPIC.splitting; n++) {
+        await sleep(2000);
+        try { const r = await fetch('api/topic', { cache: 'no-store' }); const j = await r.json(); if (j && j.topic) TOPIC = j.topic; } catch { /* 下次再看 */ }
+      }
+      S.splitWait = false;
+    }
+    if (isSplit()) {
+      renderToc();
+      navigate(LEAVES()[0].t);
+      for (const lf of LEAVES()) askLeaf(lf.t, true);
+      return;
+    }
+    renderStream();
+    ask(q);
+  }
   async function probeFinish(skip) {
     const q = S.homeQ;
     if (!q) return;
@@ -1465,10 +1530,15 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const j = r.ok ? await r.json() : null;
       if (j && j.topic) TOPIC = j.topic;
     } catch { /* 存不上也照样答 */ }
-    ask(q);
+    startHome(q);
   }
   function emptyHTML() {
     if (S.homeQ) return probeHTML();
+    if (isSplit()) {
+      return '<section class="empty"><h1>' + esc(TOPIC.title) + '</h1><p class="lead">拆成了这 ' + LEAVES().length + ' 个问题，一页答一个。点哪个看哪个；在这里再问，就多一页。</p><div class="starters">' +
+        LEAVES().map((x, i) => '<button type="button" class="fq" data-go="' + esc(x.t) + '">' + (i + 1) + '. ' + esc(x.q) + (pageQAs(x.t).length || pendOf(x.t) || liveOn(x.t) ? '' : '<small style="opacity:.6">（还没答）</small>') + '</button>').join('') + '</div></section>';
+    }
+    if (S.splitWait) return '<section class="empty"><h1>' + esc(TOPIC.title) + '</h1><p class="lead">在读材料、看要不要把这个问题拆开（约一分钟）……</p></section>';
     const starters = arr(TOPIC.starters).filter(str);
     return '<section class="empty"><h1>' + esc(TOPIC.title) + '</h1>' + (TOPIC.scope ? '<p class="lead">' + esc(TOPIC.scope) + '</p>' : '') +
       (starters.length ? '<div class="starters">' + starters.map((q, i) => '<button type="button" class="fq" data-starter="' + i + '">' + esc(q) + '</button>').join('') + '</div>' : '') + '</section>';
@@ -1572,7 +1642,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const labelHTML = (s) => (window.katex ? inlineMathHTML(String(s)) : esc(s));
   const labelPlain = (s) => String(s).replace(/\$([^$]*)\$/g, '$1');
   // 目录里一页下面挂的页（复述合集下面是复述页）
-  const tocKids = (t) => (t === RT ? retellPages() : pageQAs(t).flatMap((q) => notesOn(q.id).filter((n) => pageQAs(n.t).length).map((n) => n.t)));
+  const tocKids = (t) => (t === RT ? retellPages() : (!t && isSplit() ? LEAVES().map((x) => x.t) : []).concat(pageQAs(t).flatMap((q) => notesOn(q.id).filter((n) => pageQAs(n.t).length).map((n) => n.t))));
   // 原来那棵树按先后排的每一页（不含开头那一页、复述）
   function tocOrder() {
     const out = [];
@@ -1845,6 +1915,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   // 备注页最上面：从哪一段长出来的。复述页最上面：复述的是哪个问题的回答，点「看原回答」回到那个白框
   function headHTML(t) {
+    const lf = leafOf(t);
+    if (lf) {
+      const i = LEAVES().indexOf(lf);
+      return '<section class="thread-head"><div class="q-quote">' + esc(lf.q) + '</div><p class="hint">「' + esc(short(TOPIC.title, 40)) + '」拆出来的第 ' + (i + 1) + ' 个问题，共 ' + LEAVES().length + ' 个 · <button type="button" class="linkish" data-go="">看全部</button></p></section>';
+    }
     const r = retellOf(t);
     if (r) {
       const src = qaById(r.qa);
@@ -2175,7 +2250,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   function renderBack() { $('btn-back').title = backTarget().title; }
   // retell：进的是一页还没说第一句的复述，它复述的是哪个回答
+  // 叶子页打开时还没答过：把这个小问题问出去
+  function askLeaf(t, bg) {
+    const lf = leafOf(t);
+    if (!lf || (!bg && S.page !== t) || pageQAs(t).length || pendOf(t) || liveOn(t) || !S.sample) return;
+    ask(lf.q, { t, leaf: true, bg: t !== S.page });
+  }
   function enter(t, retell) {
+    if (leafOf(t)) setTimeout(() => askLeaf(t), 0);
     S.page = t || '';
     if (S.draft && S.draft.t !== S.page && !pendOf(S.draft.t)) S.draft = null;
     if (retell && !pageQAs(S.page).length) S.draft = { t: S.page, retell: { qa: retell } };
@@ -2264,7 +2346,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const an = anchorOf(t);
       width = Math.max(width, x + BW);
       html += '<div class="mblock' + (t ? '' : ' mb-root') + (t === S.page ? ' cur' : '') + '" data-t="' + esc(t) + '"' + tagAttr(t) + ' style="left:' + x + 'px;top:' + top + 'px;width:' + BW + 'px">' +
-        '<button type="button" class="mb-h" data-go="' + esc(t) + '" title="' + esc(t ? (an ? an.text : '') : TOPIC.title) + '" style="height:' + HH + 'px"><span>' + esc(t ? '「' + plain(an ? an.text : '') + '」' : TOPIC.title) + '</span></button>' +
+        '<button type="button" class="mb-h" data-go="' + esc(t) + '" title="' + esc(leafOf(t) ? leafOf(t).q : t ? (an ? an.text : '') : TOPIC.title) + '" style="height:' + HH + 'px"><span>' + esc(leafOf(t) ? (LEAVES().indexOf(leafOf(t)) + 1) + '. ' + plain(leafOf(t).q) : t ? '「' + plain(an ? an.text : '') + '」' : TOPIC.title) + '</span></button>' +
         qs.map((q) => '<button type="button" class="mb-q" data-go="' + esc(t) + '" data-qa="' + esc(q.id) + '" title="' + esc(q.q) + '" style="height:' + RH + 'px"><span>' + esc(q.q) + '</span></button>').join('') + '</div>';
       if (t && headOf(t)) html += cpickHTML(t, 'mcpick').replace('<button ', '<button style="left:' + (x + BW - 26) + 'px;top:' + (top + (HH - 18) / 2) + 'px" ');
       let cursor = top;
@@ -2301,8 +2383,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       });
       return Math.max(top + HH + qs.length * RH, cursor - GY);
     };
-    const height = block('', 0, 0);
-    $('map-scroll').innerHTML = S.qas.length
+    // 拆过的话题：根是虚的，不画；每个叶子在第一列各一块，从上往下排（开头那一页以前问过的照旧画在最上面）
+    let height;
+    if (isSplit()) {
+      let y = pageQAs('').length ? block('', 0, 0) + GY * 2 : 0;
+      for (const lf of LEAVES()) y = block(lf.t, 0, y) + GY * 2;
+      height = Math.max(0, y - GY * 2);
+    } else height = block('', 0, 0);
+    $('map-scroll').innerHTML = S.qas.length || isSplit()
       ? '<div class="mm" style="width:' + width + 'px;height:' + height + 'px"><svg width="' + width + '" height="' + height + '" aria-hidden="true">' + paths + '</svg>' + html + '</div>'
       : '<p class="hint">还没有问题。</p>';
     $('mapview').hidden = false;
@@ -3101,7 +3189,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           return fixed;
         });
         if (S.draft && S.draft.retell && pageQAs(S.draft.t).length) S.draft = null;
-        if (first) { first = false; show({ qa: hashParam('q') || undefined, fig: hashParam('i') || undefined }); askFromHome(); pollTidy(); } else renderStream();
+        if (first) { first = false; show({ qa: hashParam('q') || undefined, fig: hashParam('i') || undefined }); askFromHome(); pollTidy(); askLeaf(S.page); } else renderStream();
       });
     }
     renderComposer();
@@ -3266,7 +3354,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       setTimeout(() => { if (S.homeQ && TOPIC.probing) probeFinish(true); }, 30000);
       return;
     }
-    ask(q);
+    startHome(q);
   }
   // 项目本身变了（刚开的项目起好了标题、底稿、可以接着问的问题）：换上新的，不刷新页面
   async function topicChanged() {
