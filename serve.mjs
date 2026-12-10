@@ -169,7 +169,8 @@ async function handle(req, res) {
       res.writeHead(302, { Location: '/' + slug + '/' + url.search });
       return res.end();
     }
-    return html(res, renderTopic(dir, servedTopic));
+    // 上次停的那一页跟着页面一起给，打开就直接画那一页，不先闪一下开头页
+    return html(res, renderTopic(dir, (t) => { const o = servedTopic(t); const at = readJson(path.join(dir, 'last.json')); return o && at && typeof at.t === 'string' ? Object.assign({}, o, { lastPage: at.t }) : o; }));
   }
   // 课程项目：截图在项目的 media/ 里；视频是 topic.json 里 course.video 写的那一个文件
   if (req.method === 'GET' && parts[1] === 'media' && parts.length === 3) return sendMedia(req, res, dir, parts[2]);
@@ -199,6 +200,10 @@ async function handle(req, res) {
       return addLeaf(req, res, dir);
     case 'POST title':
       return titleRun(req, res, dir);
+    case 'GET at':
+      return json(res, 200, readJson(path.join(dir, 'last.json')) || {});
+    case 'POST at':
+      return saveAt(req, res, dir);
     case 'GET topic':
       return json(res, 200, { topic: servedTopic(readJson(path.join(dir, 'topic.json'))) });
     case 'GET doc': {
@@ -479,6 +484,15 @@ async function addLeaf(req, res, dir) {
   topic.leaves.push(leaf);
   writeJson(f, topic);
   return json(res, 200, { leaf, topic: servedTopic(topic) });
+}
+// 上次停在哪一页：手机、电脑共用一份，下次点开这个话题直接回到那一页
+async function saveAt(req, res, dir) {
+  const body = await readBody(req, res);
+  if (body === undefined) return;
+  const t = String(body?.t ?? '');
+  if (!/^[\w~:.-]{0,80}$/.test(t)) return json(res, 400, { error: 'bad' });
+  writeJson(path.join(dir, 'last.json'), { t, at: Date.now() });
+  return json(res, 200, { ok: true });
 }
 async function probeTopic(dir, q, images = []) {
   images = onlyImages(images);

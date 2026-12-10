@@ -173,6 +173,10 @@ button.trail-i:hover { color: var(--accent); }
   .grid > .main, .grid > .composer-in, .grid > .rail { grid-column: 1; grid-row: auto; }
   .rail { position: static; display: flex; flex-direction: column; gap: 10px; }
   .rail .card { position: static; width: auto; }
+  /* 手机上不堆备注卡片：有回答的点正文里的划线词进整页；还在问、还在写第一个回答的那张，贴在划的那段正下方 */
+  .grid > .rail { display: none; }
+  .main { position: relative; }
+  .main > .card.inline { position: absolute; left: 0; right: 0; width: auto; z-index: 3; }
 }
 
 /* ---------- 问答 ---------- */
@@ -1967,6 +1971,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!p) return '';
     return (p.status || p.phase || (p.text ? '在写' : '在想')) + ' · ' + Math.round((Date.now() - p.started) / 1000) + ' 秒';
   }
+  var NARROW = window.matchMedia ? matchMedia('(max-width: 899px)') : { matches: false };
+  if (NARROW.addEventListener) NARROW.addEventListener('change', () => renderStream());
   function renderStream(scroll) {
     const t = S.page;
     const box = $('stream-scroll');
@@ -1996,11 +2002,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     linkTimes($('stream'));
     applySteps($('stream'));
     for (const qa of qs) { applyMarks(qa); applyAnchors(qa); }
+    if (NARROW.matches) for (const c of [...$('rail').querySelectorAll('.card')]) if (!pageQAs(c.dataset.t).length) { c.classList.add('inline'); $('main').appendChild(c); }
     document.querySelectorAll('.card-input').forEach((el) => { if (el.value) fit(el, 120); });
     if (focused) { const el = document.querySelector('.card-input[data-t="' + CSS.escape(focused) + '"]'); if (el) el.focus({ preventScroll: true }); }
     ro.disconnect();
     ro.observe($('main'));
-    document.querySelectorAll('#rail .card').forEach((c) => ro.observe(c));
+    document.querySelectorAll('#rail .card, #main > .card').forEach((c) => ro.observe(c));
     layoutRail();
     // 整个重画后停在原来的位置；原来在最底下（比如刚看着回答写完），就还在最底下
     box.scrollTop = scroll || atBottom ? box.scrollHeight : top;
@@ -2030,10 +2037,26 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const GAP = 10;
   let layoutFrame = 0;
   const ro = new ResizeObserver(() => { if (!layoutFrame) layoutFrame = requestAnimationFrame(() => { layoutFrame = 0; layoutRail(); }); });
+  // 手机上贴在划的那段正下方的卡片：盖在正文上，把那段的下边距撑开，正文文字一个字不多（备注的位置是按文字算的）
+  function layoutInline(main) {
+    main.querySelectorAll('[data-inline-gap]').forEach((el) => { el.style.marginBottom = ''; delete el.dataset.inlineGap; });
+    const z = main.currentCSSZoom || 1;
+    for (const c of main.querySelectorAll(':scope > .card.inline')) {
+      const a = main.querySelector('.cm[data-t="' + CSS.escape(c.dataset.t) + '"]');
+      const blk = a ? a.closest('p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, table, figure, svg, .md') || a : main.querySelector('.qa[data-qa="' + CSS.escape(c.dataset.qa) + '"]');
+      if (!blk) continue;
+      const box = blk.closest('svg') || blk;
+      const mb = parseFloat(getComputedStyle(box).marginBottom) || 0;
+      box.style.marginBottom = (mb + c.offsetHeight + 16) + 'px';
+      box.dataset.inlineGap = '1';
+      c.style.top = Math.round((box.getBoundingClientRect().bottom - main.getBoundingClientRect().top) / z + 8) + 'px';
+    }
+  }
   function layoutRail() {
     const rail = $('rail');
     const main = $('main');
     if (!rail || !main) return;
+    layoutInline(main);
     const cards = [...rail.querySelectorAll('.card')];
     for (const c of cards) { const b = c.querySelector('.card-body'); if (b) b.classList.toggle('clip', b.scrollHeight > b.clientHeight + 2); }
     if (!cards.length || getComputedStyle(cards[0]).position !== 'absolute') { rail.style.minHeight = ''; return; }
@@ -2054,7 +2077,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   function activate(t) {
     S.active = t || null;
-    document.querySelectorAll('#rail .card').forEach((c) => c.classList.toggle('on', c.dataset.t === S.active));
+    document.querySelectorAll('#rail .card, #main > .card').forEach((c) => c.classList.toggle('on', c.dataset.t === S.active));
     document.querySelectorAll('#main .cm').forEach((s) => s.classList.toggle('on', s.dataset.t === S.active));
     layoutRail();
   }
@@ -2256,8 +2279,27 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!lf || (!bg && S.page !== t) || pageQAs(t).length || pendOf(t) || liveOn(t) || !S.sample) return;
     ask(lf.q, { t, leaf: true, bg: t !== S.page });
   }
+  // 记下停在哪一页（存在服务上，换台设备点开也接着这一页）
+  let atTimer = 0;
+  function saveAt(t) {
+    if (!/^https?:$/.test(location.protocol)) return;
+    clearTimeout(atTimer);
+    atTimer = setTimeout(() => { fetch('api/at', { method: 'POST', cache: 'no-store', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ t: t || '' }) }).catch(() => {}); }, 50);
+  }
+  // 回到的那一页其实已经没了（删掉了）：换回开头页
+  function resumeCheck() {
+    const t = S.resumed;
+    S.resumed = '';
+    if (!t || S.page !== t) return;
+    if (t === RT ? retellPages().some((x) => pageQAs(x).length) : pageQAs(t).length || leafOf(t)) return;
+    S.page = '';
+    remember({ i: 0, t: '', pages: [] });
+    try { history.replaceState(history.state, '', location.pathname); } catch { /* 无所谓 */ }
+    show({});
+  }
   function enter(t, retell) {
     if (leafOf(t)) setTimeout(() => askLeaf(t), 0);
+    if ((t || '') !== S.page) saveAt(t);
     S.page = t || '';
     if (S.draft && S.draft.t !== S.page && !pendOf(S.draft.t)) S.draft = null;
     if (retell && !pageQAs(S.page).length) S.draft = { t: S.page, retell: { qa: retell } };
@@ -2967,7 +3009,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const back = x.closest('[data-back]');
     if (back) { navigate(parentOf(back.dataset.back), { note: back.dataset.back }); return; }
     if (x.closest('[data-cancel]')) { delete S.inputs[S.draft && S.draft.t]; dropDraft(); return; }
-    const card = x.closest('#rail .card');
+    const card = x.closest('#rail .card, #main > .card');
     if (card) {
       const t = card.dataset.t;
       // 点一下卡片：展开成整页。在卡片里拖着选文字时不算；刚开的备注、第一个回答还在写，还没有整页可开，就只点开卡片
@@ -2978,7 +3020,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     if (!window.getSelection().isCollapsed) return;
     const cm = x.closest('#main .cm');
-    if (cm) { if (S.draft && S.draft.t !== cm.dataset.t) dropDraft(); activate(cm.dataset.t); return; }
+    if (cm) {
+      if (S.draft && S.draft.t !== cm.dataset.t) dropDraft();
+      // 手机上没有右栏：已经有回答的，点划线的词直接进那个子节点的整页
+      if (NARROW.matches && pageQAs(cm.dataset.t).length) { navigate(cm.dataset.t); return; }
+      activate(cm.dataset.t);
+      return;
+    }
     const mk = x.closest('#main .hl');
     if (mk) {
       const qa = qaById(mk.closest('.qa').dataset.qa);
@@ -3160,6 +3208,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 
   // ---------- 启动 ----------
   S.page = pageFromHash();
+  // 从首页点开（地址里没指定哪一页、这个标签页里也还没走过）：直接从上次停的那一页开始
+  S.resumed = '';
+  if (!location.hash && !location.search && !(history.state && history.state.i != null) && typeof TOPIC.lastPage === 'string' && TOPIC.lastPage && /^[\w~:.-]{1,80}$/.test(TOPIC.lastPage)) {
+    S.page = S.resumed = TOPIC.lastPage;
+    try { history.replaceState(null, '', location.pathname + '#t=' + encodeURIComponent(S.page)); } catch { /* 本地文件打开时不改地址 */ }
+  }
   // 页面刚刷新过（比如学习页更新了）：历史里的记录还在，回到刷新前滚到的地方
   if (here().i == null) remember({ i: 0, t: S.page, pages: [] });
   // 刷新前开着一页还没说第一句的复述：接着开着它
@@ -3189,7 +3243,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           return fixed;
         });
         if (S.draft && S.draft.retell && pageQAs(S.draft.t).length) S.draft = null;
-        if (first) { first = false; show({ qa: hashParam('q') || undefined, fig: hashParam('i') || undefined }); askFromHome(); pollTidy(); askLeaf(S.page); } else renderStream();
+        if (first) { first = false; show({ qa: hashParam('q') || undefined, fig: hashParam('i') || undefined }); resumeCheck(); askFromHome(); pollTidy(); askLeaf(S.page); } else renderStream();
       });
     }
     renderComposer();
