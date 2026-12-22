@@ -14,5 +14,8 @@
     "check": "node check.mjs",
     "test": "node --test"
   },
-  "engines": { "node": ">=18" }
+  "engines": { "node": ">=18" },
+    "dependencies": {
+          "@sentry/node": "^10.78.2"
+    }
 }

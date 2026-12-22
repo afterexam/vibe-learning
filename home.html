@@ -3,49 +3,9 @@
 <title>Vibe Learning</title>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/_vendor/vl-theme.css">
 <style>
 /* 首页：开新项目的输入框，下面是学过的项目。颜色、字体和学习页一样 */
-:root {
-  color-scheme: light dark;
-  --paper: #F2F4F7;
-  --sheet: #FFFFFF;
-  --ink: #16202B;
-  --ink-2: #465363;
-  --ink-3: #7A8491;
-  --rule: #DCE1E7;
-  --accent: #2E44C6;
-  --accent-ink: #FFFFFF;
-  --accent-soft: #E8EBFB;
-  --marker: #FFE07A;
-  --marker-ink: #352A00;
-  --sel: rgba(46, 68, 198, .18);
-  --ok: #1C7A51;
-  --ok-soft: #DDF1E6;
-  --code-bg: #EDF0F4;
-  --r-contains: #2E44C6;
-  --r-isa: #6B4FBB;
-  --r-needs: #0F7B8A;
-  --r-causes: #B4590A;
-  --r-contrast: #B3261E;
-  --r-extends: #1C7A51;
-  --r-example: #7A8491;
-  --shadow: 0 1px 2px rgba(22, 32, 43, .05), 0 8px 28px rgba(22, 32, 43, .07);
-  --f-display: "Noto Serif SC", "Songti SC", "STSong", serif;
-  --f-body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
-  --f-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  --r: 10px;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #0F141A; --sheet: #161C24; --ink: #E3E8EE; --ink-2: #A8B2BE; --ink-3: #737E8A; --rule: #27303B;
-    --accent: #8D9CFF; --accent-ink: #0F141A; --accent-soft: #222A4D;
-    --marker: #D8B43F; --marker-ink: #171200; --sel: rgba(141, 156, 255, .32);
-    --ok: #5BC693; --ok-soft: #163126;
-    --code-bg: #1C242E;
-    --r-contains: #8D9CFF; --r-isa: #B9A4F5; --r-needs: #5CC3D1; --r-causes: #F0A35E; --r-contrast: #F2867C; --r-extends: #5BC693; --r-example: #9AA4B0;
-    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 28px rgba(0, 0, 0, .35);
-  }
-}
 html, body { margin: 0; min-height: 100%; }
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -56,7 +16,7 @@ button, textarea { font: inherit; color: inherit; }
 .home.has-list { padding-top: calc(9vh / var(--z)); }
 h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); letter-spacing: .02em; }
 /* 输入框：和学习页底下的一样，一个圆角的整体，右下角一个圆按钮 */
-.ask-row { display: flex; gap: 8px; align-items: flex-end; border: 1px solid var(--rule); border-radius: 18px; background: var(--sheet); padding: 8px 8px 8px 18px; box-shadow: var(--shadow); transition: border-color .15s, box-shadow .15s; }
+.ask-row { display: flex; gap: 8px; align-items: flex-end; border: 1px solid var(--rule-ui); border-radius: 18px; background: var(--sheet); padding: 8px 8px 8px 18px; box-shadow: var(--shadow); transition: border-color .15s, box-shadow .15s; }
 .ask-row:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--rule)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent), var(--shadow); }
 #q { flex: 1; min-width: 0; resize: none; border: 0; background: none; padding: 8px 0; line-height: 1.55; font-size: 17px; max-height: 200px; }
 #q:focus { outline: none; }
@@ -82,7 +42,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .status { margin: 10px 4px 0; color: var(--ink-3); font-size: 13px; }
 /* 回答模式选择器：一个下拉按钮（Codex 风格）。只有一个模式时不显示 */
 .modesel { position: relative; display: inline-flex; align-self: center; flex: none; margin: 0; }
-.modesel-btn { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px 6px 13px; border: 1px solid var(--rule); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 13.5px; cursor: pointer; transition: border-color .15s, color .15s, background .15s; }
+.modesel-btn { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px 6px 13px; border: 1px solid var(--rule-ui); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 13.5px; cursor: pointer; transition: border-color .15s, color .15s, background .15s; }
 .modesel-btn:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); color: var(--ink); }
 .modesel.open .modesel-btn { border-color: var(--accent); color: var(--accent); }
 .modesel-caret { opacity: .65; transition: transform .15s; }
@@ -135,7 +95,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .dw { min-height: 0; }
 /* 一个项目都还没有时，输入框下面三个能点的问题（新用户不知道从哪问起）；开过一个项目就不出现 */
 .starters { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 2px 0; }
-.starters button { padding: 7px 14px; border: 1px solid var(--rule); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 14px; cursor: pointer; transition: border-color .15s, color .15s; }
+.starters button { padding: 7px 14px; border: 1px solid var(--rule-ui); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 14px; cursor: pointer; transition: border-color .15s, color .15s; }
 .starters button:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); color: var(--ink); }
 .dw svg { display: block; width: 100%; height: auto; max-height: 300px; overflow: visible; fill: var(--ink); font-family: var(--f-body); font-size: 14px; }
 </style>
@@ -173,6 +133,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
   <div id="models" hidden><h2 class="list-h">思维模型</h2><div class="mlist" id="mlist"></div></div>
 </main>
 <script src="/_vendor/purify.min.js"></script>
+<script src="/_vendor/vl-overlay.js"></script>
 <script src="/_vendor/vl-custom-api.js"></script>
 <script src="/_vendor/vl-a11y.js"></script>
 <script type="application/json" id="home-data">__HOME_JSON__</script>
@@ -232,7 +193,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
         try { localStorage.setItem('vl-mode', mode); } catch { /* 隐私模式下写不进 */ }
         renderModes();
         dropFiles();
-      });
+      }, { trigger: $('modes-btn') });
       return;
     }
     mode = b.dataset.mode;
@@ -242,7 +203,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     dropFiles();
   });
   document.addEventListener('click', (e) => { if (!e.target.closest('#modes')) closeModes(); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModes(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.defaultPrevented && !(window.VLOverlay && window.VLOverlay.top())) closeModes(); });
 
   // 多久以前
   function ago(iso) {
@@ -539,16 +500,24 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
   }
 
   // 每隔几秒看一眼：新项目起好了标题就换上；页面代码改了，手上没在写就刷新
+  let polling = false;
+  let lastEtag = '';
   async function poll() {
-    if (document.visibilityState === 'hidden' || location.protocol === 'file:') return;
+    if (polling || document.visibilityState === 'hidden' || location.protocol === 'file:') return;
+    polling = true;
     try {
-      const r = await fetch('/api/home', { cache: 'no-store' });
+      const headers = lastEtag ? { 'If-None-Match': lastEtag } : {};
+      const r = await fetch('/api/home', { cache: 'no-store', headers });
+      const etag = r.headers.get('etag');
+      if (etag) lastEtag = etag;
+      if (r.status === 304 || !r.ok) return;
       const j = await r.json();
       if (j.page !== data.page && !q.value.trim() && !busy) { location.reload(); return; }
       data = Object.assign(j, data.course ? { course: data.course } : {});
       render();
       if (!data.course) renderModels();
     } catch { /* 服务暂时连不上，下一轮再试 */ }
+    finally { polling = false; }
   }
   setInterval(poll, 4000);
 })();
@@ -561,70 +530,11 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .vt-tip p { margin: 0 0 12px; }
 .vt-row { display: flex; align-items: center; gap: 8px; }
 .vt-n { color: var(--ink-3); font-size: 12.5px; margin-right: auto; }
-.vt-row button { border: 1px solid var(--rule); background: var(--sheet); color: var(--ink-2); padding: 6px 13px; border-radius: 8px; font: inherit; font-size: 13.5px; cursor: pointer; }
+.vt-row button { border: 1px solid var(--rule-ui); background: var(--sheet); color: var(--ink-2); padding: 6px 13px; border-radius: 8px; font: inherit; font-size: 13.5px; cursor: pointer; }
 .vt-row button.vt-next { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .vt-show { opacity: 1 !important; }
-.vt-fab { position: fixed; top: max(12px, env(safe-area-inset-top, 0px)); right: max(14px, env(safe-area-inset-right, 0px)); z-index: 30; border: 1px solid var(--rule); background: var(--sheet); color: var(--ink-2); padding: 6px 13px; border-radius: 8px; font: 13.5px/1.35 var(--f-body); cursor: pointer; }
+.vt-fab { position: fixed; top: max(12px, env(safe-area-inset-top, 0px)); right: max(14px, env(safe-area-inset-right, 0px)); z-index: 30; border: 1px solid var(--rule-ui); background: var(--sheet); color: var(--ink-2); padding: 6px 13px; border-radius: 8px; font: 13.5px/1.35 var(--f-body); cursor: pointer; }
 </style>
-<script>
-(() => {
-  'use strict';
-  const ok = (el) => el && el.getClientRects().length && !el.closest('[hidden]');
-  let cur = null;
-  function stop(key) {
-    if (!cur) return;
-    try { localStorage.setItem(key, '1'); } catch { /* 隐私模式 */ }
-    cur.nodes.forEach((n) => n.remove());
-    document.querySelectorAll('.vt-show').forEach((n) => n.classList.remove('vt-show'));
-    window.removeEventListener('resize', cur.place, true);
-    window.removeEventListener('scroll', cur.place, true);
-    document.removeEventListener('keydown', cur.esc, true);
-    cur = null;
-  }
-  // steps: [{ sel, text, show }]，找不到或看不见的那步自动跳过
-  window.vlTour = function (steps, key) {
-    if (cur) return;
-    const list = steps.map((s) => Object.assign({}, s, { el: [].concat(s.sel).map((q) => [...document.querySelectorAll(q)].find(ok)).find(Boolean) })).filter((s) => s.el);
-    if (!list.length) return;
-    const block = document.createElement('div'); block.className = 'vt-block';
-    const hole = document.createElement('div'); hole.className = 'vt-hole';
-    const tip = document.createElement('div'); tip.className = 'vt-tip'; tip.setAttribute('role', 'dialog');
-    document.body.append(block, hole, tip);
-    let i = 0;
-    const place = () => {
-      const s = list[i]; if (!s) return;
-      const r = s.el.getBoundingClientRect(); const pad = 6;
-      Object.assign(hole.style, { top: r.top - pad + 'px', left: r.left - pad + 'px', width: r.width + pad * 2 + 'px', height: r.height + pad * 2 + 'px' });
-      const vw = innerWidth, vh = innerHeight, tw = tip.offsetWidth, th = tip.offsetHeight;
-      let top = r.bottom + pad + 10;
-      if (top + th > vh - 10) top = r.top - pad - 10 - th;
-      if (top < 10) top = Math.max(10, Math.min(vh - th - 10, r.top + 20));
-      const left = Math.max(12, Math.min(vw - tw - 12, r.left + r.width / 2 - tw / 2));
-      tip.style.top = top + 'px'; tip.style.left = left + 'px';
-    };
-    const show = () => {
-      const s = list[i];
-      document.querySelectorAll('.vt-show').forEach((n) => n.classList.remove('vt-show'));
-      if (s.show) s.el.classList.add('vt-show');
-      const last = i === list.length - 1;
-      tip.innerHTML = '<p></p><div class="vt-row"><span class="vt-n">' + (i + 1) + ' / ' + list.length + '</span>' + (last ? '' : '<button type="button" class="vt-skip">跳过</button>') + '<button type="button" class="vt-next">' + (last ? '知道了' : '下一步') + '</button></div>';
-      tip.querySelector('p').textContent = s.text;
-      tip.querySelector('.vt-next').onclick = () => { if (last) stop(key); else { i++; show(); } };
-      const sk = tip.querySelector('.vt-skip'); if (sk) sk.onclick = () => stop(key);
-      s.el.scrollIntoView({ block: 'center', inline: 'nearest' });
-      place(); setTimeout(place, 350);
-      tip.querySelector('.vt-next').focus({ preventScroll: true });
-    };
-    const esc = (e) => { if (e.key === 'Escape') stop(key); };
-    cur = { nodes: [block, hole, tip], place, esc };
-    window.addEventListener('resize', place, true);
-    window.addEventListener('scroll', place, true);
-    document.addEventListener('keydown', esc, true);
-    show();
-  };
-  window.vlTourDone = (key) => { try { return localStorage.getItem(key) === '1'; } catch { return true; } };
-})();
-</script>
 <script>
 (() => {
   const KEY = 'vl-tour-home';
