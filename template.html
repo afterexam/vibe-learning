@@ -239,6 +239,8 @@ tspan.cm.on { fill: var(--accent); }
 .card-body { max-height: 240px; overflow: hidden; }
 .card-body.clip { -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
 .card.on .card-body { max-height: none; -webkit-mask-image: none; mask-image: none; }
+.card:not(.on) .dw { overflow-x: hidden; }
+.card:not(.on) .dw > svg { width: auto; max-width: 100%; max-height: 140px; min-width: 0 !important; }
 .cq { font-weight: 650; margin: 8px 0 4px; overflow-wrap: anywhere; }
 .ca { display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
 .ca .vt { font-size: 13px; }
@@ -352,12 +354,13 @@ tspan.cm.on { fill: var(--accent); }
 small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5; font-weight: 400; }
 
 /* draw：Claude 自己画的图（SVG）。颜色、字体从页面继承，图里写 style="fill:var(--accent)" 这样的颜色变量 */
+.dw { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
 .dw > svg foreignObject.vlm-fo { overflow: visible; pointer-events: none; }
 .dw > svg .vlm-box { white-space: nowrap; overflow: visible; }
 .dw > svg .vlm .katex { font-size: 1.08em; }
 .dw > svg .vlm { pointer-events: auto; line-height: normal; display: inline-block; vertical-align: baseline; }
 /* 只管画的那张图：KaTeX 根号自带的小 svg 不能被撑成整宽 */
-.dw > svg { display: block; width: 100%; height: auto; margin: 0 auto; overflow: visible; fill: var(--ink); font-family: var(--f-body); font-size: 14px; }
+.dw > svg { display: block; width: 100%; height: auto; margin: 0 auto; overflow: hidden; fill: var(--ink); font-family: var(--f-body); font-size: 14px; }
 .card .dw { cursor: zoom-in; }
 
 /* tree：组成 */
@@ -534,29 +537,110 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .fold-quiz { background: var(--sheet); }
 .fold-quiz > summary { color: var(--ink); font-size: 15px; line-height: 1.6; }
 .fold-quiz > .md { font-size: 14.5px; }
-/* steps：一步一张图，「上一步」「下一步」翻 */
+/* steps：一步一张图，「上一步」「下一步」翻，带声明式动效（data-anim / data-motion / data-focus）与播放控制 */
 /* 每一步叠在同一格里：整块的高度是最高那一步的高度，翻页时「下一步」不跟着跳 */
-.st { display: grid; row-gap: 12px; }
-.st-frame { grid-area: 1 / 1; display: flex; flex-direction: column; gap: 10px; }
-.st-frame:not(.on) { visibility: hidden; }
-.st-bar { grid-area: 2 / 1; }
-.st-cap { font-size: 15.5px; color: var(--ink); }
-.st-bar { display: flex; align-items: center; gap: 10px; }
-.st-dots { display: flex; gap: 6px; flex: 1; justify-content: center; }
-.st-dot { width: 9px; height: 9px; padding: 0; border: 0; border-radius: 50%; background: var(--rule-ui); cursor: pointer; }
-.st-dot.on { background: var(--accent); }
-.st-bar .btn:disabled { visibility: hidden; }
-/* 一张图分几页亮出来：说明叠在第一格，图在第二格只有一张，图里标着 data-step 的东西翻到那一页才出来，出来时淡入 */
+.st { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 12px; min-width: 0; }
+.st-frame { grid-area: 1 / 1; display: flex; flex-direction: column; gap: 10px; min-width: 0; opacity: 1; visibility: visible; transition: opacity .28s ease, visibility 0s linear 0s; }
+.st-pic { min-width: 0; }
+.st-frame:not(.on) { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .22s ease, visibility 0s linear .22s; }
+.st-bar { grid-area: 2 / 1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }.st-cap { font-size: 15.5px; color: var(--ink); }
+.st-dots { display: flex; gap: 6px; flex: 1; min-width: 36px; justify-content: center; }
+.st-dot { width: 9px; height: 9px; padding: 0; border: 0; border-radius: 50%; background: var(--rule-ui); cursor: pointer; transition: background-color .2s ease, transform .2s ease; }
+.st-dot.on { background: var(--accent); transform: scale(1.15); }
+.st-bar [data-stmove]:disabled { visibility: hidden; }
+.st-bar .st-ctl { display: inline-flex; align-items: center; gap: 4px; }
+.st-bar .st-play, .st-bar .st-replay { white-space: nowrap; }
+.st-bar .st-play.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+/* 一张图分几页亮出来：说明叠在第一格，图在第二格只有一张，图里标着 data-step / data-anim 的东西翻到那一页才按动效出来，藏起时平滑淡出 */
 .st.layer .st-pic { grid-area: 2 / 1; }
 .st.layer .st-bar { grid-area: 3 / 1; }
-.st-pic [data-step] { transition: opacity .35s; }
-.st-pic .st-off { opacity: 0; visibility: hidden; transition: none; }
+.st-pic [data-step],
+.st-pic [data-anim],
+.st-pic [data-motion],
+.st-pic [data-focus] {
+  transition: opacity var(--st-dur, .38s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
+              transform var(--st-dur, .38s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
+              filter .28s ease,
+              visibility 0s linear 0s;
+}
+.st-pic [data-anim],
+.st-pic [data-motion] {
+  transform-box: fill-box;
+  transform-origin: center;
+  will-change: transform, opacity;
+}
+.st-pic .st-draw {
+  stroke-dasharray: var(--st-len);
+  stroke-dashoffset: 0;
+  transition: opacity var(--st-dur, .55s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
+              stroke-dashoffset var(--st-dur, .55s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
+              visibility 0s linear 0s;
+}
+.st-pic .st-dim { opacity: .3; }
+.st-pic .st-focus { filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 45%, transparent)); }
+@keyframes st-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+.st-pic .st-pulse-on:not(.st-off) { animation: st-pulse var(--st-dur, 1.4s) ease-in-out var(--st-delay, 0s) 2; }
+.st-pic .st-off {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--st-exit, .24s) ease,
+              transform var(--st-exit, .24s) ease,
+              visibility 0s linear var(--st-exit, .24s);
+}
+.st-pic .st-draw.st-off,
+.st-pic .st-off .st-draw,
+.st-pic .st-draw.st-replay-reset,
+.st-pic .st-replay-reset .st-draw {
+  stroke-dashoffset: var(--st-len);
+  transition: opacity var(--st-exit, .22s) ease,
+              stroke-dashoffset var(--st-exit, .22s) ease,
+              visibility 0s linear var(--st-exit, .22s);
+}
+.st-pic [data-anim="slide"].st-off,
+.st-pic [data-motion="slide"].st-off,
+.st-pic [data-anim="slide"].st-replay-reset,
+.st-pic [data-motion="slide"].st-replay-reset {
+  transform: translate3d(var(--st-dx, 0px), var(--st-dy, 18px), 0);
+}
+.st-pic [data-anim="scale"].st-off,
+.st-pic [data-motion="scale"].st-off,
+.st-pic [data-anim="scale"].st-replay-reset,
+.st-pic [data-motion="scale"].st-replay-reset {
+  transform: scale(var(--st-scale, .84));
+}
+.st-pic [data-anim="rotate"].st-off,
+.st-pic [data-motion="rotate"].st-off,
+.st-pic [data-anim="rotate"].st-replay-reset,
+.st-pic [data-motion="rotate"].st-replay-reset {
+  transform: rotate(var(--st-rot, -12deg));
+}
+.st-pic .st-replay-reset,
+.st-frame.st-replay-reset {
+  opacity: 0 !important;
+  transition: none !important;
+  animation: none !important;
+}
+.st.st-instant .st-frame,
+.st.st-instant .st-pic [data-step],
+.st.st-instant .st-pic [data-say],
+.st.st-instant .st-pic [data-anim],
+.st.st-instant .st-pic [data-motion],
+.st.st-instant .st-pic [data-focus],
+.st.st-instant .st-pic .st-draw,
+.st-pic .st-replay-reset * {
+  transition: none !important;
+  animation: none !important;
+}
 /* 边讲边画：每页的话画在图里（data-say），上面不放说明；翻过去以后那句话变淡，眼睛只落在这一页的新话上 */
 .st.says .st-frame { display: none; }
 .st.says .st-pic { grid-area: 1 / 1; }
 .st.says .st-bar { grid-area: 2 / 1; }
-.st-pic [data-say] { transition: opacity .35s; }
-.st-pic .st-said { opacity: .5; }
+.st-pic [data-say] { transition: opacity var(--st-dur, .35s) ease var(--st-delay, 0s), visibility 0s linear 0s; }
+.st-pic .st-said:not(.st-off) { opacity: .5; }
 /* 顶栏：预习、学、复习，和视频 */
 .parts-nav { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 9px; background: var(--paper); }
 .parts-nav button { border: 0; background: none; padding: 4px 12px; border-radius: 7px; font-size: 13.5px; color: var(--ink-2); cursor: pointer; }
@@ -581,6 +665,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   .grid { padding-left: 14px; padding-right: 14px; }
   .a { padding: 16px; }
   .q { font-size: 18px; }
+  .dw { overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
@@ -953,13 +1038,25 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       // 像幻灯片：先一两句话，下面是这一步的图
       const frames = ss.map((x, i) => '<div class="st-frame' + (i ? '' : ' on') + '">' + (x.md ? '<div class="md st-cap">' + md(x.md) + '</div>' : '') + (layer ? '' : RENDER.draw(x)) + '</div>').join('');
       const dots = ss.map((_, i) => '<button type="button" class="st-dot' + (i ? '' : ' on') + '" data-stgo="' + i + '" aria-label="第 ' + (i + 1) + ' 步"></button>').join('');
-      return '<div class="st' + (layer ? ' layer' : '') + (says ? ' says' : '') + '">' + frames + (layer ? '<div class="st-pic">' + RENDER.draw(v) + '</div>' : '') + '<div class="st-bar"><button type="button" class="btn sm" data-stmove="-1" disabled>上一步</button><span class="st-dots">' + dots + '</span><button type="button" class="btn sm" data-stmove="1"' + (ss.length > 1 ? '' : ' disabled') + '>下一步</button></div></div>';
+      const multi = ss.length > 1;
+      const ctl = '<span class="st-ctl"><button type="button" class="btn sm st-play" data-stplay aria-label="播放" aria-pressed="false" title="自动播放"' + (multi ? '' : ' disabled') + '>▶ 播放</button><button type="button" class="btn sm st-replay" data-streplay aria-label="重播" title="重播这一步">↻ 重播</button></span>';
+      return '<div class="st' + (layer ? ' layer' : '') + (says ? ' says' : '') + '">' + frames + (layer ? '<div class="st-pic">' + RENDER.draw(v) + '</div>' : '') + '<div class="st-bar"><button type="button" class="btn sm" data-stmove="-1" disabled>上一步</button>' + ctl + '<span class="st-dots">' + dots + '</span><button type="button" class="btn sm" data-stmove="1"' + (multi ? '' : ' disabled') + '>下一步</button></div></div>';
     },
-    // 自己画的图：清理掉脚本、外部资源，只留 SVG 本身
+    // 自己画的图：去掉开头的 BOM、XML 声明、DOCTYPE 和注释，再清理掉脚本、外部资源，只留 SVG 本身
     draw(v) {
-      const src = String(v.svg || '');
-      if (!window.DOMPurify || !/^\s*<svg[\s>]/i.test(src)) return '';
+      const raw = String(v.svg || '');
+      if (!raw.trim()) return '';
+      if (!window.DOMPurify) return '';
+      const src = stripSvgProlog(raw);
+      if (!/^<svg[\s>]/i.test(src)) {
+        console.warn('SVG 格式不对，已跳过', raw.slice(0, 120));
+        return '';
+      }
       const svg = DOMPurify.sanitize(src, { USE_PROFILES: { svg: true, svgFilters: true }, FORBID_TAGS: ['style', 'image', 'foreignObject', 'a', 'script'] });
+      if (!svg.trim()) {
+        console.warn('SVG 清理后为空，已跳过', raw.slice(0, 120));
+        return '';
+      }
       return '<div class="dw">' + svg + '</div>';
     },
     formula(v) {
@@ -1001,6 +1098,57 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     return out + esc(t.slice(last));
   }
+  function stripSvgProlog(src) {
+    let s = String(src || '').replace(/^\uFEFF/, '');
+    for (;;) {
+      const next = s.replace(/^\s*(?:<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE(?:\s+[^[>]*\[[\s\S]*?\]|[^>]*)>)\s*/i, '');
+      if (next === s) break;
+      s = next;
+    }
+    return s.trim();
+  }
+  function parseSvgLen(val, fs) {
+    if (val == null || val === '') return 0;
+    const s = String(val).trim();
+    const n = parseFloat(s);
+    if (!Number.isFinite(n)) return 0;
+    if (/em$/i.test(s) && !/rem$/i.test(s)) return n * fs;
+    if (/rem$/i.test(s)) return n * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
+    return n;
+  }
+  function makeMathFO(el, parentText, txt, x, y, W) {
+    const cs = getComputedStyle(el);
+    const fs = parseFloat(cs.fontSize) || parseFloat(getComputedStyle(parentText).fontSize) || 14;
+    const anchor = cs.textAnchor || el.getAttribute('text-anchor') || parentText.getAttribute('text-anchor') || 'start';
+    const base = cs.dominantBaseline || el.getAttribute('dominant-baseline') || parentText.getAttribute('dominant-baseline') || 'auto';
+    const H = fs * 4;
+    const fo = document.createElementNS(SVG_NS, 'foreignObject');
+    const left = anchor === 'middle' ? x - W / 2 : anchor === 'end' ? x - W : x;
+    // 一行高 H、行高 H：字的基线大约在 H/2 + 0.35em
+    let top = y - (H / 2 + 0.35 * fs);
+    if (/middle|central/.test(base)) top = y - H / 2;
+    else if (/hanging|text-before-edge/.test(base)) top = y - H / 2 + 0.45 * fs;
+    fo.setAttribute('x', left);
+    fo.setAttribute('y', top);
+    fo.setAttribute('width', W);
+    fo.setAttribute('height', H);
+    const cls = [parentText.getAttribute('class') || '', el !== parentText ? el.getAttribute('class') || '' : '', 'vlm-fo'].filter(Boolean).join(' ').trim();
+    fo.setAttribute('class', cls);
+    for (const a of ['data-step', 'data-say', 'data-anim', 'data-motion', 'data-from', 'data-delay', 'data-dur', 'data-focus', 'transform', 'opacity']) {
+      if (el.hasAttribute(a)) fo.setAttribute(a, el.getAttribute(a));
+      else if (parentText.hasAttribute(a)) fo.setAttribute(a, parentText.getAttribute(a));
+    }
+    const div = document.createElement('div');
+    div.className = 'vlm-box';
+    div.style.cssText = 'width:' + W + 'px;height:' + H + 'px;line-height:' + H + 'px;text-align:' + (anchor === 'middle' ? 'center' : anchor === 'end' ? 'right' : 'left') +
+      ';font-size:' + fs + 'px;font-weight:' + cs.fontWeight + ';font-style:' + cs.fontStyle + ';font-family:' + cs.fontFamily + ';color:' + (cs.fill && cs.fill !== 'none' && !/^url/.test(cs.fill) ? cs.fill : 'inherit');
+    const span = document.createElement('span');
+    span.className = 'vlm';
+    span.innerHTML = inlineMathHTML(txt);
+    div.appendChild(span);
+    fo.appendChild(div);
+    return fo;
+  }
   function svgMath(svg) {
     if (!window.katex) return;
     const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
@@ -1008,58 +1156,218 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     for (const t of [...svg.querySelectorAll('text')]) {
       const txt = t.textContent || '';
       if (!SVG_MATH.test(txt)) continue;
-      // 一个 <text> 里有几行（tspan 自己带 x/y/dy）的不动，免得排乱
-      if ([...t.querySelectorAll('tspan')].some((s) => s.hasAttribute('x') || s.hasAttribute('y') || s.hasAttribute('dy'))) continue;
-      const cs = getComputedStyle(t);
-      const fs = parseFloat(cs.fontSize) || 14;
-      const x = parseFloat(t.getAttribute('x')) || 0;
-      const y = parseFloat(t.getAttribute('y')) || 0;
-      const anchor = cs.textAnchor || t.getAttribute('text-anchor') || 'start';
-      const base = cs.dominantBaseline || t.getAttribute('dominant-baseline') || 'auto';
-      const H = fs * 4;
-      const fo = document.createElementNS(SVG_NS, 'foreignObject');
-      const left = anchor === 'middle' ? x - W / 2 : anchor === 'end' ? x - W : x;
-      // 一行高 H、行高 H：字的基线大约在 H/2 + 0.35em
-      let top = y - (H / 2 + 0.35 * fs);
-      if (/middle|central/.test(base)) top = y - H / 2;
-      else if (/hanging|text-before-edge/.test(base)) top = y - H / 2 + 0.45 * fs;
-      fo.setAttribute('x', left);
-      fo.setAttribute('y', top);
-      fo.setAttribute('width', W);
-      fo.setAttribute('height', H);
-      fo.setAttribute('class', ((t.getAttribute('class') || '') + ' vlm-fo').trim());
-      for (const a of ['data-step', 'data-say', 'transform', 'opacity']) if (t.hasAttribute(a)) fo.setAttribute(a, t.getAttribute(a));
-      const div = document.createElement('div');
-      div.className = 'vlm-box';
-      div.style.cssText = 'width:' + W + 'px;height:' + H + 'px;line-height:' + H + 'px;text-align:' + (anchor === 'middle' ? 'center' : anchor === 'end' ? 'right' : 'left') +
-        ';font-size:' + fs + 'px;font-weight:' + cs.fontWeight + ';font-style:' + cs.fontStyle + ';font-family:' + cs.fontFamily + ';color:' + (cs.fill && cs.fill !== 'none' && !/^url/.test(cs.fill) ? cs.fill : 'inherit');
-      const span = document.createElement('span');
-      span.className = 'vlm';
-      span.innerHTML = inlineMathHTML(txt);
-      div.appendChild(span);
-      fo.appendChild(div);
-      t.replaceWith(fo);
+      const tspans = [...t.querySelectorAll('tspan')];
+      const hasPositioned = tspans.some((s) => s.hasAttribute('x') || s.hasAttribute('y') || s.hasAttribute('dy'));
+      const x0 = parseFloat(t.getAttribute('x')) || 0;
+      const y0 = parseFloat(t.getAttribute('y')) || 0;
+      if (!hasPositioned) {
+        t.replaceWith(makeMathFO(t, t, txt, x0, y0, W));
+        continue;
+      }
+      // 一个 <text> 里有几行（tspan 自己带 x/y/dy）：逐行算绝对坐标，带 $..$ 的行换成同位置的 foreignObject
+      const tfs = parseFloat(getComputedStyle(t).fontSize) || 14;
+      let curX = x0;
+      let curY = y0;
+      const lines = [];
+      for (const s of tspans) {
+        const sfs = parseFloat(getComputedStyle(s).fontSize) || tfs;
+        if (s.hasAttribute('x')) { const nx = parseFloat(s.getAttribute('x')); if (Number.isFinite(nx)) curX = nx; }
+        if (s.hasAttribute('dx')) curX += parseSvgLen(s.getAttribute('dx'), sfs);
+        if (s.hasAttribute('y')) { const ny = parseFloat(s.getAttribute('y')); if (Number.isFinite(ny)) curY = ny; }
+        if (s.hasAttribute('dy')) curY += parseSvgLen(s.getAttribute('dy'), sfs);
+        const stxt = s.textContent || '';
+        lines.push({ s, x: curX, y: curY, txt: stxt, hasMath: SVG_MATH.test(stxt) });
+      }
+      if (!lines.some((l) => l.hasMath)) continue;
+      const fos = [];
+      for (const l of lines) {
+        if (l.hasMath) {
+          fos.push(makeMathFO(l.s, t, l.txt, l.x, l.y, W));
+        } else {
+          l.s.setAttribute('x', l.x);
+          l.s.setAttribute('y', l.y);
+          l.s.removeAttribute('dx');
+          l.s.removeAttribute('dy');
+        }
+      }
+      for (const l of lines) if (l.hasMath) l.s.remove();
+      let anchorNode = t;
+      for (const fo of fos) { anchorNode.after(fo); anchorNode = fo; }
+      const hasLeftover = [...t.childNodes].some((n) => (n.nodeType === 1) || (n.nodeType === 3 && /\S/.test(n.data)));
+      if (!hasLeftover) t.remove();
     }
   }
   // 图里一个东西占的地方：公式外框画得很宽，量里面那行字
   const shapeRect = (el) => (el.tagName.toLowerCase() === 'foreignobject' ? (el.querySelector('.vlm') || el).getBoundingClientRect() : el.getBoundingClientRect());
+  const SVG_DEFS_SEL = 'defs, clipPath, mask, pattern, marker, symbol, linearGradient, radialGradient, filter';
+  const SVG_SHAPE_SEL = 'path, rect, circle, ellipse, line, polyline, polygon, text, foreignObject.vlm-fo';
+  const SVG_MIN_FONT_PX = 11;
+  function parseViewBox(svg) {
+    const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+    return vb.length === 4 && vb.every(Number.isFinite) && vb[2] > 0 && vb[3] > 0 ? vb : null;
+  }
+  function svgVisible(svg) {
+    if (!svg || !svg.isConnected) return false;
+    const r = svg.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  function svgElHidden(el) {
+    if (el.closest(SVG_DEFS_SEL) || el.closest('.st-off')) return true;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none') return true;
+    if (el.getAttribute('visibility') === 'hidden' || el.style.visibility === 'hidden') return true;
+    return false;
+  }
+  function makeSvgMapper(svg, vb) {
+    const sr = svg.getBoundingClientRect();
+    const scale = Math.min(sr.width / vb[2], sr.height / vb[3]);
+    if (!(scale > 0)) return null;
+    const ox = sr.left + (sr.width - vb[2] * scale) / 2 - vb[0] * scale;
+    const oy = sr.top + (sr.height - vb[3] * scale) / 2 - vb[1] * scale;
+    return (r) => ({
+      left: (r.left - ox) / scale,
+      top: (r.top - oy) / scale,
+      right: (r.right - ox) / scale,
+      bottom: (r.bottom - oy) / scale,
+      width: r.width / scale,
+      height: r.height / scale,
+    });
+  }
+  function resetTextNudges(svg) {
+    svg.querySelectorAll('[data-orig-transform]').forEach((el) => {
+      const orig = el.dataset.origTransform;
+      if (orig) el.setAttribute('transform', orig);
+      else el.removeAttribute('transform');
+    });
+  }
+  // 同一页或静态图里文字重叠时，把下面的字沿 y 轴往下挪开
+  function resolveTextCollisions(svg) {
+    if (!svgVisible(svg)) return false;
+    const vb = parseViewBox(svg);
+    if (!vb) return false;
+    const toSvg = makeSvgMapper(svg, vb);
+    if (!toSvg) return false;
+    const items = [];
+    svg.querySelectorAll('text, foreignObject.vlm-fo').forEach((el, idx) => {
+      if (svgElHidden(el)) return;
+      if (el.tagName.toLowerCase() === 'text' && !(el.textContent || '').trim()) return;
+      const sr = shapeRect(el);
+      if (sr.width < 1 || sr.height < 1) return;
+      const b = toSvg(sr);
+      items.push({ el, idx, left: b.left, top: b.top, right: b.right, bottom: b.bottom, dy: 0 });
+    });
+    if (items.length < 2) return false;
+    items.sort((a, b) => (Math.abs(a.top - b.top) > 1 ? a.top - b.top : a.left - b.left) || a.idx - b.idx);
+    const GAP = 4;
+    let moved = false;
+    for (let i = 1; i < items.length; i++) {
+      const cur = items[i];
+      for (let pass = 0; pass < 10; pass++) {
+        let shift = 0;
+        for (let j = 0; j < i; j++) {
+          const prev = items[j];
+          const ox = Math.min(prev.right, cur.right) - Math.max(prev.left, cur.left);
+          const oy = Math.min(prev.bottom, cur.bottom) - Math.max(prev.top, cur.top);
+          if (ox > 2 && oy > 2) shift = Math.max(shift, prev.bottom - cur.top + GAP);
+        }
+        if (!(shift > 0)) break;
+        cur.top += shift;
+        cur.bottom += shift;
+        cur.dy += shift;
+        moved = true;
+      }
+    }
+    if (moved) {
+      for (const it of items) {
+        if (!(it.dy > 0)) continue;
+        if (it.el.dataset.origTransform === undefined) it.el.dataset.origTransform = it.el.getAttribute('transform') || '';
+        const orig = it.el.dataset.origTransform;
+        it.el.setAttribute('transform', ('translate(0,' + (+it.dy.toFixed(2)) + ') ' + orig).trim());
+      }
+    }
+    return moved;
+  }
+  // 图形或公式超出声明的 viewBox 时，自动加一点留白扩开 viewBox，不让边界把图切掉
+  function fitSvgViewBox(svg) {
+    if (!svgVisible(svg)) return;
+    const vb = parseViewBox(svg);
+    if (!vb) return;
+    const toSvg = makeSvgMapper(svg, vb);
+    if (!toSvg) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    svg.querySelectorAll(SVG_SHAPE_SEL).forEach((el) => {
+      if (svgElHidden(el)) return;
+      if (el.tagName.toLowerCase() === 'text' && !(el.textContent || '').trim()) return;
+      const sr = shapeRect(el);
+      if (sr.width === 0 && sr.height === 0) return;
+      const b = toSvg(sr);
+      if (!Number.isFinite(b.left) || !Number.isFinite(b.top)) return;
+      if (b.left < minX) minX = b.left;
+      if (b.top < minY) minY = b.top;
+      if (b.right > maxX) maxX = b.right;
+      if (b.bottom > maxY) maxY = b.bottom;
+    });
+    if (!Number.isFinite(minX)) return;
+    const vx = vb[0], vy = vb[1], vx2 = vb[0] + vb[2], vy2 = vb[1] + vb[3];
+    if (minX >= vx - 0.5 && minY >= vy - 0.5 && maxX <= vx2 + 0.5 && maxY <= vy2 + 0.5) return;
+    const PAD = 8;
+    const nx1 = minX < vx - 0.5 ? Math.floor(minX - PAD) : vx;
+    const ny1 = minY < vy - 0.5 ? Math.floor(minY - PAD) : vy;
+    const nx2 = maxX > vx2 + 0.5 ? Math.ceil(maxX + PAD) : vx2;
+    const ny2 = maxY > vy2 + 0.5 ? Math.ceil(maxY + PAD) : vy2;
+    const nw = nx2 - nx1;
+    const nh = ny2 - ny1;
+    if (nw > 0 && nh > 0) {
+      svg.setAttribute('viewBox', nx1 + ' ' + ny1 + ' ' + nw + ' ' + nh);
+      svg.style.maxWidth = nw + 'px';
+    }
+  }
+  // 按图里最小的字算一个最小显示宽度，窄屏上至少保持 11px 可读，超宽时在 .dw 里横向滚动
+  function enforceSvgMinWidth(svg) {
+    const vb = parseViewBox(svg);
+    if (!vb) return;
+    let minFs = Infinity;
+    svg.querySelectorAll('text, tspan, .vlm-box').forEach((el) => {
+      if (el.closest(SVG_DEFS_SEL)) return;
+      if (!(el.textContent || '').trim()) return;
+      const fs = parseFloat(el.getAttribute('font-size')) || parseFloat(el.style.fontSize) || parseFloat(getComputedStyle(el).fontSize);
+      if (fs > 0 && fs < minFs) minFs = fs;
+    });
+    if (!Number.isFinite(minFs)) {
+      svg.style.maxWidth = vb[2] + 'px';
+      return;
+    }
+    const safeFs = Math.max(minFs, 6);
+    const minW = Math.ceil(vb[2] * (SVG_MIN_FONT_PX / safeFs));
+    svg.style.minWidth = minW + 'px';
+    svg.style.maxWidth = Math.max(vb[2], minW) + 'px';
+  }
+  function fitSvgLayout(svg) {
+    resetTextNudges(svg);
+    resolveTextCollisions(svg);
+    fitSvgViewBox(svg);
+    enforceSvgMinWidth(svg);
+  }
   // 画进页面以后：每张图里的 id 加上前缀（几张图都叫 arrow 也不会串）；宽度不超过它画的宽度
   let idSeq = 0;
   function fixDrawings(root) {
     root.querySelectorAll('.dw > svg').forEach((svg) => {
       if (svg.dataset.fixed) return;
       svg.dataset.fixed = '1';
-      const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
-      if (vb.length === 4 && vb[2] > 0) svg.style.maxWidth = vb[2] + 'px';
+      const vb = parseViewBox(svg);
+      if (vb) svg.style.maxWidth = vb[2] + 'px';
       svg.removeAttribute('width');
       svg.removeAttribute('height');
       svgMath(svg);
       const pre = 'd' + (++idSeq) + '-';
       const map = {};
       svg.querySelectorAll('[id]').forEach((el) => { map[el.id] = pre + el.id; el.id = pre + el.id; });
-      if (!Object.keys(map).length) return;
-      const fix = (v) => v.replace(/url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/g, (m, id) => (map[id] ? 'url(#' + map[id] + ')' : m)).replace(/^#(.+)$/, (m, id) => (map[id] ? '#' + map[id] : m));
-      svg.querySelectorAll('*').forEach((el) => { for (const a of [...el.attributes]) { const v = fix(a.value); if (v !== a.value) el.setAttribute(a.name, v); } });
+      if (Object.keys(map).length) {
+        const fix = (v) => v.replace(/url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/g, (m, id) => (map[id] ? 'url(#' + map[id] + ')' : m)).replace(/^#(.+)$/, (m, id) => (map[id] ? '#' + map[id] : m));
+        svg.querySelectorAll('*').forEach((el) => { for (const a of [...el.attributes]) { const v = fix(a.value); if (v !== a.value) el.setAttribute(a.name, v); } });
+      }
+      if (svg.closest('.st.layer')) enforceSvgMinWidth(svg);
+      else fitSvgLayout(svg);
     });
   }
   // 课程的截图在项目的 media/ 里，只认这个目录里的相对地址
@@ -1109,9 +1417,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function parseLoose(s) {
     try { return JSON.parse(fixEscapes(s)); } catch { return JSON.parse(s); }
   }
-  // objs 是已经写完的对象；tail 是最后一个还没写完的对象从哪开始（没有就是 -1）
+  // objs 是已经写完的对象；tail 是最后一个还没写完的对象从哪开始（没有就是 -1）；dropped 是解析失败丢掉的完整块数
   function scan(text) {
     const objs = [];
+    let dropped = 0;
     let depth = 0;
     let start = -1;
     let inStr = false;
@@ -1128,10 +1437,23 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (ch === '{') { if (depth === 0) start = i; depth++; }
       else if (ch === '}' && depth > 0) {
         depth--;
-        if (depth === 0) { try { objs.push(parseLoose(text.slice(start, i + 1))); } catch { /* 坏的一行跳过 */ } start = -1; }
+        if (depth === 0) {
+          const seg = text.slice(start, i + 1);
+          try {
+            objs.push(parseLoose(seg));
+          } catch {
+            try {
+              objs.push(parseLoose(fixQuotes(seg)));
+            } catch (e) {
+              dropped++;
+              console.warn('JSON 块解析失败，已跳过', e.message, seg.slice(0, 120));
+            }
+          }
+          start = -1;
+        }
       }
     }
-    return { objs, tail: depth > 0 ? start : -1 };
+    return { objs, tail: depth > 0 ? start : -1, dropped };
   }
   // 模型漏了转义、字符串里直接写了 " 的一行：串里的 " 后面不是 , } ] : 的，当成内容补上反斜杠
   function fixQuotes(s) {
@@ -1583,13 +1905,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const secs = Math.round((L.elapsed + Date.now() - S.liveAt) / 1000);
     return (L.status || (L.text ? '在写' : '在想')) + ' · ' + secs + ' 秒';
   }
+  const dropWarn = (n) => (n > 0 ? '<p class="hint drop-warn">有 ' + n + ' 块内容格式有误，未能显示。</p>' : '');
   function liveInner(L) {
-    const { objs, tail } = scan(L.text || '');
+    const { objs, tail, dropped } = scan(L.text || '');
     let h = toBlocks(objs, '').map((b) => blockHTML(b)).join('');
     const o = tail >= 0 ? repair(L.text.slice(tail)) : null;
     if (o && o.t === 'text' && str(o.md)) h += '<div class="md a-text typing">' + md(o.md) + '</div>';
     else if (o && o.t === 'view' && RENDER[o.kind]) h += viewHTML(o, true);
-    return h + '<div class="status" id="live-status">' + esc(liveStatus(L)) + '</div>';
+    return h + dropWarn(dropped) + '<div class="status" id="live-status">' + esc(liveStatus(L)) + '</div>';
   }
   function liveHTML(L) {
     return '<article class="qa live-qa"><div class="q">' + esc(L.q) + '</div><div class="a" id="live" data-id="' + esc(L.id) + '">' + liveInner(L) + '</div></article>';
@@ -1597,7 +1920,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function liveChanged() {
     const L = liveOn(S.page);
     const el = $('live');
-    if (L && el && el.dataset.id === L.id) { el.innerHTML = liveInner(L); return; }
+    if (L && el && el.dataset.id === L.id) { el.innerHTML = liveInner(L); fixDrawings(el); applySteps(el); return; }
     if (!L && !el) return;
     if (S.pends.size) renderCrumbs(); else renderStream();
     renderComposer();
@@ -1950,7 +2273,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   // 正在回答：写完的块照常画，最后一块边收边画；文字后面跟一个闪烁的光标
   function pendingInner(p) {
-    const { objs, tail } = scan(p.text);
+    const { objs, tail, dropped } = scan(p.text);
     // 一步步的图边写边翻：记在 pending:第几块 上，写完换成回答的 id（settle）
     const done = toBlocks(objs, '');
     let h = done.map((b, i) => (b.t === 'view' && b.kind === 'steps' ? keySteps(blockHTML(b), 'pending:' + p.qid + ':' + i) : blockHTML(b))).join('');
@@ -1958,7 +2281,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (o && o.t === 'text' && str(o.md)) h += '<div class="md a-text typing">' + md(o.md) + '</div>';
     else if (o && o.t === 'view' && RENDER[o.kind]) h += o.kind === 'steps' ? keySteps(viewHTML(o, true), 'pending:' + p.qid + ':' + done.length) : viewHTML(o, true);
     p.phase = o && o.t === 'view' ? '在画图' : '';
-    return h + '<div class="status pend-status">' + esc(statusText(p)) + '</div>';
+    return h + dropWarn(dropped) + '<div class="status pend-status">' + esc(statusText(p)) + '</div>';
   }
   function statusText(p) {
     if (!p) return '';
@@ -2881,23 +3204,171 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       n.parentNode.replaceChild(frag, n);
     }
   }
+  // 声明式动效引擎：解析 data-anim / data-motion、data-from、data-delay、data-dur、data-focus，量路径长度，管播放与重播
+  const stTimers = new Map();
+  const reducedMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const parseStepRange = (v) => /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(String(v || ''));
+  function parseTimeMs(raw, minMs, maxMs) {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return null;
+    const m = /^(\d+(?:\.\d+)?)\s*(ms|s)?$/.exec(s);
+    if (!m) return null;
+    const n = parseFloat(m[1]);
+    const ms = m[2] === 'ms' ? n : m[2] === 's' ? n * 1000 : (n > 10 ? n : n * 1000);
+    return Math.max(minMs, Math.min(maxMs, Math.round(ms)));
+  }
+  function prepMotion(st) {
+    const pic = st.querySelector('.st-pic');
+    if (!pic) return;
+    pic.querySelectorAll('[data-anim], [data-motion], [data-delay], [data-dur]').forEach((el) => {
+      const kind = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
+      if (!el.dataset.stPrep) {
+        const delayMs = parseTimeMs(el.getAttribute('data-delay'), 0, 5000);
+        if (delayMs != null) el.style.setProperty('--st-delay', delayMs + 'ms');
+        const durMs = parseTimeMs(el.getAttribute('data-dur'), 50, 5000);
+        if (durMs != null) el.style.setProperty('--st-dur', durMs + 'ms');
+        const from = (el.getAttribute('data-from') || '').trim().toLowerCase();
+        if (kind === 'slide') {
+          let dx = 0, dy = 18;
+          if (from === 'left') { dx = -24; dy = 0; }
+          else if (from === 'right') { dx = 24; dy = 0; }
+          else if (from === 'up' || from === 'top') { dx = 0; dy = -20; }
+          else if (from === 'down' || from === 'bottom') { dx = 0; dy = 20; }
+          else if (/^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/.test(from)) {
+            const p = from.split(',').map((v) => Math.max(-160, Math.min(160, parseFloat(v))));
+            dx = p[0]; dy = p[1];
+          }
+          el.style.setProperty('--st-dx', dx + 'px');
+          el.style.setProperty('--st-dy', dy + 'px');
+        } else if (kind === 'scale' && from) {
+          const sc = parseFloat(from);
+          if (Number.isFinite(sc)) el.style.setProperty('--st-scale', String(Math.max(0.1, Math.min(2, sc))));
+        } else if (kind === 'rotate' && from) {
+          const deg = parseFloat(from);
+          if (Number.isFinite(deg)) el.style.setProperty('--st-rot', Math.max(-360, Math.min(360, deg)) + 'deg');
+        }
+        el.dataset.stPrep = '1';
+      }
+      if (kind === 'draw') {
+        const geoms = typeof el.getTotalLength === 'function' ? [el] : [...el.querySelectorAll('path, line, polyline, polygon, circle, ellipse, rect')];
+        for (const g of geoms) {
+          if (g.dataset.stLen) continue;
+          try {
+            const len = Math.ceil(g.getTotalLength());
+            if (len > 0 && Number.isFinite(len)) {
+              g.dataset.stLen = String(len);
+              g.style.setProperty('--st-len', String(len));
+              g.classList.add('st-draw');
+            }
+          } catch { /* 非几何元素或尚未布局 */ }
+        }
+      }
+    });
+  }
+  function stopPlay(st) {
+    const id = stTimers.get(st);
+    if (id != null) { clearTimeout(id); stTimers.delete(st); }
+    st.classList.remove('playing');
+    const btn = st.querySelector('[data-stplay]');
+    if (btn) {
+      btn.classList.remove('on');
+      btn.setAttribute('aria-pressed', 'false');
+      btn.setAttribute('aria-label', '播放');
+      btn.title = '自动播放';
+      btn.textContent = '▶ 播放';
+    }
+  }
+  function stepPlayDelay(st, k) {
+    let maxEnd = 0;
+    st.querySelectorAll('.st-pic [data-step]').forEach((el) => {
+      const m = parseStepRange(el.getAttribute('data-step'));
+      if (!m || +m[1] !== k + 1) return;
+      const d = parseTimeMs(el.getAttribute('data-delay'), 0, 5000) || 0;
+      const dur = parseTimeMs(el.getAttribute('data-dur'), 50, 5000) || ((el.getAttribute('data-anim') || el.getAttribute('data-motion')) === 'draw' ? 550 : 380);
+      if (d + dur > maxEnd) maxEnd = d + dur;
+    });
+    return Math.max(1600, maxEnd + 900);
+  }
+  function startPlay(st) {
+    const frames = st.querySelectorAll('.st-frame');
+    if (frames.length <= 1 || reducedMotion()) { stopPlay(st); return; }
+    stopPlay(st);
+    st.classList.add('playing');
+    const btn = st.querySelector('[data-stplay]');
+    if (btn) {
+      btn.classList.add('on');
+      btn.setAttribute('aria-pressed', 'true');
+      btn.setAttribute('aria-label', '暂停');
+      btn.title = '暂停播放';
+      btn.textContent = '⏸ 暂停';
+    }
+    let k = stepOf(st);
+    if (k < 0 || k >= frames.length - 1) {
+      k = 0;
+      setStep(st, 0, false, { keepPlay: true });
+    }
+    const tick = () => {
+      if (!st.isConnected || !st.classList.contains('playing') || reducedMotion()) { stopPlay(st); return; }
+      const cur = stepOf(st);
+      if (cur >= frames.length - 1) { stopPlay(st); return; }
+      setStep(st, cur + 1, false, { keepPlay: true });
+      if (cur + 1 >= frames.length - 1) { stopPlay(st); return; }
+      stTimers.set(st, setTimeout(tick, stepPlayDelay(st, cur + 1)));
+    };
+    stTimers.set(st, setTimeout(tick, stepPlayDelay(st, k)));
+  }
+  function togglePlay(st) {
+    if (st.classList.contains('playing')) stopPlay(st);
+    else startPlay(st);
+  }
+  function replayStep(st) {
+    stopPlay(st);
+    const k = Math.max(0, stepOf(st));
+    if (reducedMotion()) { setStep(st, k, true); return; }
+    prepMotion(st);
+    const targets = [];
+    if (st.classList.contains('layer')) {
+      st.querySelectorAll('.st-pic [data-step], .st-pic [data-say], .st-pic [data-anim], .st-pic [data-motion]').forEach((el) => {
+        if (el.classList.contains('st-off')) return;
+        const sm = parseStepRange(el.getAttribute('data-step'));
+        const say = parseInt(el.getAttribute('data-say') || '', 10);
+        const anim = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
+        if ((sm && +sm[1] === k + 1) || say === k + 1 || (!sm && !say && anim && (k === 0 || anim === 'pulse')) || (anim === 'pulse' && sm && +sm[1] <= k + 1 && (sm[2] == null || +sm[2] >= k + 1))) {
+          targets.push(el);
+        }
+      });
+    } else {
+      const f = st.querySelector('.st-frame.on');
+      if (f) targets.push(f);
+    }
+    if (!targets.length) return;
+    targets.forEach((el) => el.classList.add('st-replay-reset'));
+    void st.offsetWidth;
+    requestAnimationFrame(() => { targets.forEach((el) => el.classList.remove('st-replay-reset')); });
+  }
   // 画进页面以后：翻回记着的那一页；一张图分几页亮的，第一页也要先把后面的东西藏起来
   function applySteps(root) {
     root.querySelectorAll('.st').forEach((st) => {
+      prepMotion(st);
       const k = st.dataset.key ? S.stepAt[st.dataset.key] : 0;
       if (k || st.classList.contains('layer')) setStep(st, k || 0, true);
     });
   }
-  function setStep(st, k, quiet) {
+  function setStep(st, k, quiet, opts) {
+    if (!(opts && opts.keepPlay)) stopPlay(st);
     const frames = st.querySelectorAll('.st-frame');
     k = Math.max(0, Math.min(frames.length - 1, k));
+    if (quiet) st.classList.add('st-instant');
+    prepMotion(st);
     frames.forEach((f, i) => f.classList.toggle('on', i === k));
     st.querySelectorAll('.st-dot').forEach((d, i) => d.classList.toggle('on', i === k));
-    st.querySelector('[data-stmove="-1"]').disabled = k === 0;
-    st.querySelector('[data-stmove="1"]').disabled = k === frames.length - 1;
+    const prevBtn = st.querySelector('[data-stmove="-1"]');
+    const nextBtn = st.querySelector('[data-stmove="1"]');
+    if (prevBtn) prevBtn.disabled = k === 0;
+    if (nextBtn) nextBtn.disabled = k === frames.length - 1;
     // 图里标着 data-step 的：「2」第 2 页起出来，「2-3」只在第 2 到 3 页
     st.querySelectorAll('.st-pic [data-step]').forEach((el) => {
-      const m = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(el.getAttribute('data-step'));
+      const m = parseStepRange(el.getAttribute('data-step'));
       if (m) el.classList.toggle('st-off', k + 1 < +m[1] || (m[2] != null && k + 1 > +m[2]));
     });
     // 图里的话标着 data-say="3"：第 3 页出来，翻过去以后变淡
@@ -2907,10 +3378,51 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       el.classList.toggle('st-off', k + 1 < n);
       el.classList.toggle('st-said', k + 1 > n);
     });
-    hideCoveredSteps(st, k);
-    hideCoveredSays(st, k);
-    requestAnimationFrame(() => { if (stepOf(st) === k) { hideCoveredSteps(st, k); hideCoveredSays(st, k); } }); // 刚画进页面时量不到位置，下一帧再量一次
-    if (st.dataset.key) S.stepAt[st.dataset.key] = k;
+    // 聚焦与淡化（data-focus）：支持页码范围（"2" / "2-3"）、"dim"（翻过后淡化）、"glow"（当前页高亮）
+    st.querySelectorAll('.st-pic [data-focus]').forEach((el) => {
+      const f = (el.getAttribute('data-focus') || '').trim().toLowerCase();
+      const off = el.classList.contains('st-off');
+      const fm = parseStepRange(f);
+      if (fm) {
+        const a = +fm[1], b = fm[2] != null ? +fm[2] : a;
+        const on = !off && k + 1 >= a && k + 1 <= b;
+        el.classList.toggle('st-focus', on);
+        el.classList.toggle('st-dim', !off && !on);
+      } else {
+        const host = el.hasAttribute('data-step') ? el : el.closest('[data-step]');
+        const sm = host ? parseStepRange(host.getAttribute('data-step')) : null;
+        const start = sm ? +sm[1] : 1;
+        const end = sm && sm[2] != null ? +sm[2] : start;
+        if (f === 'dim' || f === 'fade') {
+          el.classList.toggle('st-dim', !off && k + 1 > end);
+          el.classList.remove('st-focus');
+        } else {
+          el.classList.toggle('st-focus', !off && k + 1 >= start && k + 1 <= end);
+          el.classList.remove('st-dim');
+        }
+      }
+    });
+    // pulse 动效：当前激活步触发脉冲强调
+    st.querySelectorAll('.st-pic [data-anim="pulse"], .st-pic [data-motion="pulse"]').forEach((el) => {
+      const off = el.classList.contains('st-off');
+      const sm = parseStepRange(el.getAttribute('data-step'));
+      const active = !off && (!sm || k + 1 === +sm[1]);
+      el.classList.toggle('st-pulse-on', active);
+    });
+    const stepSvgs = [...st.querySelectorAll('.st-pic .dw > svg, .st-frame.on .dw > svg')];
+    const settleStepSvgs = () => {
+      stepSvgs.forEach(resetTextNudges);
+      hideCoveredSteps(st, k);
+      hideCoveredSays(st, k);
+      stepSvgs.forEach((svg) => {
+        resolveTextCollisions(svg);
+        fitSvgViewBox(svg);
+        enforceSvgMinWidth(svg);
+      });
+    };
+    settleStepSvgs();
+    if (quiet) { void st.offsetWidth; st.classList.remove('st-instant'); }
+    requestAnimationFrame(() => { if (stepOf(st) === k) { prepMotion(st); settleStepSvgs(); } }); // 刚画进页面时量不到位置，下一帧再量一次    if (st.dataset.key) S.stepAt[st.dataset.key] = k;
     if (!quiet) layoutRail();
   }
   const stepOf = (st) => [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on'));
@@ -3125,8 +3637,17 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     // 课程：点时间，视频跳过去；一步步的图翻页；截图看大图；顶栏跳到预习、学、复习
     const ts = x.closest('.ts');
     if (ts && window.getSelection().isCollapsed) { e.preventDefault(); openVideo(+ts.dataset.ts, ts); return; }
-    const sm = x.closest('[data-stmove], [data-stgo]');
-    if (sm) { const st = sm.closest('.st'); setStep(st, sm.dataset.stgo != null ? +sm.dataset.stgo : stepOf(st) + +sm.dataset.stmove); return; }
+    const sm = x.closest('[data-stmove], [data-stgo], [data-stplay], [data-streplay]');
+    if (sm) {
+      const st = sm.closest('.st');
+      if (st) {
+        stLast = st;
+        if (sm.hasAttribute('data-stplay')) togglePlay(st);
+        else if (sm.hasAttribute('data-streplay')) replayStep(st);
+        else setStep(st, sm.dataset.stgo != null ? +sm.dataset.stgo : stepOf(st) + +sm.dataset.stmove);
+      }
+      return;
+    }
     const zmBtn = x.closest('[data-zoom]');
     if (zmBtn) {
       const zm = zmBtn.tagName === 'IMG' ? zmBtn : zmBtn.querySelector('img');
@@ -3399,7 +3920,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   S.trail = trailOf(here());
   if (here().y != null) scrollMemo[S.page] = here().y;
   renderComposer();
-  if (window.__VL_DATA) S.qas = arr(window.__VL_DATA.qa).slice().sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  if (window.__VL_DATA) {
+    S.qas = arr(window.__VL_DATA.qa).slice().sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    window.__VL_TEST = {
+      setLive(L) { S.lives = L ? [L] : []; S.liveAt = Date.now(); liveChanged(); },
+      scan,
+      pendingInner,
+    };
+  }
   show({});
   renderComposer();
 
