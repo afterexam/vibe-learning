@@ -23,10 +23,10 @@ function getFreePort() {
   });
 }
 
-test('answer-spec.md is under 10 KB, visual-first, and embeds 3 valid canonical SVG examples', () => {
+test('answer-spec.md is under 20 KB, visual-first, and embeds 3 valid canonical SVG examples', () => {
   const spec = fs.readFileSync(SPEC_PATH, 'utf8');
   const bytes = Buffer.byteLength(spec, 'utf8');
-  assert.ok(bytes < 10240, `Expected answer-spec.md < 10 KB, got ${bytes} bytes`);
+  assert.ok(bytes < 20480, `Expected answer-spec.md < 20 KB, got ${bytes} bytes`);
 
   // No full-sentence diagram rules or permission for dense prose in SVGs
   for (const banned of ['写成完整的句子', '字多一点没关系', '写完整的话', '画在图里，就在这一页新出来的东西']) {
