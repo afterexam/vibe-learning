@@ -3,49 +3,9 @@
 <title>Vibe Learning</title>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/_vendor/vl-theme.css">
 <style>
 /* 首页：开新项目的输入框，下面是学过的项目。颜色、字体和学习页一样 */
-:root {
-  color-scheme: light dark;
-  --paper: #F2F4F7;
-  --sheet: #FFFFFF;
-  --ink: #16202B;
-  --ink-2: #465363;
-  --ink-3: #7A8491;
-  --rule: #DCE1E7;
-  --accent: #2E44C6;
-  --accent-ink: #FFFFFF;
-  --accent-soft: #E8EBFB;
-  --marker: #FFE07A;
-  --marker-ink: #352A00;
-  --sel: rgba(46, 68, 198, .18);
-  --ok: #1C7A51;
-  --ok-soft: #DDF1E6;
-  --code-bg: #EDF0F4;
-  --r-contains: #2E44C6;
-  --r-isa: #6B4FBB;
-  --r-needs: #0F7B8A;
-  --r-causes: #B4590A;
-  --r-contrast: #B3261E;
-  --r-extends: #1C7A51;
-  --r-example: #7A8491;
-  --shadow: 0 1px 2px rgba(22, 32, 43, .05), 0 8px 28px rgba(22, 32, 43, .07);
-  --f-display: "Noto Serif SC", "Songti SC", "STSong", serif;
-  --f-body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
-  --f-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  --r: 10px;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #0F141A; --sheet: #161C24; --ink: #E3E8EE; --ink-2: #A8B2BE; --ink-3: #737E8A; --rule: #27303B;
-    --accent: #8D9CFF; --accent-ink: #0F141A; --accent-soft: #222A4D;
-    --marker: #D8B43F; --marker-ink: #171200; --sel: rgba(141, 156, 255, .32);
-    --ok: #5BC693; --ok-soft: #163126;
-    --code-bg: #1C242E;
-    --r-contains: #8D9CFF; --r-isa: #B9A4F5; --r-needs: #5CC3D1; --r-causes: #F0A35E; --r-contrast: #F2867C; --r-extends: #5BC693; --r-example: #9AA4B0;
-    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 28px rgba(0, 0, 0, .35);
-  }
-}
 html, body { margin: 0; min-height: 100%; }
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -56,7 +16,7 @@ button, textarea { font: inherit; color: inherit; }
 .home.has-list { padding-top: calc(9vh / var(--z)); }
 h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); letter-spacing: .02em; }
 /* 输入框：和学习页底下的一样，一个圆角的整体，右下角一个圆按钮 */
-.ask-row { display: flex; gap: 8px; align-items: flex-end; border: 1px solid var(--rule); border-radius: 18px; background: var(--sheet); padding: 8px 8px 8px 18px; box-shadow: var(--shadow); transition: border-color .15s, box-shadow .15s; }
+.ask-row { display: flex; gap: 8px; align-items: flex-end; border: 1px solid var(--rule-ui); border-radius: 18px; background: var(--sheet); padding: 8px 8px 8px 18px; box-shadow: var(--shadow); transition: border-color .15s, box-shadow .15s; }
 .ask-row:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--rule)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent), var(--shadow); }
 #q { flex: 1; min-width: 0; resize: none; border: 0; background: none; padding: 8px 0; line-height: 1.55; font-size: 17px; max-height: 200px; }
 #q:focus { outline: none; }
@@ -82,7 +42,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .status { margin: 10px 4px 0; color: var(--ink-3); font-size: 13px; }
 /* 回答模式选择器：一个下拉按钮（Codex 风格）。只有一个模式时不显示 */
 .modesel { position: relative; display: inline-flex; align-self: center; flex: none; margin: 0; }
-.modesel-btn { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px 6px 13px; border: 1px solid var(--rule); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 13.5px; cursor: pointer; transition: border-color .15s, color .15s, background .15s; }
+.modesel-btn { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px 6px 13px; border: 1px solid var(--rule-ui); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 13.5px; cursor: pointer; transition: border-color .15s, color .15s, background .15s; }
 .modesel-btn:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); color: var(--ink); }
 .modesel.open .modesel-btn { border-color: var(--accent); color: var(--accent); }
 .modesel-caret { opacity: .65; transition: transform .15s; }
@@ -135,7 +95,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .dw { min-height: 0; }
 /* 一个项目都还没有时，输入框下面三个能点的问题（新用户不知道从哪问起）；开过一个项目就不出现 */
 .starters { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 2px 0; }
-.starters button { padding: 7px 14px; border: 1px solid var(--rule); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 14px; cursor: pointer; transition: border-color .15s, color .15s; }
+.starters button { padding: 7px 14px; border: 1px solid var(--rule-ui); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 14px; cursor: pointer; transition: border-color .15s, color .15s; }
 .starters button:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); color: var(--ink); }
 .dw svg { display: block; width: 100%; height: auto; max-height: 300px; overflow: visible; fill: var(--ink); font-family: var(--f-body); font-size: 14px; }
 </style>
@@ -545,10 +505,10 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .vt-tip p { margin: 0 0 12px; }
 .vt-row { display: flex; align-items: center; gap: 8px; }
 .vt-n { color: var(--ink-3); font-size: 12.5px; margin-right: auto; }
-.vt-row button { border: 1px solid var(--rule); background: var(--sheet); color: var(--ink-2); padding: 6px 13px; border-radius: 8px; font: inherit; font-size: 13.5px; cursor: pointer; }
+.vt-row button { border: 1px solid var(--rule-ui); background: var(--sheet); color: var(--ink-2); padding: 6px 13px; border-radius: 8px; font: inherit; font-size: 13.5px; cursor: pointer; }
 .vt-row button.vt-next { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .vt-show { opacity: 1 !important; }
-.vt-fab { position: fixed; top: max(12px, env(safe-area-inset-top, 0px)); right: max(14px, env(safe-area-inset-right, 0px)); z-index: 30; border: 1px solid var(--rule); background: var(--sheet); color: var(--ink-2); padding: 6px 13px; border-radius: 8px; font: 13.5px/1.35 var(--f-body); cursor: pointer; }
+.vt-fab { position: fixed; top: max(12px, env(safe-area-inset-top, 0px)); right: max(14px, env(safe-area-inset-right, 0px)); z-index: 30; border: 1px solid var(--rule-ui); background: var(--sheet); color: var(--ink-2); padding: 6px 13px; border-radius: 8px; font: 13.5px/1.35 var(--f-body); cursor: pointer; }
 </style>
 <script>
 (() => {
