@@ -11,13 +11,14 @@
 // readAnywhere 为 true 时，整台电脑都读得到）；只能往这个项目的 files/ 里写，不能运行命令。
 import http from 'node:http';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import readline from 'node:readline';
 import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { HERE, SLUG, embed, renderTopic, codeRev, listTopics, listModels } from './render.mjs';
+import { HERE, SLUG, embed, renderTopic, codeRev, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
 
 // 数据目录和端口：环境变量 VIBE_LEARNING_HOME、VIBE_LEARNING_PORT 可以换（VISUAL_LEARNING_* 是旧名字，也认）
 const ROOT = process.env.VIBE_LEARNING_HOME || process.env.VISUAL_LEARNING_HOME || path.join(os.homedir(), '.vibe-learning');
@@ -144,16 +145,16 @@ async function handle(req, res) {
   const parts = url.pathname.split('/').filter(Boolean);
 
   // 首页：学过的项目，和开新项目的输入框
-  if (!parts.length) return html(res, homePage());
+  if (!parts.length) return html(res, await homePage());
   // 一门课的页：这门课的每一集。项目名里没有下划线，不会撞上
   if (parts[0] === '_course' && parts.length === 2 && req.method === 'GET') {
     if (!url.pathname.endsWith('/')) { res.writeHead(302, { Location: url.pathname + '/' }); return res.end(); }
     let id;
     try { id = decodeURIComponent(parts[1]); } catch { return json(res, 400, { error: 'path' }); }
-    return html(res, homePage(id));
+    return html(res, await homePage(id));
   }
   if (parts[0] === 'api') {
-    if (req.method === 'GET' && parts[1] === 'home') return json(res, 200, homeData());
+    if (req.method === 'GET' && parts[1] === 'home') return sendHome(req, res);
     if (req.method === 'POST' && parts[1] === 'new') return newTopic(req, res);
     // 首页附的图：项目还没建，先放数据目录的 _uploads/media/，开项目时挪进项目
     if (req.method === 'POST' && parts[1] === 'upload') { sweepUploads(); return saveUpload(req, res, UPLOADS); }
@@ -226,6 +227,7 @@ async function handle(req, res) {
         const to = path.join(ROOT, '_deleted', slug + '-备注', path.relative(data, f));
         fs.mkdirSync(path.dirname(to), { recursive: true });
         fs.renameSync(f, to);
+        markTopicDirty(slug);
       }
       return json(res, 200, { ok: true });
     }
@@ -263,11 +265,134 @@ async function handle(req, res) {
   return json(res, 404, { error: 'not_found' });
 }
 
-// 首页：学过的项目、收进来的思维模型
-const homeData = () => ({ topics: listTopics(ROOT), models: listModels(ROOT), page: codeRev(), modes: availableModes() });
+// 首页：按项目缓存摘要、思维模型和文件指纹；改动时标脏，并发请求合用一次异步刷新，返回 ETag 支持 304
+const HOME_CACHE = new Map(); // slug -> { slug, topic, models, fp }
+const HOME_DIRTY = new Set();
+let homeMutationGen = 0;
+let homeInflight = null;
+let homeSnap = null;
+
+function markTopicDirty(slug) {
+  if (!slug || !SLUG.test(slug)) return;
+  HOME_DIRTY.add(slug);
+  homeMutationGen++;
+}
+function markTopicDirtyForPath(filePath) {
+  const rel = path.relative(ROOT, filePath);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return;
+  const segs = rel.split(path.sep);
+  if (!SLUG.test(segs[0])) return;
+  if (segs[1] === 'topic.json' || (segs[1] === 'data' && segs[2] === 'qa')) markTopicDirty(segs[0]);
+}
+async function homeMapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (i < items.length) {
+      const idx = i++;
+      out[idx] = await fn(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+function etagMatches(header, etag) {
+  if (!header) return false;
+  const s = String(header).trim();
+  if (s === '*') return true;
+  return s.split(',').some((t) => t.trim().replace(/^W\//, '') === etag);
+}
+async function refreshHomeSnapshot() {
+  const gen = homeMutationGen;
+  const dirty = new Set(HOME_DIRTY);
+  HOME_DIRTY.clear();
+  const [slugs, page, modes] = await Promise.all([
+    listTopicSlugsAsync(ROOT),
+    codeRevAsync(),
+    availableModesAsync(),
+  ]);
+  const present = new Set(slugs);
+  let changed = !homeSnap;
+  for (const slug of [...HOME_CACHE.keys()]) {
+    if (!present.has(slug)) {
+      HOME_CACHE.delete(slug);
+      changed = true;
+    }
+  }
+  await homeMapLimit(slugs, 4, async (slug) => {
+    const cached = HOME_CACHE.get(slug);
+    if (!cached || dirty.has(slug)) {
+      const entry = await loadTopicAsync(ROOT, slug);
+      if (entry) { HOME_CACHE.set(slug, entry); changed = true; }
+      else if (cached) { HOME_CACHE.delete(slug); changed = true; }
+      return;
+    }
+    const fp = await statTopicFingerprint(ROOT, slug);
+    if (!fp) {
+      HOME_CACHE.delete(slug);
+      changed = true;
+      return;
+    }
+    if (!sameFingerprint(cached.fp, fp)) {
+      const entry = await loadTopicAsync(ROOT, slug, { fp });
+      if (entry) HOME_CACHE.set(slug, entry);
+      else HOME_CACHE.delete(slug);
+      changed = true;
+    }
+  });
+  const modesKey = modes.join(',');
+  if (!changed && homeSnap && homeSnap.page === page && homeSnap.modesKey === modesKey) {
+    homeSnap.gen = gen;
+    return homeSnap;
+  }
+  const ordered = [];
+  for (const slug of slugs) {
+    const e = HOME_CACHE.get(slug);
+    if (e) ordered.push(e);
+  }
+  const topics = ordered.map((e) => e.topic).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const models = ordered.flatMap((e) => e.models).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const data = { topics, models, page, modes };
+  const body = JSON.stringify(data);
+  const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
+  homeSnap = { data, body, etag, page, modesKey, gen };
+  return homeSnap;
+}
+async function getHomeSnapshot() {
+  const wantGen = homeMutationGen;
+  if (!homeInflight) {
+    homeInflight = refreshHomeSnapshot().finally(() => { homeInflight = null; });
+  }
+  let snap = await homeInflight;
+  if (snap.gen < wantGen) {
+    if (!homeInflight) {
+      homeInflight = refreshHomeSnapshot().finally(() => { homeInflight = null; });
+    }
+    snap = await homeInflight;
+  }
+  return snap;
+}
+async function sendHome(req, res) {
+  const snap = await getHomeSnapshot();
+  if (etagMatches(req.headers['if-none-match'], snap.etag)) {
+    res.writeHead(304, { ETag: snap.etag, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+    return res.end();
+  }
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    ETag: snap.etag,
+    'X-Content-Type-Options': 'nosniff',
+  });
+  return res.end(snap.body);
+}
 // course：打开的是哪门课的页（没有就是首页）
-function homePage(course) {
-  return fs.readFileSync(path.join(HERE, 'home.html'), 'utf8').replace('__HOME_JSON__', () => embed({ ...homeData(), ...(course ? { course } : {}) }));
+async function homePage(course) {
+  const [tpl, snap] = await Promise.all([
+    fsp.readFile(path.join(HERE, 'home.html'), 'utf8'),
+    getHomeSnapshot(),
+  ]);
+  return tpl.replace('__HOME_JSON__', () => embed({ ...snap.data, ...(course ? { course } : {}) }));
 }
 
 // ---------- 开新项目 ----------
@@ -336,6 +461,7 @@ function deleteTopic(res, slug) {
   const to = path.join(ROOT, '_deleted', stamp + '-' + slug);
   fs.mkdirSync(path.dirname(to), { recursive: true });
   fs.renameSync(dir, to);
+  markTopicDirty(slug);
   console.log(new Date().toISOString(), '删了项目', slug, '→', path.relative(ROOT, to));
   return json(res, 200, { ok: true });
 }
@@ -1042,6 +1168,7 @@ function writeJson(f, v) {
   const tmp = `${f}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(v, null, 2) + '\n');
   fs.renameSync(tmp, f);
+  markTopicDirtyForPath(f);
 }
 
 function listCol(data, col, orderBy) {
@@ -1089,10 +1216,10 @@ const SECRET_FILE = path.join(ROOT, 'session-secret');
 const COOKIE = 'vl_session';
 const SESSION_MS = 30 * 24 * 3600 * 1000;
 const LOGIN_FAILS = new Map(); // ip -> 最近一分钟内登录失败的时间
-function pwHash() {
+async function pwHashAsync() {
   const e = String(process.env.VIBE_LEARNING_PASSWORD_HASH || '').trim();
   if (e) return e;
-  try { return fs.readFileSync(PW_FILE, 'utf8').trim(); } catch { return ''; }
+  try { return (await fsp.readFile(PW_FILE, 'utf8')).trim(); } catch { return ''; }
 }
 let SESSION_SECRET = '';
 function sessionSecret() {
@@ -1148,7 +1275,7 @@ const isHttps = (req) => (PUBLIC_HOST && req.headers.host === PUBLIC_HOST) || re
 const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !n.startsWith('//') && !n.startsWith('/\\') && !n.startsWith('/_login') ? n : '/');
 // 返回 true 表示这个请求已经由密码门回了（登录页、登录、退出、没登录）
 async function gate(req, res) {
-  const h = pwHash();
+  const h = await pwHashAsync();
   if (!h) return false;
   const url = new URL(req.url, BASE);
   if (url.pathname === '/__vl') return false;
@@ -1499,7 +1626,7 @@ const FILE_NOTE = (n) => '\n\n【他这次附了 ' + n + ' 个文件】下面是
 
 function removePending(f) {
   const d = readJson(f);
-  if (d && d.pending) { try { fs.unlinkSync(f); } catch { /* 已经没了 */ } }
+  if (d && d.pending) { try { fs.unlinkSync(f); markTopicDirtyForPath(f); } catch { /* 已经没了 */ } }
 }
 function cancelAsk(res, dir, id) {
   id = String(id ?? '');
@@ -1963,6 +2090,25 @@ function availableModes() {
   const ms = ['deep'];
   if (process.env.VIBE_LEARNING_FAST_KEY) ms.push('fast');
   if (wajoKey()) ms.push('balanced');
+  return ms;
+}
+async function availableModesAsync() {
+  let s = {};
+  try { const parsed = JSON.parse(await fsp.readFile(path.join(ROOT, 'settings.json'), 'utf8')); if (parsed && typeof parsed === 'object') s = parsed; } catch { /* 没有 */ }
+  const want = String(process.env.VIBE_LEARNING_AGENT || s.agent || '').toLowerCase();
+  let kind;
+  if (want === 'app' || want === 'antigravity-app') kind = 'app';
+  else if (want === 'agy' || want === 'antigravity') kind = 'agy';
+  else if (want === 'claude') kind = 'claude';
+  else if (want === 'openai' || want === 'api') kind = 'openai';
+  else kind = agentKind();
+  if (kind !== 'openai') return ['deep'];
+  const ms = ['deep'];
+  if (process.env.VIBE_LEARNING_FAST_KEY) ms.push('fast');
+  const wk = process.env.VIBE_LEARNING_WAJO_KEY
+    ? String(process.env.VIBE_LEARNING_WAJO_KEY).trim()
+    : (await fsp.readFile(path.join(ROOT, 'wajo-key'), 'utf8').catch(() => '')).trim();
+  if (wk) ms.push('balanced');
   return ms;
 }
 // 均衡模式：Wajo 的 Fo（mcp.api.wajo.ai/mcp，X-API-Key: wak_…）。key 放环境变量 VIBE_LEARNING_WAJO_KEY，
