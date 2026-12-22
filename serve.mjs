@@ -19,6 +19,7 @@ import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopic, codeRev, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
+import { fixEscapes, validateAnswer, validateBlocks, buildRepairPrompt, appendTelemetry, summarizeTelemetry } from './visual-validator.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, crumb, inRequest, routeOf, count, head, tail, hostOf } from './sentry.mjs';
 
 // 报错上报：只在前台跑服务（run）且设了 SENTRY_DSN 时才加载 @sentry/node；没设或没装这个包都照常启动
@@ -279,6 +280,8 @@ async function handle(req, res) {
       return customPrompt(req, res, dir);
     case 'POST submit':
       return customSubmit(req, res, dir);
+    case 'GET telemetry':
+      return json(res, 200, summarizeTelemetry(dir));
     case 'GET files':
       return json(res, 200, { files: listFiles(dir) });
     case 'GET file': {
@@ -747,23 +750,7 @@ const TITLE_PROMPT = `学习者在学习页上选中回答里的一段接着追�
 只输出一个 JSON 对象：{"title":"……"}
 - 不超过 12 个字，说清这一页在学什么；不要照抄选中的原文，不要省略号。
 - 需要时可以带很短的公式，用 $..$ 包住，JSON 里反斜杠写两个。`;
-// 模型常把 LaTeX 的反斜杠只写一个：先照原样找，找不到再把这种补成两个找一次
-function fixEscapes(s) {
-  let o = '';
-  let inStr = false;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (!inStr) { if (c === '"') inStr = true; o += c; continue; }
-    if (c === '"') { inStr = false; o += c; continue; }
-    if (c !== '\\') { o += c; continue; }
-    const n = s[i + 1];
-    if (n === '\\' || n === '"' || n === '/') { o += c + n; i++; continue; }
-    if (n === 'u' && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 2, i + 6))) { o += c; continue; }
-    if (n && 'bfnrt'.includes(n) && !/^(?:frac|beta|bar|binom|big|boldsymbol|bf|theta|tau|times|text|tilde|to|top|nu|neq|ne|nabla|not|rho|right|rangle|rm|forall)(?![a-zA-Z])/.test(s.slice(i + 1))) { o += c; continue; }
-    o += '\\\\';
-  }
-  return o;
-}
+// fixEscapes 已统一由 visual-validator.mjs 提供
 const parseLooseObject = (text) => { const t = String(text ?? ''); const i = t.indexOf('{'); return (i >= 0 ? parseObject(t.slice(0, i) + fixEscapes(t.slice(i))) : null) || parseObject(t); };
 const cut = (v, n) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : '');
 // 整理在后台跑：公网连接一两分钟就会被断（均衡的 Fo 常要想更久），所以 POST 只是开始，页面隔几秒 GET 一次看结果。
@@ -1843,35 +1830,34 @@ async function ask(req, res, dir) {
     } catch (e) { console.log(new Date().toISOString(), '存提示词失败', e.message); capture(e, { level: 'warning', tags: { phase: 'answer', mode, error_code: e.code }, extra: { slug: path.basename(dir), node_id: qa0.id }, fingerprint: ['save-prompt-failed', e.code] }); }
   }
 
+  const MAX_REPAIR_ATTEMPTS = 2;
+  const startedAt = Date.now();
+  const basePrompt = flatten(turns);
+
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
   const send = (o) => { if (!res.destroyed && !res.writableEnded) res.write(JSON.stringify(o) + '\n'); };
-  const run = runAgent({
-    prompt: flatten(turns),
-    images,
-    cwd: dir,
-    tools: useTools ? 'learn' : 'none',
-    mode,
-    phase: /^L\d+-/.test(th) ? 'leaf' : 'answer',
-    node: qa0 ? qa0.id : '',
-    thread: th,
-    onDelta: (d) => { if (live) live.text += d; send({ delta: d }); },
-    // 它去查资料了：告诉页面在查什么；之前说的话作废，回答以查完之后的为准
-    onStatus: (s) => { if (live) { live.status = s; live.text = ''; live.reset++; } send({ status: s, reset: true }); },
-  });
   // 学习者点了「停止」：页面先发 api/cancel 再断开，停掉。
-  // 关了页面（或手机切后台断了线）：页面带了这条问答的 id 的，就不停，接着答完，答好写进 data/qa/<id>.json，
+  // 关了页面（或手机切后台断了线）：页面带了这条问答的 id 的，就不停，接着答完（含校验与修复），答好写进 data/qa/<id>.json，
   // 下次打开页面就在。等答的这段时间先放一条「还在回答」的占位
   const qa = qaMeta(body?.qa);
   const key = qa ? dir + '\0' + qa.id : '';
   let finished = false;
   let detached = false;
-  if (qa) LIVE_ASKS.set(key, run);
+  let cancelled = false;
+  let activeRun = null;
+  const controller = {
+    kill: () => {
+      cancelled = true;
+      if (activeRun) activeRun.kill();
+    },
+  };
+  if (qa) LIVE_ASKS.set(key, controller);
   res.on('close', () => {
     if (finished) return;
-    if (!qa) return run.kill();
+    if (!qa) return controller.kill();
     setTimeout(() => {
       if (finished) return;
-      if (CANCELLED.has(key)) { CANCELLED.delete(key); return run.kill(); }
+      if (CANCELLED.has(key)) { CANCELLED.delete(key); return controller.kill(); }
       detached = true;
       const f = path.join(dir, 'data', 'qa', qa.id + '.json');
       if (!fs.existsSync(f)) {
@@ -1880,10 +1866,51 @@ async function ask(req, res, dir) {
       console.log(new Date().toISOString(), '页面断开，后台接着答', path.basename(dir), qa.id);
     }, 1500);
   });
-  const r = await run.done;
+
+  let finalResult = null;
+  let initialValidation = null;
+  let lastValidation = null;
+  let repairAttempts = 0;
+
+  for (let attempt = 0; attempt <= MAX_REPAIR_ATTEMPTS; attempt++) {
+    if (cancelled) {
+      finalResult = { error: 'cancelled', text: '' };
+      break;
+    }
+    let prompt = basePrompt;
+    if (attempt > 0) {
+      repairAttempts = attempt;
+      const repairStatus = `图或格式有问题，正在修正（第 ${attempt}/${MAX_REPAIR_ATTEMPTS} 次）`;
+      if (live) { live.status = repairStatus; live.text = ''; live.reset++; }
+      send({ status: repairStatus, reset: true });
+      prompt = buildRepairPrompt(basePrompt, finalResult?.text || '', lastValidation, attempt);
+    }
+    activeRun = runAgent({
+      prompt,
+      images,
+      cwd: dir,
+      tools: useTools ? 'learn' : 'none',
+      mode,
+      phase: /^L\d+-/.test(th) ? 'leaf' : 'answer',
+      node: qa0 ? qa0.id : '',
+      thread: th,
+      attempt: attempt + 1,
+      onDelta: (d) => { if (live) live.text += d; send({ delta: d }); },
+      // 它去查资料了：告诉页面在查什么；之前说的话作废，回答以查完之后的为准
+      onStatus: (s) => { if (live) { live.status = s; live.text = ''; live.reset++; } send({ status: s, reset: true }); },
+    });
+    const r = await activeRun.done;
+    activeRun = null;
+    finalResult = r;
+    if (cancelled || r.error) break;
+    const validation = validateAnswer(r.text || '', { requireView: true });
+    if (attempt === 0) initialValidation = validation;
+    lastValidation = validation;
+    if (validation.ok) break;
+    console.log(new Date().toISOString(), '视觉校验未通过', path.basename(dir), qa?.id || '-', `attempt=${attempt}`, validation.errors.join('；'));
+  }
+
   finished = true;
-  // 上报：答完了，但回答格式不对（页面会丢字丢图）。在下一轮事件循环里查，不耽误回答
-  if (sentryOn() && !r.error && r.text) setImmediate(() => answerFormatCheck(r, { mode, dir, qa: qa0, thread: th, detached }));
   if (live) {
     live.done = true;
     // 留一会儿，等提问的页面把问答存好，别的页面再换成存好的那条
@@ -1893,6 +1920,26 @@ async function ask(req, res, dir) {
     }, 8000);
   }
   if (qa) { LIVE_ASKS.delete(key); CANCELLED.delete(key); }
+
+  const r = finalResult || { error: 'upstream_error', text: '' };
+  // 上报：答完了，但回答格式不对（页面会丢字丢图）。在下一轮事件循环里查，不耽误回答
+  if (sentryOn() && !r.error && r.text) setImmediate(() => answerFormatCheck(r, { mode, dir, qa: qa0, thread: th, detached }));
+  const validationOk = !r.error && !!lastValidation?.ok;
+  if (!r.error || r.error !== 'cancelled') {
+    appendTelemetry(dir, {
+      endpoint: 'ask',
+      qaId: qa?.id || null,
+      mode,
+      ok: validationOk,
+      initialOk: !r.error && !!initialValidation?.ok,
+      repairAttempts,
+      latencyMs: Date.now() - startedAt,
+      gates: lastValidation?.gates || {},
+      errors: r.error ? [r.error] : (lastValidation?.errors || []),
+      detached,
+    });
+  }
+
   if (detached) {
     const f = path.join(dir, 'data', 'qa', qa.id + '.json');
     if (!fs.existsSync(path.join(dir, 'topic.json'))) return; // 项目被删了
@@ -1902,20 +1949,42 @@ async function ask(req, res, dir) {
     if (r.error) {
       out.interrupted = true;
       if (!text) { delete out.raw; out.blocks = [{ t: 'text', md: '（这次没答完：' + r.error + '。可以再问一次。）' }]; }
+    } else if (!validationOk) {
+      out.interrupted = true;
+      out.validationErrors = lastValidation?.errors || ['视觉校验未通过'];
+      delete out.raw;
+      out.blocks = [{ t: 'text', md: '（回答未通过视觉校验：' + out.validationErrors.join('；') + '。可以再问一次。）' }];
     }
     try { writeJson(f, out); } catch { /* 写不了就算了 */ }
-    console.log(new Date().toISOString(), '后台答完，已存', path.basename(dir), qa.id, r.error || 'ok', text.length + ' 字');
+    console.log(new Date().toISOString(), '后台答完，已存', path.basename(dir), qa.id, r.error || (validationOk ? 'ok' : 'validation_failed'), text.length + ' 字');
     return;
   }
   if (res.destroyed || res.writableEnded) return;
-  res.end(JSON.stringify(r.error ? { error: r.error, message: r.message, text: r.text } : { done: true, text: r.text, model: r.model }) + '\n');
+  if (r.error) {
+    res.end(JSON.stringify({ error: r.error, message: r.message, text: r.text }) + '\n');
+    return;
+  }
+  if (!validationOk) {
+    const errs = lastValidation?.errors || ['回答未通过视觉质量校验'];
+    res.end(JSON.stringify({
+      error: 'visual_validation_failed',
+      message: '回答未通过视觉质量校验：' + errs.join('；'),
+      errors: errs,
+      gates: lastValidation?.gates || {},
+      repairAttempts,
+      text: r.text,
+    }) + '\n');
+    return;
+  }
+  res.end(JSON.stringify({ done: true, text: r.text, model: r.model, repairAttempts, gates: lastValidation.gates }) + '\n');
 }
 
 function answerFormatCheck(r, { mode, dir, qa, thread, detached }) {
   try {
     const c = checkAnswer(r.text);
-    if (!c.error) return;
-    report('回答格式不对：' + c.error.replace(/（[^）]*）/, '').slice(0, 80), { level: 'warning', tags: { phase: /^L\d+-/.test(thread || '') ? 'leaf' : 'answer', mode, model: r.model, error_code: 'answer_format' }, extra: { slug: path.basename(dir), node_id: qa ? qa.id : '', thread: thread || '', detached: !!detached, check_error: c.error, output_chars: r.text.length, output_head: head(r.text), output_tail: tail(r.text, 800) }, fingerprint: ['answer-format', mode, c.error.replace(/\d+/g, 'N').replace(/（[^）]*）/, '').slice(0, 40)] });
+    const errMsg = !c.ok ? (c.errors || []).join('；') : '';
+    if (!errMsg) return;
+    report('回答格式不对：' + errMsg.replace(/（[^）]*）/, '').slice(0, 80), { level: 'warning', tags: { phase: /^L\d+-/.test(thread || '') ? 'leaf' : 'answer', mode, model: r.model, error_code: 'answer_format' }, extra: { slug: path.basename(dir), node_id: qa ? qa.id : '', thread: thread || '', detached: !!detached, check_error: errMsg, output_chars: r.text.length, output_head: head(r.text), output_tail: tail(r.text, 800) }, fingerprint: ['answer-format', mode, errMsg.replace(/\d+/g, 'N').replace(/（[^）]*）/, '').slice(0, 40)] });
   } catch { /* 查不了就算了 */ }
 }
 
@@ -1957,6 +2026,7 @@ function stripSvgProlog(src) {
 }
 // 检查交回来的回答：和学习页一样按大括号切出每个对象（LaTeX 少写的反斜杠照样补），
 // 再照 Antigravity App 模式交答案时的规矩查：每个对象都要解析得了、最后一个要写完、svg 要是完整的 <svg>…</svg>
+// 解析完再过共享视觉校验器的 8 项门禁（纯文字回退、SVG 不完整/超大/标签不闭合等都拒绝）。
 function checkAnswer(text) {
   const objs = [];
   let depth = 0, start = -1, inStr = false, escp = false, n = 0, repaired = false;
@@ -1995,27 +2065,57 @@ function checkAnswer(text) {
   if (!objs.length) return { error: '回答里没有一行 JSON（要照回答格式一行一个 JSON 对象）' };
   const usable = objs.filter((o) => (o.t === 'text' && typeof o.md === 'string' && o.md.trim()) || (o.t === 'view' && typeof o.kind === 'string') || (o.t === 'saved' && typeof o.path === 'string'));
   if (!usable.length) return { error: '回答里的 JSON 对象没有一个是 text 或 view' };
+  const v = validateBlocks(objs, { requireView: true });
+  if (!v.ok) return { error: v.errors[0] };
   return { objs, repaired };
 }
 async function customSubmit(req, res, dir) {
+  const startedAt = Date.now();
   const body = await readBody(req, res);
   if (body === undefined) return;
   const qa = qaMeta(body?.qa);
   if (!qa) return json(res, 400, { error: 'qa' });
   const text = Array.isArray(body?.blocks) ? body.blocks.map((b) => (typeof b === 'string' ? b : JSON.stringify(b))).join('\n') : String(body?.text ?? '');
   const subTags = (code) => ({ phase: 'submit', mode: CUSTOM, error_code: code, http_status: 422, thread_kind: /^L\d+-/.test(String(qa.thread || '')) ? 'leaf' : 'answer' });
-  if (!text.trim()) { report('自定义 API 交回空回答', { level: 'warning', tags: subTags('empty'), extra: { slug: path.basename(dir), node_id: qa.id, blocks: Array.isArray(body?.blocks) ? body.blocks.length : null }, fingerprint: ['custom-submit-format', 'empty'] }); return json(res, 422, { error: 'format', message: '模型没有回答任何内容' }); }
+  if (!text.trim()) {
+    const emptyRes = validateAnswer('', { requireView: true });
+    appendTelemetry(dir, {
+      endpoint: 'custom_submit',
+      qaId: qa.id,
+      mode: CUSTOM,
+      ok: false,
+      initialOk: false,
+      repairAttempts: 0,
+      latencyMs: Date.now() - startedAt,
+      gates: emptyRes.gates,
+      errors: emptyRes.errors,
+    });
+    report('自定义 API 交回空回答', { level: 'warning', tags: subTags('empty'), extra: { slug: path.basename(dir), node_id: qa.id, blocks: Array.isArray(body?.blocks) ? body.blocks.length : null }, fingerprint: ['custom-submit-format', 'empty'] });
+    return json(res, 422, { error: 'format', message: '模型没有回答任何内容', errors: emptyRes.errors, gates: emptyRes.gates });
+  }
   const r = checkAnswer(text);
-  if (r.error) {
-    console.log(new Date().toISOString(), '自定义 API 交回的回答格式不对', path.basename(dir), qa.id, r.error);
-    report('自定义 API 交回的回答格式不对：' + r.error.replace(/（[^）]*）/, '').slice(0, 80), { level: 'warning', tags: subTags('format'), extra: { slug: path.basename(dir), node_id: qa.id, check_error: r.error, submitted_as: Array.isArray(body?.blocks) ? 'blocks' : 'text', output_chars: text.length, output_head: head(text), output_tail: tail(text, 800) }, fingerprint: ['custom-submit-format', r.error.replace(/\d+/g, 'N').replace(/（[^）]*）/, '').slice(0, 40)] });
-    return json(res, 422, { error: 'format', message: r.error });
+  appendTelemetry(dir, {
+    endpoint: 'custom_submit',
+    qaId: qa.id,
+    mode: CUSTOM,
+    ok: r.ok,
+    initialOk: r.ok,
+    repairAttempts: 0,
+    latencyMs: Date.now() - startedAt,
+    gates: r.gates,
+    errors: r.errors,
+  });
+  if (!r.ok) {
+    const msg = r.errors.join('；');
+    console.log(new Date().toISOString(), '自定义 API 交回的回答格式不对', path.basename(dir), qa.id, msg);
+    report('自定义 API 交回的回答格式不对：' + msg.replace(/（[^）]*）/, '').slice(0, 80), { level: 'warning', tags: subTags('format'), extra: { slug: path.basename(dir), node_id: qa.id, check_error: msg, submitted_as: Array.isArray(body?.blocks) ? 'blocks' : 'text', output_chars: text.length, output_head: head(text), output_tail: tail(text, 800) }, fingerprint: ['custom-submit-format', msg.replace(/\d+/g, 'N').replace(/（[^）]*）/, '').slice(0, 40)] });
+    return json(res, 422, { error: 'format', message: msg, errors: r.errors, gates: r.gates });
   }
   // 和后台答完时一样存：原文放 raw，学习页用自己的解析换成 blocks（提问的页面自己也会马上存一份 blocks）
   const raw = r.repaired ? r.objs.map((o) => JSON.stringify(o)).join('\n') : text;
   writeJson(path.join(dir, 'data', 'qa', qa.id + '.json'), { ...qa, raw });
   console.log(new Date().toISOString(), '自定义 API 答完，已存', path.basename(dir), qa.id, raw.length + ' 字');
-  return json(res, 200, { ok: true, id: qa.id, objects: r.objs.length });
+  return json(res, 200, { ok: true, id: qa.id, objects: r.objs.length, gates: r.gates });
 }
 
 // ---------- 本机的 AI ----------
