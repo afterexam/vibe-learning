@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validateViewBlock } from './visual-validator.mjs';
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const SLUG = /^[a-z0-9][a-z0-9-]*$/;
@@ -49,8 +50,8 @@ export function codeRev() {
 }
 export async function codeRevAsync() {
   const m = async (f) => { try { return (await fsp.stat(path.join(HERE, f))).mtimeMs; } catch { return 0; } };
-  const [a, b, c] = await Promise.all([m('template.html'), m('answer-spec.md'), m('home.html')]);
-  return Math.max(a, b, c);
+  const rs = await Promise.all([m('template.html'), m('answer-spec.md'), m('home.html'), m('vendor/vl-theme.css')]);
+  return Math.max(...rs);
 }
 
 // 首页用：每个学习项目的标题、问了几个问题、最后问的是什么、什么时候
@@ -211,27 +212,9 @@ function checkBlock(b, at, warnings) {
   const list = (v) => (Array.isArray(v) ? v : []);
   const bad = (msg) => warnings.push(`${at}（${b.kind}）：${msg}`);
   const k = b.kind;
-  const svgOk = (svg, where) => {
-    if (!/^\s*<svg[\s>]/i.test(svg ?? '')) bad(where + 'svg 要是一个完整的 <svg>');
-    else if (!/viewBox=/.test(svg)) bad(where + 'svg 要写 viewBox');
-    if (String(svg ?? '').length > 30000) bad(where + 'svg 太大了（超过 30KB）');
-  };
-  if (k === 'draw') svgOk(b.svg, '');
-  if (k === 'steps') {
-    const n = list(b.steps).length;
-    if (n < 2) bad('steps 至少两步');
-    if (typeof b.svg === 'string') {
-      // 一张图分几页亮出来：图里的东西标 data-step="2"（第 2 页起）或 "2-3"（只在这几页），每一步只写说明
-      svgOk(b.svg, '');
-      list(b.steps).forEach((s, i) => { if (!str(s?.md) && !str(s?.say)) bad(`第 ${i + 1} 步缺 say（画在图里的那句话）或 md（图上面的说明）`); });
-      const marks = [...b.svg.matchAll(/data-step=(?:"([^"]*)"|'([^']*)')/g)].map((m) => m[1] ?? m[2]);
-      if (!marks.length) bad('图里没有标 data-step，翻页时图不会变');
-      for (const v of marks) {
-        const m = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(v);
-        if (!m) bad(`data-step「${v}」只能写成「2」或「2-3」`);
-        else if (+m[1] < 1 || +m[1] > n || (m[2] != null && +m[2] < +m[1])) bad(`data-step「${v}」超出了 1 到 ${n} 页`);
-      }
-    } else list(b.steps).forEach((s, i) => svgOk(s?.svg, `第 ${i + 1} 步的 `));
+  if (k === 'draw' || k === 'steps') {
+    const vr = validateViewBlock(b, { where: at });
+    for (const err of vr.errors) warnings.push(err);
   }
   if (k === 'tree' && !str(b.root?.name)) bad('root 要有 name');
   if (k === 'web') {

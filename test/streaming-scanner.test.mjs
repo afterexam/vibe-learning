@@ -38,6 +38,7 @@ function loadScannerContext() {
       },
       stringify: JSON.stringify,
     },
+    console: { warn() {} },
     str: (x) => typeof x === 'string' && x.trim().length > 0,
     RENDER: { draw: () => '', steps: () => '', formula: () => '' },
   });
@@ -76,6 +77,7 @@ test('scanStep produces exact same objs and tail as full scan(text) across arbit
         `objs mismatch at step=${step}, end=${clamped}`
       );
       assert.equal(inc.tail, full.tail, `tail mismatch at step=${step}, end=${clamped}`);
+      assert.equal(inc.dropped, full.dropped, `dropped mismatch at step=${step}, end=${clamped}`);
       assert.deepEqual(
         JSON.parse(JSON.stringify(inc.blocks)),
         JSON.parse(JSON.stringify(ctx.toBlocks(full.objs, ''))),
