@@ -632,15 +632,56 @@ const runner = `<script>
       document.querySelector('#crumbs .crumb').click();
     },
     () => {
-      // 删除备注：侧栏卡片上平时不露「删除」；点一下只变成「确定删除」，下面还挂着备注就说一共几条；点别处恢复
+      // 删除备注：侧栏卡片上平时不露「删除」（用 opacity: 0 保持可 Tab 聚焦）；点一下只变成「确定删除」，下面还挂着备注就说一共几条；点别处恢复
       const card = document.querySelector('#rail .card[data-t="zz-t1"]');
       const d = card && card.querySelector('[data-del="zz-t1"]');
       if (!d) { out.push({ where: '删除备注', kind: '侧栏卡片上没有「删除」', detail: '' }); return; }
-      if (!card.classList.contains('on') && getComputedStyle(d).visibility !== 'hidden') out.push({ where: '删除备注', kind: '没点开的卡片上「删除」一直露着', detail: '' });
+      if (getComputedStyle(d).visibility === 'hidden') out.push({ where: '无障碍', kind: '卡片「删除」按钮用了 visibility: hidden，键盘 Tab 聚焦不到', detail: '' });
+      if (!card.classList.contains('on') && matchMedia('(hover: hover)').matches && getComputedStyle(d).opacity !== '0') out.push({ where: '删除备注', kind: '没点开的卡片上「删除」一直露着', detail: '' });
+      d.focus();
+      if (getComputedStyle(d).opacity !== '1') out.push({ where: '无障碍', kind: '键盘聚焦到卡片「删除」按钮时没露出来', detail: getComputedStyle(d).opacity });
+      d.blur();
+      // 卡片里的展开按钮：原生 button，不把输入框和删除按钮包在里面
+      const ob = card.querySelector('button[data-open-note="zz-t1"]');
+      if (!ob || ob.querySelector('textarea, .cdel')) out.push({ where: '无障碍', kind: '卡片里缺少独立的展开整页原生按钮', detail: '' });
+      // 截图放大按钮：原生 button 包着 img
+      const zb = sample().querySelector('button[data-zoom]');
+      if (!zb || !zb.querySelector('img')) out.push({ where: '无障碍', kind: '截图放大控件不是包着 img 的原生 button', detail: '' });
+      else {
+        zb.click();
+        if (document.getElementById('modal').hidden) out.push({ where: '无障碍', kind: '点截图放大按钮没打开大图弹窗', detail: '' });
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        if (!document.getElementById('modal').hidden) out.push({ where: '无障碍', kind: '按 Escape 没关掉大图弹窗', detail: '' });
+      }
+      // .cm 和 .hl 的键盘属性与 #selbar 焦点管理
+      const cmEl = sample().querySelector('span.cm[data-t="zz-t1"]');
+      if (cmEl && (cmEl.getAttribute('role') !== 'button' || cmEl.tabIndex !== 0 || !cmEl.getAttribute('aria-label'))) out.push({ where: '无障碍', kind: '原文备注划线缺少 role/tabindex/aria-label', detail: '' });
+      const hlEl = sample().querySelector('mark.hl');
+      if (hlEl) {
+        if (hlEl.getAttribute('role') !== 'button' || hlEl.tabIndex !== 0 || !hlEl.getAttribute('aria-label')) out.push({ where: '无障碍', kind: '标记缺少 role/tabindex/aria-label', detail: '' });
+        hlEl.focus();
+        hlEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        const barEl = document.getElementById('selbar');
+        if (barEl.hidden || !barEl.contains(document.activeElement)) out.push({ where: '无障碍', kind: '按 Enter 打开标记工具条后焦点没进工具条', detail: '' });
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        if (!barEl.hidden || document.activeElement !== hlEl) out.push({ where: '无障碍', kind: '按 Escape 关闭工具条后没把焦点还给标记', detail: '' });
+      }
+      // 模式选择器 ARIA 与键盘导航
+      const mb = document.getElementById('ask-modes-btn');
+      const mm = document.getElementById('ask-modes-menu');
+      if (mb && mm) {
+        if (!mb.getAttribute('aria-label')) out.push({ where: '无障碍', kind: '模式选择按钮缺少 aria-label', detail: '' });
+        const lb = mm.querySelector('[role="listbox"]');
+        const su = mm.querySelector('[data-act="custom-setup"]');
+        if (!lb || (su && lb.contains(su))) out.push({ where: '无障碍', kind: '自定义 API 设置按钮还在 role=listbox 里面', detail: '' });
+        const opts = [...mm.querySelectorAll('[role="option"]')];
+        if (!opts.length || opts.some((o) => !['true', 'false'].includes(o.getAttribute('aria-selected')))) out.push({ where: '无障碍', kind: '模式选项缺少 aria-selected', detail: '' });
+        if ([...mm.querySelectorAll('.modesel-check')].some((c) => c.getAttribute('aria-hidden') !== 'true')) out.push({ where: '无障碍', kind: '模式勾选符号缺少 aria-hidden=true', detail: '' });
+      }
       d.click();
       const a = document.querySelector('#rail [data-del="zz-t1"]');
       if (!document.querySelector('#rail .card[data-t="zz-t1"]')) out.push({ where: '删除备注', kind: '点一下「删除」就删了，没让确定', detail: '' });
-      if (!a || !a.classList.contains('arm') || a.textContent !== '连下面 1 条备注一起删' || getComputedStyle(a).visibility === 'hidden') out.push({ where: '删除备注', kind: '点一下「删除」，没变成「确定删除」，或没说下面还挂着几条备注', detail: a ? a.textContent : '' });
+      if (!a || !a.classList.contains('arm') || a.textContent !== '连下面 1 条备注一起删' || getComputedStyle(a).opacity === '0') out.push({ where: '删除备注', kind: '点一下「删除」，没变成「确定删除」，或没说下面还挂着几条备注', detail: a ? a.textContent : '' });
       document.getElementById('main').click();
       const b = document.querySelector('#rail [data-del="zz-t1"]');
       if (!b || b.classList.contains('arm') || b.textContent !== '删除') out.push({ where: '删除备注', kind: '点到别处，「确定删除」没恢复', detail: b ? b.textContent : '' });

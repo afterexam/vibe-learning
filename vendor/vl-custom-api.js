@@ -182,7 +182,8 @@
 .vlc-note { margin: 0 0 12px; color: var(--ink-3, #6b7380); font-size: 12.5px; line-height: 1.55; }
 .vlc-box label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--ink-2, #3a4350); }
 .vlc-box input { box-sizing: border-box; width: 100%; padding: 8px 10px; border: 1px solid var(--rule, #d8dce2); border-radius: 8px; background: var(--paper, #fff); color: inherit; font: inherit; font-size: 14px; }
-.vlc-box input:focus { outline: none; border-color: var(--accent, #3b6fd8); }
+.vlc-box input:focus { border-color: var(--accent, #3b6fd8); }
+.vlc-box input:focus-visible { outline: 2px solid var(--accent, #3b6fd8); outline-offset: 2px; }
 .vlc-msg { min-height: 1.5em; margin: 10px 0 0; font-size: 13px; line-height: 1.5; color: var(--ink-2, #3a4350); }
 .vlc-msg.bad { color: #b3261e; } .vlc-msg.good { color: #1e7b3a; }
 .vlc-act { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }

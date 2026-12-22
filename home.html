@@ -3,6 +3,7 @@
 <title>Vibe Learning</title>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/_vendor/vl-a11y.css">
 <style>
 /* 首页：开新项目的输入框，下面是学过的项目。颜色、字体和学习页一样 */
 :root {
@@ -59,7 +60,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .ask-row { display: flex; gap: 8px; align-items: flex-end; border: 1px solid var(--rule); border-radius: 18px; background: var(--sheet); padding: 8px 8px 8px 18px; box-shadow: var(--shadow); transition: border-color .15s, box-shadow .15s; }
 .ask-row:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--rule)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent), var(--shadow); }
 #q { flex: 1; min-width: 0; resize: none; border: 0; background: none; padding: 8px 0; line-height: 1.55; font-size: 17px; max-height: 200px; }
-#q:focus { outline: none; }
+#q:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 .send { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border: 0; border-radius: 50%; padding: 0; background: var(--accent); color: var(--accent-ink); cursor: pointer; transition: background .15s, transform .1s; }
 .send:hover { background: color-mix(in srgb, var(--accent) 85%, var(--ink)); }
 .send:active { transform: scale(.94); }
@@ -113,10 +114,11 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .proj small { color: var(--ink-3); font-size: 12.5px; font-weight: 500; }
 /* 删除：平时不露，鼠标移到卡片上才出来，在卡片右下角；点一下变成红字「确定删除」，再点才删（2026-11-18） */
 .pw { position: relative; display: grid; min-width: 0; }
-.pdel { position: absolute; right: 12px; bottom: 13px; border: 0; background: var(--sheet); padding: 2px 4px; cursor: pointer; color: var(--ink-3); font: inherit; font-size: 12.5px; visibility: hidden; }
+.pdel { position: absolute; right: 12px; bottom: 13px; border: 0; background: var(--sheet); padding: 2px 4px; cursor: pointer; color: var(--ink-3); font: inherit; font-size: 12.5px; opacity: 0; transition: opacity .12s, color .12s; }
 .pdel:hover, .pdel.arm { color: var(--r-contrast); }
 .pdel.arm { font-weight: 600; }
-.pw:hover .pdel, .pdel.arm, .pdel:focus-visible { visibility: visible; }
+.pw:hover .pdel, .pw:focus-within .pdel, .pdel.arm, .pdel:focus-visible { opacity: 1; }
+@media (hover: none) { .pdel { opacity: 1; } }
 .pw:hover .pdel { transform: translateY(-1px); }
 .pdel:disabled { cursor: default; color: var(--ink-3); }
 /* 一门课的页：返回首页、课名，下面按顺序一集一张卡片 */
@@ -151,16 +153,20 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     <label for="q" hidden>想学什么</label>
     <textarea id="q" rows="1" placeholder="想学什么？" autofocus></textarea>
     <div class="modesel" id="modes" hidden>
-      <button type="button" class="modesel-btn" id="modes-btn" aria-haspopup="listbox" aria-expanded="false">
+      <button type="button" class="modesel-btn" id="modes-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="回答模式：深度思考">
         <span id="modes-cur">深度思考</span>
         <svg class="modesel-caret" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
-      <div class="modesel-menu" id="modes-menu" role="listbox" hidden>
-        <button type="button" class="modesel-opt" data-mode="deep" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>深度思考</b><small>whu DeepSeek，慢慢想</small></span></button>
-        <button type="button" class="modesel-opt" data-mode="fast" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>快速</b><small>aibqh.tech 免费池，答得快</small></span></button>
-        <button type="button" class="modesel-opt" data-mode="balanced" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>均衡（推荐使用）</b><small>Wajo Fo，约一分钟，一次出整段</small></span></button>
-        <button type="button" class="modesel-opt" data-mode="custom" role="option" hidden><span class="modesel-check">✓</span><span class="modesel-txt"><b>自定义 API</b><small>你自己的接口，浏览器直连，key 不经过服务器</small></span></button>
-        <button type="button" class="modesel-opt" data-act="custom-setup"><span class="modesel-check"></span><span class="modesel-txt"><b id="modes-setup">设置自定义 API…</b></span></button>
+      <div class="modesel-menu" id="modes-menu" hidden>
+        <div class="modesel-list" role="listbox" aria-label="回答模式">
+          <button type="button" class="modesel-opt" data-mode="deep" role="option" aria-selected="false"><span class="modesel-check" aria-hidden="true">✓</span><span class="modesel-txt"><b>深度思考</b><small>whu DeepSeek，慢慢想</small></span></button>
+          <button type="button" class="modesel-opt" data-mode="fast" role="option" aria-selected="false"><span class="modesel-check" aria-hidden="true">✓</span><span class="modesel-txt"><b>快速</b><small>aibqh.tech 免费池，答得快</small></span></button>
+          <button type="button" class="modesel-opt" data-mode="balanced" role="option" aria-selected="false"><span class="modesel-check" aria-hidden="true">✓</span><span class="modesel-txt"><b>均衡（推荐使用）</b><small>Wajo Fo，约一分钟，一次出整段</small></span></button>
+          <button type="button" class="modesel-opt" data-mode="custom" role="option" aria-selected="false" hidden><span class="modesel-check" aria-hidden="true">✓</span><span class="modesel-txt"><b>自定义 API</b><small>你自己的接口，浏览器直连，key 不经过服务器</small></span></button>
+        </div>
+        <div class="modesel-foot">
+          <button type="button" class="modesel-opt" data-act="custom-setup"><span class="modesel-check" aria-hidden="true"></span><span class="modesel-txt"><b id="modes-setup">设置自定义 API…</b></span></button>
+        </div>
       </div>
     </div>
     <button type="submit" class="send" id="go" title="开始（Enter）" aria-label="开始"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
@@ -172,6 +178,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 </main>
 <script src="/_vendor/purify.min.js"></script>
 <script src="/_vendor/vl-custom-api.js"></script>
+<script src="/_vendor/vl-a11y.js"></script>
 <script type="application/json" id="home-data">__HOME_JSON__</script>
 <script>
 (() => {
@@ -188,15 +195,45 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
   const MODE_LABEL = { deep: '深度思考', fast: '快速', balanced: '均衡', custom: '自定义 API' };
   // 自定义 API：这个浏览器里存了配置才能选（见 vendor/vl-custom-api.js）
   const VLC = window.VLCustom || null;
+  const modeCtl = window.VLA11y ? window.VLA11y.initModeSelector({
+    root: $('modes'),
+    button: $('modes-btn'),
+    menu: $('modes-menu'),
+    onSelect: (m) => {
+      mode = m;
+      try { localStorage.setItem('vl-mode', mode); } catch { /* 隐私模式下写不进 */ }
+      renderModes();
+      dropFiles();
+    },
+    onCustomSetup: () => {
+      if (!VLC) return;
+      VLC.openSettings((c) => {
+        if (c) mode = 'custom'; else if (mode === 'custom') mode = 'deep';
+        try { localStorage.setItem('vl-mode', mode); } catch { /* 隐私模式下写不进 */ }
+        renderModes();
+        dropFiles();
+      });
+    },
+  }) : null;
   function renderModes() {
     const ms = (data.modes || ['deep']).concat(VLC && VLC.get() ? ['custom'] : []);
     if (data.course) { $('modes').hidden = true; return; }
     $('modes').hidden = ms.length < 2 && !VLC;
     if (!ms.includes(mode)) mode = ms.includes('balanced') ? 'balanced' : 'deep';
-    $('modes-cur').textContent = MODE_LABEL[mode] || mode;
-    document.querySelectorAll('#modes-menu .modesel-opt[data-mode]').forEach((b) => { b.classList.toggle('on', b.dataset.mode === mode); b.hidden = !ms.includes(b.dataset.mode); });
+    const label = MODE_LABEL[mode] || mode;
+    $('modes-cur').textContent = label;
     const su = document.querySelector('#modes-menu [data-act="custom-setup"]');
     if (su) { su.hidden = !VLC; $('modes-setup').textContent = VLC && VLC.get() ? '自定义 API 设置…' : '设置自定义 API…'; }
+    if (modeCtl) modeCtl.sync(mode, ms, label);
+    else {
+      $('modes-btn').setAttribute('aria-label', '回答模式：' + label);
+      document.querySelectorAll('#modes-menu .modesel-opt[data-mode]').forEach((b) => {
+        const on = b.dataset.mode === mode;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+        b.hidden = !ms.includes(b.dataset.mode);
+      });
+    }
     // 均衡模式（Fo 能自己下载打开）可以附文件；别的模式只能附图
     $('file').accept = mode === 'balanced' ? 'image/*,' + FILE_ACCEPT : 'image/*';
     $('btn-attach').title = mode === 'balanced' ? '附图或文件（最多 10 个，图也可以直接粘贴）' : '附图（最多 10 张，也可以直接粘贴）';
@@ -212,34 +249,6 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     renderImgs();
     say('只有均衡模式能读附件，附的文件先去掉了，图还在。');
   }
-  function closeModes() { $('modes').classList.remove('open'); $('modes-menu').hidden = true; $('modes-btn').setAttribute('aria-expanded', 'false'); }
-  $('modes-btn').addEventListener('click', (e) => {
-    e.stopPropagation();
-    const open = $('modes').classList.toggle('open');
-    $('modes-menu').hidden = !open;
-    $('modes-btn').setAttribute('aria-expanded', open ? 'true' : 'false');
-  });
-  $('modes-menu').addEventListener('click', (e) => {
-    const b = e.target.closest('.modesel-opt');
-    if (!b) return;
-    if (b.dataset.act === 'custom-setup') {
-      closeModes();
-      VLC.openSettings((c) => {
-        if (c) mode = 'custom'; else if (mode === 'custom') mode = 'deep';
-        try { localStorage.setItem('vl-mode', mode); } catch { /* 隐私模式下写不进 */ }
-        renderModes();
-        dropFiles();
-      });
-      return;
-    }
-    mode = b.dataset.mode;
-    try { localStorage.setItem('vl-mode', mode); } catch { /* 隐私模式下写不进 */ }
-    closeModes();
-    renderModes();
-    dropFiles();
-  });
-  document.addEventListener('click', (e) => { if (!e.target.closest('#modes')) closeModes(); });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModes(); });
 
   // 多久以前
   function ago(iso) {

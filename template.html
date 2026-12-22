@@ -2,6 +2,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="stylesheet" href="/_vendor/katex/katex.min.css">
+<link rel="stylesheet" href="/_vendor/vl-a11y.css">
 <style>
 /* 学习页：一问一答。学习者问，Claude 答，每个回答配一张图。别的都不要。 */
 :root {
@@ -210,7 +211,7 @@ button.trail-i:hover { color: var(--accent); }
 .ask-row { display: flex; gap: 8px; align-items: flex-end; border: 1px solid var(--rule); border-radius: 16px; background: var(--paper); padding: 6px 6px 6px 14px; transition: border-color .15s, box-shadow .15s; }
 .ask-row:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--rule)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent); background: var(--sheet); }
 #ask-input { flex: 1; min-width: 0; resize: none; border: 0; background: none; padding: 6px 0; line-height: 1.55; font-size: 15px; max-height: 160px; }
-#ask-input:focus { outline: none; }
+#ask-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 .send { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 50%; padding: 0; background: var(--accent); color: var(--accent-ink); cursor: pointer; transition: background .15s, transform .1s; }
 .send:hover { background: color-mix(in srgb, var(--accent) 85%, var(--ink)); }
 .send:active { transform: scale(.94); }
@@ -280,17 +281,18 @@ tspan.cm.on { fill: var(--accent); }
 .ca .vt { font-size: 13px; }
 .card-foot { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .card-input { resize: none; border: 1px solid var(--rule); border-radius: 8px; background: var(--paper); padding: 6px 9px; font-size: 13.5px; line-height: 1.5; max-height: 120px; }
-.card-input:focus { outline: none; border-color: var(--accent); }
+.card-input:focus { border-color: var(--accent); }
+.card-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .card:not(.on) .card-input { display: none; }
 .card-btns { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-3); }
-.card-acts { display: inline-flex; align-items: center; gap: 14px; }
+.card-acts { display: inline-flex; align-items: center; gap: 10px; }
 .card-btns > *, .card-acts > * { white-space: nowrap; flex-shrink: 0; }
-/* 删除：卡片上平时不露，鼠标移到卡片上、卡片点开时才出来；点一下变成红字「确定删除」 */
+/* 删除：卡片上平时不露，鼠标移到卡片上、卡片点开或聚焦时才出来；点一下变成红字「确定删除」 */
 .cdel { border: 0; background: none; padding: 0; cursor: pointer; color: var(--ink-3); font-size: 12px; }
 .cdel:hover, .cdel.arm { color: var(--r-contrast); }
 .cdel.arm { font-weight: 600; }
-.card .cdel { visibility: hidden; }
-.card:hover .cdel, .card.on .cdel, .card .cdel.arm, .card .cdel:focus-visible { visibility: visible; }
+.card .cdel { opacity: 0; transition: opacity .12s, color .12s; }
+.card:hover .cdel, .card:focus-within .cdel, .card.on .cdel, .card .cdel.arm, .card .cdel:focus-visible { opacity: 1; }
 .thread-head { margin: 0 0 28px; }
 .q-quote { border-left: 3px solid var(--marker); padding: 2px 0 2px 12px; color: var(--ink); font-size: 15px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 6px; }
 /* ---------- 复述：白框右上角的图标，复述页，复述合集页，收进思维模型 ---------- */
@@ -313,7 +315,7 @@ tspan.cm.on { fill: var(--accent); }
 .view-fig.keepable:hover .keep, .keep:focus-visible, .keep.on { opacity: 1; }
 .keep.on svg { fill: var(--accent); }
 .keep.on svg .k-plus { stroke: var(--accent-ink); }
-@media (hover: none) { .rt, .keep, .undo { opacity: 1; } }
+@media (hover: none) { .rt, .keep, .undo, .card .cdel { opacity: 1; } }
 .rt-head { margin: 0 0 28px; }
 .rt-title { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font: 700 22px/1.35 var(--f-display); overflow-wrap: anywhere; }
 .rt-title svg { flex: none; width: 20px; height: 20px; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -549,7 +551,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .qa.asked { margin-left: 22px; }
 .qa.asked .q { font-size: 17px; }
 .qa.asked .a { box-shadow: none; }
-.ts { color: var(--accent); cursor: pointer; border-radius: 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ts { display: inline; border: 0; background: none; padding: 0 2px; margin: 0; font: inherit; line-height: inherit; color: var(--accent); cursor: pointer; border-radius: 4px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ts::before { content: '▶'; display: inline-block; font-size: .62em; margin-right: 3px; vertical-align: .14em; }
 .ts:hover { background: var(--accent-soft); }
 .md blockquote { margin: 0 0 .6em; padding: 6px 12px; border-left: 3px solid var(--r-causes); background: color-mix(in srgb, var(--r-causes) 7%, transparent); border-radius: 0 6px 6px 0; color: var(--ink-2); }
@@ -645,16 +647,20 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           <label class="sr" for="ask-input">你的问题</label>
           <textarea id="ask-input" rows="1" placeholder="想到什么就问"></textarea>
           <div class="modesel" id="ask-modes" hidden>
-            <button type="button" class="modesel-btn" id="ask-modes-btn" aria-haspopup="listbox" aria-expanded="false">
+            <button type="button" class="modesel-btn" id="ask-modes-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="回答模式：深度思考">
               <span id="ask-modes-cur">深度思考</span>
               <svg class="modesel-caret" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
-            <div class="modesel-menu" id="ask-modes-menu" role="listbox" hidden>
-              <button type="button" class="modesel-opt" data-mode="deep" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>深度思考</b><small>whu DeepSeek，慢慢想</small></span></button>
-              <button type="button" class="modesel-opt" data-mode="fast" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>快速</b><small>aibqh.tech 免费池，答得快</small></span></button>
-              <button type="button" class="modesel-opt" data-mode="balanced" role="option"><span class="modesel-check">✓</span><span class="modesel-txt"><b>均衡（推荐使用）</b><small>Wajo Fo，约一分钟，一次出整段</small></span></button>
-              <button type="button" class="modesel-opt" data-mode="custom" role="option" hidden><span class="modesel-check">✓</span><span class="modesel-txt"><b>自定义 API</b><small>你自己的接口，浏览器直连，key 不经过服务器</small></span></button>
-              <button type="button" class="modesel-opt" data-act="custom-setup"><span class="modesel-check"></span><span class="modesel-txt"><b id="ask-modes-setup">设置自定义 API…</b></span></button>
+            <div class="modesel-menu" id="ask-modes-menu" hidden>
+              <div class="modesel-list" role="listbox" aria-label="回答模式">
+                <button type="button" class="modesel-opt" data-mode="deep" role="option" aria-selected="false"><span class="modesel-check" aria-hidden="true">✓</span><span class="modesel-txt"><b>深度思考</b><small>whu DeepSeek，慢慢想</small></span></button>
+                <button type="button" class="modesel-opt" data-mode="fast" role="option" aria-selected="false"><span class="modesel-check" aria-hidden="true">✓</span><span class="modesel-txt"><b>快速</b><small>aibqh.tech 免费池，答得快</small></span></button>
+                <button type="button" class="modesel-opt" data-mode="balanced" role="option" aria-selected="false"><span class="modesel-check" aria-hidden="true">✓</span><span class="modesel-txt"><b>均衡（推荐使用）</b><small>Wajo Fo，约一分钟，一次出整段</small></span></button>
+                <button type="button" class="modesel-opt" data-mode="custom" role="option" aria-selected="false" hidden><span class="modesel-check" aria-hidden="true">✓</span><span class="modesel-txt"><b>自定义 API</b><small>你自己的接口，浏览器直连，key 不经过服务器</small></span></button>
+              </div>
+              <div class="modesel-foot">
+                <button type="button" class="modesel-opt" data-act="custom-setup"><span class="modesel-check" aria-hidden="true"></span><span class="modesel-txt"><b id="ask-modes-setup">设置自定义 API…</b></span></button>
+              </div>
             </div>
           </div>
           <button type="button" class="send stop" id="btn-stop" title="停止回答" aria-label="停止回答" hidden><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg></button>
@@ -676,6 +682,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 <script src="/_vendor/purify.min.js"></script>
 <script src="/_vendor/katex/katex.min.js"></script>
 <script src="/_vendor/vl-custom-api.js"></script>
+<script src="/_vendor/vl-a11y.js"></script>
 <script type="application/json" id="topic-data">__TOPIC_JSON__</script>
 <script type="application/json" id="spec-data">__SPEC_JSON__</script>
 <script>
@@ -690,14 +697,31 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const hasCustom = () => !!(VLC && VLC.get());
   let askMode = ['fast', 'balanced'].includes(TOPIC.mode) ? TOPIC.mode : TOPIC.mode === 'custom' && hasCustom() ? 'custom' : 'deep';
   const MODE_LABEL = { deep: '深度思考', fast: '快速', balanced: '均衡', custom: '自定义 API' };
+  const askModeCtl = window.VLA11y ? window.VLA11y.initModeSelector({
+    root: $('ask-modes'),
+    button: $('ask-modes-btn'),
+    menu: $('ask-modes-menu'),
+    onSelect: (m) => setAskMode(m),
+    onCustomSetup: () => { if (VLC) VLC.openSettings((c) => setAskMode(c ? 'custom' : askMode === 'custom' ? 'deep' : askMode)); },
+  }) : null;
   function renderAskModes() {
     const ms = (S.modes || ['deep']).concat(hasCustom() ? ['custom'] : []);
     if (askMode === 'custom' && !hasCustom()) askMode = 'deep';
     $('ask-modes').hidden = ms.length < 2 && !VLC;
-    $('ask-modes-cur').textContent = MODE_LABEL[askMode] || askMode;
-    document.querySelectorAll('#ask-modes-menu .modesel-opt[data-mode]').forEach((b) => { b.classList.toggle('on', b.dataset.mode === askMode); b.hidden = !ms.includes(b.dataset.mode); });
+    const label = MODE_LABEL[askMode] || askMode;
+    $('ask-modes-cur').textContent = label;
     const su = document.querySelector('#ask-modes-menu [data-act="custom-setup"]');
     if (su) { su.hidden = !VLC; $('ask-modes-setup').textContent = hasCustom() ? '自定义 API 设置…' : '设置自定义 API…'; }
+    if (askModeCtl) askModeCtl.sync(askMode, ms, label);
+    else {
+      $('ask-modes-btn').setAttribute('aria-label', '回答模式：' + label);
+      document.querySelectorAll('#ask-modes-menu .modesel-opt[data-mode]').forEach((b) => {
+        const on = b.dataset.mode === askMode;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+        b.hidden = !ms.includes(b.dataset.mode);
+      });
+    }
     // 均衡模式（Fo 能自己下载打开）可以附文件；别的模式只能附图
     $('ask-file').accept = askMode === 'balanced' ? 'image/*,' + FILE_ACCEPT : 'image/*';
     $('btn-attach').title = askMode === 'balanced' ? '附图或文件（最多 10 个，图也可以直接粘贴）' : '附图（最多 10 张，也可以直接粘贴）';
@@ -708,7 +732,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const FILE_MAX = 20 << 20;
   const UP_RE = /^up-[0-9a-f]{24}\.(png|jpg|webp|gif|pdf|docx|xlsx|pptx|doc|xls|ppt|zip|tar\.gz|tgz|7z|txt|md|csv|json|py|ipynb|js|ts|java|c|cpp|h|go|rs|sh|tex)$/;
   const IMG_RE = /^up-[0-9a-f]{24}\.(png|jpg|webp|gif)$/;
-  function closeAskModes() { $('ask-modes').classList.remove('open'); $('ask-modes-menu').hidden = true; $('ask-modes-btn').setAttribute('aria-expanded', 'false'); }
+  function closeAskModes(restoreFocus) {
+    if (askModeCtl) { askModeCtl.close(restoreFocus); return; }
+    $('ask-modes').classList.remove('open');
+    $('ask-modes-menu').hidden = true;
+    $('ask-modes-btn').setAttribute('aria-expanded', 'false');
+  }
   function setAskMode(m) {
     askMode = ['fast', 'balanced'].includes(m) || (m === 'custom' && hasCustom()) ? m : 'deep';
     try { localStorage.setItem('vl-mode', askMode); } catch { /* 隐私模式下写不进 */ }
@@ -1079,7 +1108,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     // 截图：一排小图，点了看大图
     if (b.t === 'img') {
       const items = arr(b.items).filter((it) => it && mediaSrc(it.src));
-      return items.length ? '<div class="shots">' + items.map((it) => '<figure class="shot"><img src="' + esc(mediaSrc(it.src)) + '" alt="' + esc(it.caption || '') + '" loading="lazy" data-zoom>' + (it.caption ? '<figcaption>' + esc(it.caption) + '</figcaption>' : '') + '</figure>').join('') + '</div>' : '';
+      return items.length ? '<div class="shots">' + items.map((it) => '<figure class="shot"><button type="button" class="shot-btn" data-zoom aria-label="' + esc(it.caption ? '放大查看：' + it.caption : '放大查看截图') + '"><img src="' + esc(mediaSrc(it.src)) + '" alt="' + esc(it.caption || '') + '" loading="lazy"></button>' + (it.caption ? '<figcaption>' + esc(it.caption) + '</figcaption>' : '') + '</figure>').join('') + '</div>' : '';
     }
     // 折叠块：老师原话（raw）、自测题（quiz，标题是题目，点开是答案）
     if (b.t === 'fold') {
@@ -1948,7 +1977,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     let body = qs.map((q) => '<div class="cq">' + esc(q.q) + '</div><div class="ca">' + arr(q.blocks).map((b, i) => keyedBlockHTML(b, q.id + ':' + i)).join('') + '</div>').join('');
     if (pend) body += '<div class="cq">' + esc(pend.q) + '</div><div class="ca" data-pend="' + esc(pend.qid) + '">' + pendingInner(pend) + '</div>';
     const btns = (count > 1 ? '<span>' + count + ' 条问答</span>' : '<span></span>') +
-      (draft && !pend ? '<button type="button" class="linkish" data-cancel>取消</button>' : qs.length ? '<span class="card-acts">' + cpickHTML(n.t, 'cpick') + delHTML(n.t) + '</span>' : '');
+      (draft && !pend ? '<button type="button" class="linkish" data-cancel>取消</button>' : qs.length ? '<span class="card-acts"><button type="button" class="linkish card-open" data-open-note="' + esc(n.t) + '" aria-label="展开备注整页：' + esc(short(n.anchor.text, 30)) + '">展开</button>' + cpickHTML(n.t, 'cpick') + delHTML(n.t) + '</span>' : '');
     return '<div class="card' + (S.active === n.t ? ' on' : '') + '" data-t="' + esc(n.t) + '" data-qa="' + esc(n.anchor.qa) + '"' + tagAttr(n.t) + (qs.length ? ' title="点一下展开成整页"' : '') + '>' +
       '<div class="card-quote">' + esc(n.anchor.text) + '</div>' +
       (body ? '<div class="card-body">' + body + '</div>' : '') +
@@ -2580,7 +2609,18 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const full = root.textContent;
       list.forEach((m, i) => {
         const r = locate(full, m);
-        if (r) wrapRange(root, r[0], r[1], (svg) => { const el = svg ? document.createElementNS(SVG_NS, 'tspan') : document.createElement('mark'); el.setAttribute('class', 'hl'); el.dataset.m = i; el.dataset.in = w; return el; });
+        if (r) wrapRange(root, r[0], r[1], (svg) => {
+          const el = svg ? document.createElementNS(SVG_NS, 'tspan') : document.createElement('mark');
+          el.setAttribute('class', 'hl');
+          el.dataset.m = i;
+          el.dataset.in = w;
+          if (!svg) {
+            el.tabIndex = 0;
+            el.setAttribute('role', 'button');
+            el.setAttribute('aria-label', '标记：' + short(m.text || full.slice(r[0], r[1]), 40));
+          }
+          return el;
+        });
       });
     }
   }
@@ -2590,7 +2630,18 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const full = root.textContent;
     for (const n of notesOn(qa.id)) {
       const r = locate(full, n.anchor);
-      if (r) wrapRange(root, r[0], r[1], (svg) => { const el = svg ? document.createElementNS(SVG_NS, 'tspan') : document.createElement('span'); el.setAttribute('class', 'cm' + (S.active === n.t ? ' on' : '')); el.dataset.t = n.t; if (colorOf(n.t)) el.dataset.tag = colorOf(n.t); return el; });
+      if (r) wrapRange(root, r[0], r[1], (svg) => {
+        const el = svg ? document.createElementNS(SVG_NS, 'tspan') : document.createElement('span');
+        el.setAttribute('class', 'cm' + (S.active === n.t ? ' on' : ''));
+        el.dataset.t = n.t;
+        if (colorOf(n.t)) el.dataset.tag = colorOf(n.t);
+        if (!svg) {
+          el.tabIndex = 0;
+          el.setAttribute('role', 'button');
+          el.setAttribute('aria-label', '查看备注：' + short(n.anchor.text || full.slice(r[0], r[1]), 40));
+        }
+        return el;
+      });
     }
   }
   function selectionInfo() {
@@ -2604,8 +2655,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!sel.toString().trim() || !qa) return null;
     return { qa, in: root.classList.contains('q') ? 'q' : 'a', start: textOffset(root, r.startContainer, r.startOffset), end: textOffset(root, r.endContainer, r.endOffset), full: root.textContent, rect: r.getBoundingClientRect() };
   }
-  function showBar(info, rect) {
+  let sbTrigger = null;
+  function showBar(info, rect, opts) {
+    const wasHidden = bar.hidden;
     SB = info;
+    if (opts && opts.trigger !== undefined) sbTrigger = opts.trigger;
+    else if (wasHidden && opts && opts.focus && !bar.contains(document.activeElement)) sbTrigger = document.activeElement;
     bar.innerHTML = (info.in === 'q' ? '' : '<button type="button" data-sb="note">问 Claude</button>') + (info.mark != null ? '<button type="button" data-sb="unmark">取消标记</button>' : '<button type="button" data-sb="mark">标记</button>');
     bar.hidden = false;
     const w = bar.offsetWidth;
@@ -2615,12 +2670,26 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const top = COARSE ? rect.bottom + 30 : rect.top - h - 10 < head ? rect.bottom + 10 : rect.top - h - 10;
     bar.style.top = Math.min(innerHeight - h - 8, Math.max(head + 4, top)) + 'px';
     bar.style.left = Math.max(8, Math.min(innerWidth - w - 8, rect.left + rect.width / 2 - w / 2)) + 'px';
+    if (opts && opts.focus && !bar.contains(document.activeElement)) {
+      const first = bar.querySelector('button');
+      if (first) first.focus({ preventScroll: true });
+    }
   }
-  function hideBar() { bar.hidden = true; SB = null; }
+  function hideBar(restoreFocus) {
+    const wasOpen = !bar.hidden;
+    const trig = sbTrigger;
+    bar.hidden = true;
+    SB = null;
+    sbTrigger = null;
+    if (restoreFocus && wasOpen) {
+      if (trig && trig !== document.body && trig.isConnected && typeof trig.focus === 'function') trig.focus({ preventScroll: true });
+      else if (bar.contains(document.activeElement)) document.activeElement.blur();
+    }
+  }
   var COARSE = window.matchMedia && matchMedia('(pointer: coarse)').matches;
-  function checkSelection() {
+  function checkSelection(fromKey) {
     const info = selectionInfo();
-    if (info) showBar(info, info.rect);
+    if (info) showBar(info, info.rect, fromKey ? { focus: true } : undefined);
     else hideBar();
   }
   // 选中一段问 Claude：侧栏出一张新备注卡片，在卡片里问
@@ -2692,7 +2761,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (e.target.closest && e.target.closest('#main .hl') && window.getSelection().isCollapsed) return;
     setTimeout(checkSelection, 0);
   });
-  document.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') checkSelection(); });
+  document.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') checkSelection(true); });
   $('stream-scroll').addEventListener('scroll', () => {
     if (bar.hidden) return;
     // 点一处标记出来的工具条：页面滚动时跟着标记走。这时本来就没选中文字，不能因此收起来
@@ -2739,10 +2808,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       let last = 0;
       for (const m of s.matchAll(TS_RE)) {
         if (m.index > last) frag.appendChild(document.createTextNode(s.slice(last, m.index)));
-        const el = document.createElement('span');
+        const el = document.createElement('button');
+        el.type = 'button';
         el.className = 'ts';
         el.dataset.ts = String(+m[1] * 3600 + +m[2] * 60 + (+m[3] || 0));
         el.title = '在视频里看这里';
+        el.setAttribute('aria-label', '在视频里看 ' + m[0]);
         el.textContent = m[0];
         frag.appendChild(el);
         last = m.index + m[0].length;
@@ -2958,8 +3029,18 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (ts && window.getSelection().isCollapsed) { e.preventDefault(); openVideo(+ts.dataset.ts); return; }
     const sm = x.closest('[data-stmove], [data-stgo]');
     if (sm) { const st = sm.closest('.st'); setStep(st, sm.dataset.stgo != null ? +sm.dataset.stgo : stepOf(st) + +sm.dataset.stmove); return; }
-    const zm = x.closest('img[data-zoom]');
-    if (zm) { $('modal-title').textContent = zm.alt || '截图'; $('modal-body').innerHTML = '<img class="zoom" src="' + esc(zm.getAttribute('src')) + '" alt="">'; $('modal').hidden = false; return; }
+    const zmBtn = x.closest('[data-zoom]');
+    if (zmBtn) {
+      const zm = zmBtn.tagName === 'IMG' ? zmBtn : zmBtn.querySelector('img');
+      if (zm) {
+        $('modal-title').textContent = zm.alt || '截图';
+        $('modal-body').innerHTML = '<img class="zoom" src="' + esc(zm.getAttribute('src')) + '" alt="' + esc(zm.alt || '') + '">';
+        $('modal').hidden = false;
+        $('modal')._trigger = zmBtn;
+        $('modal-close').focus({ preventScroll: true });
+      }
+      return;
+    }
     const pt = x.closest('[data-part]');
     if (pt) { goPart(pt.dataset.part); return; }
     // 标颜色：点小圆圈出一排色块，点色块就标上
@@ -3009,6 +3090,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const back = x.closest('[data-back]');
     if (back) { navigate(parentOf(back.dataset.back), { note: back.dataset.back }); return; }
     if (x.closest('[data-cancel]')) { delete S.inputs[S.draft && S.draft.t]; dropDraft(); return; }
+    const openNote = x.closest('[data-open-note]');
+    if (openNote) { navigate(openNote.dataset.openNote); return; }
     const card = x.closest('#rail .card, #main > .card');
     if (card) {
       const t = card.dataset.t;
@@ -3020,29 +3103,37 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     if (!window.getSelection().isCollapsed) return;
     const cm = x.closest('#main .cm');
-    if (cm) {
-      if (S.draft && S.draft.t !== cm.dataset.t) dropDraft();
-      // 手机上没有右栏：已经有回答的，点划线的词直接进那个子节点的整页
-      if (NARROW.matches && pageQAs(cm.dataset.t).length) { navigate(cm.dataset.t); return; }
-      activate(cm.dataset.t);
-      return;
-    }
+    if (cm) { activateCm(cm); return; }
     const mk = x.closest('#main .hl');
-    if (mk) {
-      const qa = qaById(mk.closest('.qa').dataset.qa);
-      const w = mk.dataset.in === 'q' ? 'q' : 'a';
-      const i = +mk.dataset.m;
-      const m = qa && arr(qa[marksKey(w)])[i];
-      if (m) showBar({ qa, in: w, mark: i, start: m.start, end: m.end, full: (w === 'q' ? questionOf(qa) : answerOf(qa)).textContent }, mk.getBoundingClientRect());
-      return;
-    }
+    if (mk) { openMarkBar(mk); return; }
     if (x.closest('#stream')) { if (!dropDraft()) activate(null); }
   });
+  function activateCm(cm) {
+    if (S.draft && S.draft.t !== cm.dataset.t) dropDraft();
+    // 手机上没有右栏：已经有回答的，点划线的词直接进那个子节点的整页
+    if (NARROW.matches && pageQAs(cm.dataset.t).length) { navigate(cm.dataset.t); return; }
+    activate(cm.dataset.t);
+  }
+  function openMarkBar(mk) {
+    const qa = qaById(mk.closest('.qa').dataset.qa);
+    const w = mk.dataset.in === 'q' ? 'q' : 'a';
+    const i = +mk.dataset.m;
+    const m = qa && arr(qa[marksKey(w)])[i];
+    if (m) showBar({ qa, in: w, mark: i, start: m.start, end: m.end, full: (w === 'q' ? questionOf(qa) : answerOf(qa)).textContent }, mk.getBoundingClientRect(), { focus: true, trigger: mk });
+  }
   $('stream').addEventListener('keydown', (e) => {
     const el = e.target.closest && e.target.closest('.card-input');
-    if (!el) return;
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); ask(el.value, { t: el.dataset.t, card: true }); }
-    else if (e.key === 'Escape') { el.blur(); if (!dropDraft()) activate(null); }
+    if (el) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); ask(el.value, { t: el.dataset.t, card: true }); }
+      else if (e.key === 'Escape') { el.blur(); if (!dropDraft()) activate(null); }
+      return;
+    }
+    if ((e.key === 'Enter' || e.key === ' ') && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      const cm = e.target.closest && e.target.closest('#main .cm');
+      if (cm) { e.preventDefault(); activateCm(cm); return; }
+      const mk = e.target.closest && e.target.closest('#main .hl');
+      if (mk) { e.preventDefault(); openMarkBar(mk); return; }
+    }
   });
   $('stream').addEventListener('input', (e) => {
     if (!e.target.classList.contains('card-input')) return;
@@ -3054,23 +3145,6 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); ask($('ask-input').value); }
   });
   $('ask-input').addEventListener('input', autosize);
-  $('ask-modes-btn').addEventListener('click', (e) => {
-    e.stopPropagation();
-    const open = $('ask-modes').classList.toggle('open');
-    $('ask-modes-menu').hidden = !open;
-    $('ask-modes-btn').setAttribute('aria-expanded', open ? 'true' : 'false');
-  });
-  $('ask-modes-menu').addEventListener('click', (e) => {
-    const b = e.target.closest('.modesel-opt');
-    if (!b) return;
-    closeAskModes();
-    if (b.dataset.act === 'custom-setup') {
-      VLC.openSettings((c) => setAskMode(c ? 'custom' : askMode === 'custom' ? 'deep' : askMode));
-      return;
-    }
-    setAskMode(b.dataset.mode);
-  });
-  document.addEventListener('click', (e) => { if (!e.target.closest('#ask-modes')) closeAskModes(); });
   // ---------- 附图 ----------
   const IMG_MAX = 10;
   function renderImgs() {
@@ -3178,8 +3252,16 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   // 返回：开着地图就先关上地图；不然退回上一步
   $('btn-back').addEventListener('click', goBack);
   $('map-close').addEventListener('click', closeMap);
-  $('modal-close').addEventListener('click', () => { $('modal').hidden = true; });
-  $('modal').addEventListener('click', (e) => { if (e.target === $('modal')) $('modal').hidden = true; });
+  function closeModal(restoreFocus) {
+    const m = $('modal');
+    if (m.hidden) return;
+    const trig = m._trigger;
+    m._trigger = null;
+    m.hidden = true;
+    if (restoreFocus && trig && trig.isConnected && typeof trig.focus === 'function') trig.focus({ preventScroll: true });
+  }
+  $('modal-close').addEventListener('click', () => closeModal(true));
+  $('modal').addEventListener('click', (e) => { if (e.target === $('modal')) closeModal(true); });
   // 键盘 ← →：等于点那张一步步的图的「上一步」「下一步」（鼠标照样能点）。翻刚点过的那张；没点过就翻屏幕上离中间最近的那张。
   // 正在打字、拼音没上屏、带修饰键、开着地图或弹窗时不管（2026-12-07）
   let stLast = null;
@@ -3204,7 +3286,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     e.preventDefault();
     if (b && !b.disabled) { stLast = st; b.click(); }
   });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('modal').hidden = true; hideBar(); closeColorPop(); closeMap(); closeAskModes(); } });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (!$('modal').hidden) { closeModal(true); return; }
+    if (!bar.hidden) { hideBar(true); return; }
+    if (!$('cpop').hidden) { closeColorPop(); return; }
+    if (!$('mapview').hidden) { closeMap(); return; }
+    closeAskModes(true);
+  });
 
   // ---------- 启动 ----------
   S.page = pageFromHash();

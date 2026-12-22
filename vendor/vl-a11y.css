@@ -1,0 +1,28 @@
+/* Vibe Learning 共享无障碍样式：键盘焦点环、模式菜单底栏、图片放大按钮 */
+:focus-visible {
+  outline: 2px solid var(--accent, #2E44C6);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.modesel-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.modesel-foot {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--rule, #DCE1E7);
+}
+
+.shot-btn {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: 8px;
+  cursor: zoom-in;
+  text-align: left;
+}
