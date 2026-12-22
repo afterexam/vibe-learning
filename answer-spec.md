@@ -92,7 +92,12 @@
 - 宽 600（`viewBox="0 0 600 高"`），在页面上基本不缩：话的字号 15.5，代码 15，箭头和框上的小字 13。画放左边，话放右边或下面，话占的地方先留好（中文一个字宽约等于字号），不压字、不压线。
 - 每页的话放在图里还空着的地方，接着前一页的话往下排，和前面几页的话互不重叠；翻过去的话不会消失，只是变淡，所以每句都要有自己的位置。
 - 换到新的场景、前面的图后面不再用时，给它标上结束页（比如 `data-step="4-5"`），别让旧图留着和新图挤在一起。
-- 让眼睛一下落到新东西上：给它加一圈只在这一页出现的黄色（圈标 `data-step="3-3"`），翻到下一页圈就没了。
+- 让眼睛一下落到新东西上：给它加一圈只在这一页出现的黄色（圈标 `data-step="3-3"`），翻到下一页圈就没了；也可以用 `data-focus="dim"` 让旧步骤翻过去后平滑变淡，或 `data-focus="2"` 只在第 2 页高亮、其余页变淡。
+- 动效编排（可选，写在 `<g>`、`<path>`、`<line>` 等 SVG 元素上，不写 `<style>` 和 `<animate>`）：
+  - `data-anim="draw"`：给箭头、连线（`<path>` / `<line>`）用，翻到这一页时沿路径画出来。
+  - `data-anim="slide"`（配 `data-from="left|right|up|down"`）、`data-anim="scale"`、`data-anim="rotate"`、`data-anim="pulse"`：让新节点滑入、放大、旋转或轻脉动，不要和元素自带的 `transform` 属性冲突（需要时包一层 `<g>`）。
+  - `data-delay="120ms"`、`data-dur="450ms"`：同一页里几个元素错峰依次出现（比如先画连线，150ms 后目标框滑入）。
+  - 示例：`<path data-step="2" data-anim="draw" d="M120 80 L260 80" style="fill:none;stroke:var(--accent);stroke-width:2"/><g data-step="2" data-anim="slide" data-from="left" data-delay="180ms" data-focus="dim"><rect x="260" y="55" width="120" height="50" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/></g>`
 - 每样东西等到讲它的那一页才出来；先出来的放左边或上面，翻页时眼睛往右、往下走。不写「第 1 步」这类编号，翻页本身就是顺序。
 - steps 写在 svg 前面。
 

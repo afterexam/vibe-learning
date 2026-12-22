@@ -532,28 +532,109 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .fold-quiz { background: var(--sheet); }
 .fold-quiz > summary { color: var(--ink); font-size: 15px; line-height: 1.6; }
 .fold-quiz > .md { font-size: 14.5px; }
-/* steps：一步一张图，「上一步」「下一步」翻 */
+/* steps：一步一张图，「上一步」「下一步」翻，带声明式动效（data-anim / data-motion / data-focus）与播放控制 */
 /* 每一步叠在同一格里：整块的高度是最高那一步的高度，翻页时「下一步」不跟着跳 */
 .st { display: grid; row-gap: 12px; }
-.st-frame { grid-area: 1 / 1; display: flex; flex-direction: column; gap: 10px; }
-.st-frame:not(.on) { visibility: hidden; }
-.st-bar { grid-area: 2 / 1; }
+.st-frame { grid-area: 1 / 1; display: flex; flex-direction: column; gap: 10px; opacity: 1; visibility: visible; transition: opacity .28s ease, visibility 0s linear 0s; }
+.st-frame:not(.on) { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .22s ease, visibility 0s linear .22s; }
+.st-bar { grid-area: 2 / 1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
 .st-cap { font-size: 15.5px; color: var(--ink); }
-.st-bar { display: flex; align-items: center; gap: 10px; }
-.st-dots { display: flex; gap: 6px; flex: 1; justify-content: center; }
-.st-dot { width: 9px; height: 9px; padding: 0; border: 0; border-radius: 50%; background: var(--rule-ui); cursor: pointer; }
-.st-dot.on { background: var(--accent); }
-.st-bar .btn:disabled { visibility: hidden; }
-/* 一张图分几页亮出来：说明叠在第一格，图在第二格只有一张，图里标着 data-step 的东西翻到那一页才出来，出来时淡入 */
+.st-dots { display: flex; gap: 6px; flex: 1; min-width: 36px; justify-content: center; }
+.st-dot { width: 9px; height: 9px; padding: 0; border: 0; border-radius: 50%; background: var(--rule-ui); cursor: pointer; transition: background-color .2s ease, transform .2s ease; }
+.st-dot.on { background: var(--accent); transform: scale(1.15); }
+.st-bar [data-stmove]:disabled { visibility: hidden; }
+.st-bar .st-ctl { display: inline-flex; align-items: center; gap: 4px; }
+.st-bar .st-play, .st-bar .st-replay { white-space: nowrap; }
+.st-bar .st-play.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+/* 一张图分几页亮出来：说明叠在第一格，图在第二格只有一张，图里标着 data-step / data-anim 的东西翻到那一页才按动效出来，藏起时平滑淡出 */
 .st.layer .st-pic { grid-area: 2 / 1; }
 .st.layer .st-bar { grid-area: 3 / 1; }
-.st-pic [data-step] { transition: opacity .35s; }
-.st-pic .st-off { opacity: 0; visibility: hidden; transition: none; }
+.st-pic [data-step],
+.st-pic [data-anim],
+.st-pic [data-motion],
+.st-pic [data-focus] {
+  transition: opacity var(--st-dur, .38s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
+              transform var(--st-dur, .38s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
+              filter .28s ease,
+              visibility 0s linear 0s;
+}
+.st-pic [data-anim],
+.st-pic [data-motion] {
+  transform-box: fill-box;
+  transform-origin: center;
+  will-change: transform, opacity;
+}
+.st-pic .st-draw {
+  stroke-dasharray: var(--st-len);
+  stroke-dashoffset: 0;
+  transition: opacity var(--st-dur, .55s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
+              stroke-dashoffset var(--st-dur, .55s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
+              visibility 0s linear 0s;
+}
+.st-pic .st-dim { opacity: .3; }
+.st-pic .st-focus { filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 45%, transparent)); }
+@keyframes st-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+.st-pic .st-pulse-on:not(.st-off) { animation: st-pulse var(--st-dur, 1.4s) ease-in-out var(--st-delay, 0s) 2; }
+.st-pic .st-off {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--st-exit, .24s) ease,
+              transform var(--st-exit, .24s) ease,
+              visibility 0s linear var(--st-exit, .24s);
+}
+.st-pic .st-draw.st-off,
+.st-pic .st-off .st-draw,
+.st-pic .st-draw.st-replay-reset,
+.st-pic .st-replay-reset .st-draw {
+  stroke-dashoffset: var(--st-len);
+  transition: opacity var(--st-exit, .22s) ease,
+              stroke-dashoffset var(--st-exit, .22s) ease,
+              visibility 0s linear var(--st-exit, .22s);
+}
+.st-pic [data-anim="slide"].st-off,
+.st-pic [data-motion="slide"].st-off,
+.st-pic [data-anim="slide"].st-replay-reset,
+.st-pic [data-motion="slide"].st-replay-reset {
+  transform: translate3d(var(--st-dx, 0px), var(--st-dy, 18px), 0);
+}
+.st-pic [data-anim="scale"].st-off,
+.st-pic [data-motion="scale"].st-off,
+.st-pic [data-anim="scale"].st-replay-reset,
+.st-pic [data-motion="scale"].st-replay-reset {
+  transform: scale(var(--st-scale, .84));
+}
+.st-pic [data-anim="rotate"].st-off,
+.st-pic [data-motion="rotate"].st-off,
+.st-pic [data-anim="rotate"].st-replay-reset,
+.st-pic [data-motion="rotate"].st-replay-reset {
+  transform: rotate(var(--st-rot, -12deg));
+}
+.st-pic .st-replay-reset,
+.st-frame.st-replay-reset {
+  opacity: 0 !important;
+  transition: none !important;
+  animation: none !important;
+}
+.st.st-instant .st-frame,
+.st.st-instant .st-pic [data-step],
+.st.st-instant .st-pic [data-say],
+.st.st-instant .st-pic [data-anim],
+.st.st-instant .st-pic [data-motion],
+.st.st-instant .st-pic [data-focus],
+.st.st-instant .st-pic .st-draw,
+.st-pic .st-replay-reset * {
+  transition: none !important;
+  animation: none !important;
+}
 /* 边讲边画：每页的话画在图里（data-say），上面不放说明；翻过去以后那句话变淡，眼睛只落在这一页的新话上 */
 .st.says .st-frame { display: none; }
 .st.says .st-pic { grid-area: 1 / 1; }
 .st.says .st-bar { grid-area: 2 / 1; }
-.st-pic [data-say] { transition: opacity .35s, color .35s, fill .35s; }
+.st-pic [data-say] { transition: opacity var(--st-dur, .35s) ease var(--st-delay, 0s), color .35s ease, fill .35s ease, visibility 0s linear 0s; }
 .st-pic .st-said { color: var(--ink-3); fill: var(--ink-3); }
 /* 顶栏：预习、学、复习，和视频 */
 .parts-nav { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 9px; background: var(--paper); }
@@ -924,7 +1005,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       // 像幻灯片：先一两句话，下面是这一步的图
       const frames = ss.map((x, i) => '<div class="st-frame' + (i ? '' : ' on') + '">' + (x.md ? '<div class="md st-cap">' + md(x.md) + '</div>' : '') + (layer ? '' : RENDER.draw(x)) + '</div>').join('');
       const dots = ss.map((_, i) => '<button type="button" class="st-dot' + (i ? '' : ' on') + '" data-stgo="' + i + '" aria-label="第 ' + (i + 1) + ' 步"></button>').join('');
-      return '<div class="st' + (layer ? ' layer' : '') + (says ? ' says' : '') + '">' + frames + (layer ? '<div class="st-pic">' + RENDER.draw(v) + '</div>' : '') + '<div class="st-bar"><button type="button" class="btn sm" data-stmove="-1" disabled>上一步</button><span class="st-dots">' + dots + '</span><button type="button" class="btn sm" data-stmove="1"' + (ss.length > 1 ? '' : ' disabled') + '>下一步</button></div></div>';
+      const multi = ss.length > 1;
+      const ctl = '<span class="st-ctl"><button type="button" class="btn sm st-play" data-stplay aria-label="播放" aria-pressed="false" title="自动播放"' + (multi ? '' : ' disabled') + '>▶ 播放</button><button type="button" class="btn sm st-replay" data-streplay aria-label="重播" title="重播这一步">↻ 重播</button></span>';
+      return '<div class="st' + (layer ? ' layer' : '') + (says ? ' says' : '') + '">' + frames + (layer ? '<div class="st-pic">' + RENDER.draw(v) + '</div>' : '') + '<div class="st-bar"><button type="button" class="btn sm" data-stmove="-1" disabled>上一步</button>' + ctl + '<span class="st-dots">' + dots + '</span><button type="button" class="btn sm" data-stmove="1"' + (multi ? '' : ' disabled') + '>下一步</button></div></div>';
     },
     // 自己画的图：清理掉脚本、外部资源，只留 SVG 本身
     draw(v) {
@@ -999,7 +1082,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       fo.setAttribute('width', W);
       fo.setAttribute('height', H);
       fo.setAttribute('class', ((t.getAttribute('class') || '') + ' vlm-fo').trim());
-      for (const a of ['data-step', 'data-say', 'transform', 'opacity']) if (t.hasAttribute(a)) fo.setAttribute(a, t.getAttribute(a));
+      for (const a of ['data-step', 'data-say', 'data-anim', 'data-motion', 'data-from', 'data-delay', 'data-dur', 'data-focus', 'transform', 'opacity']) if (t.hasAttribute(a)) fo.setAttribute(a, t.getAttribute(a));
       const div = document.createElement('div');
       div.className = 'vlm-box';
       div.style.cssText = 'width:' + W + 'px;height:' + H + 'px;line-height:' + H + 'px;text-align:' + (anchor === 'middle' ? 'center' : anchor === 'end' ? 'right' : 'left') +
@@ -2799,23 +2882,171 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       n.parentNode.replaceChild(frag, n);
     }
   }
+  // 声明式动效引擎：解析 data-anim / data-motion、data-from、data-delay、data-dur、data-focus，量路径长度，管播放与重播
+  const stTimers = new Map();
+  const reducedMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const parseStepRange = (v) => /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(String(v || ''));
+  function parseTimeMs(raw, minMs, maxMs) {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return null;
+    const m = /^(\d+(?:\.\d+)?)\s*(ms|s)?$/.exec(s);
+    if (!m) return null;
+    const n = parseFloat(m[1]);
+    const ms = m[2] === 'ms' ? n : m[2] === 's' ? n * 1000 : (n > 10 ? n : n * 1000);
+    return Math.max(minMs, Math.min(maxMs, Math.round(ms)));
+  }
+  function prepMotion(st) {
+    const pic = st.querySelector('.st-pic');
+    if (!pic) return;
+    pic.querySelectorAll('[data-anim], [data-motion], [data-delay], [data-dur]').forEach((el) => {
+      const kind = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
+      if (!el.dataset.stPrep) {
+        const delayMs = parseTimeMs(el.getAttribute('data-delay'), 0, 5000);
+        if (delayMs != null) el.style.setProperty('--st-delay', delayMs + 'ms');
+        const durMs = parseTimeMs(el.getAttribute('data-dur'), 50, 5000);
+        if (durMs != null) el.style.setProperty('--st-dur', durMs + 'ms');
+        const from = (el.getAttribute('data-from') || '').trim().toLowerCase();
+        if (kind === 'slide') {
+          let dx = 0, dy = 18;
+          if (from === 'left') { dx = -24; dy = 0; }
+          else if (from === 'right') { dx = 24; dy = 0; }
+          else if (from === 'up' || from === 'top') { dx = 0; dy = -20; }
+          else if (from === 'down' || from === 'bottom') { dx = 0; dy = 20; }
+          else if (/^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/.test(from)) {
+            const p = from.split(',').map((v) => Math.max(-160, Math.min(160, parseFloat(v))));
+            dx = p[0]; dy = p[1];
+          }
+          el.style.setProperty('--st-dx', dx + 'px');
+          el.style.setProperty('--st-dy', dy + 'px');
+        } else if (kind === 'scale' && from) {
+          const sc = parseFloat(from);
+          if (Number.isFinite(sc)) el.style.setProperty('--st-scale', String(Math.max(0.1, Math.min(2, sc))));
+        } else if (kind === 'rotate' && from) {
+          const deg = parseFloat(from);
+          if (Number.isFinite(deg)) el.style.setProperty('--st-rot', Math.max(-360, Math.min(360, deg)) + 'deg');
+        }
+        el.dataset.stPrep = '1';
+      }
+      if (kind === 'draw') {
+        const geoms = typeof el.getTotalLength === 'function' ? [el] : [...el.querySelectorAll('path, line, polyline, polygon, circle, ellipse, rect')];
+        for (const g of geoms) {
+          if (g.dataset.stLen) continue;
+          try {
+            const len = Math.ceil(g.getTotalLength());
+            if (len > 0 && Number.isFinite(len)) {
+              g.dataset.stLen = String(len);
+              g.style.setProperty('--st-len', String(len));
+              g.classList.add('st-draw');
+            }
+          } catch { /* 非几何元素或尚未布局 */ }
+        }
+      }
+    });
+  }
+  function stopPlay(st) {
+    const id = stTimers.get(st);
+    if (id != null) { clearTimeout(id); stTimers.delete(st); }
+    st.classList.remove('playing');
+    const btn = st.querySelector('[data-stplay]');
+    if (btn) {
+      btn.classList.remove('on');
+      btn.setAttribute('aria-pressed', 'false');
+      btn.setAttribute('aria-label', '播放');
+      btn.title = '自动播放';
+      btn.textContent = '▶ 播放';
+    }
+  }
+  function stepPlayDelay(st, k) {
+    let maxEnd = 0;
+    st.querySelectorAll('.st-pic [data-step]').forEach((el) => {
+      const m = parseStepRange(el.getAttribute('data-step'));
+      if (!m || +m[1] !== k + 1) return;
+      const d = parseTimeMs(el.getAttribute('data-delay'), 0, 5000) || 0;
+      const dur = parseTimeMs(el.getAttribute('data-dur'), 50, 5000) || ((el.getAttribute('data-anim') || el.getAttribute('data-motion')) === 'draw' ? 550 : 380);
+      if (d + dur > maxEnd) maxEnd = d + dur;
+    });
+    return Math.max(1600, maxEnd + 900);
+  }
+  function startPlay(st) {
+    const frames = st.querySelectorAll('.st-frame');
+    if (frames.length <= 1 || reducedMotion()) { stopPlay(st); return; }
+    stopPlay(st);
+    st.classList.add('playing');
+    const btn = st.querySelector('[data-stplay]');
+    if (btn) {
+      btn.classList.add('on');
+      btn.setAttribute('aria-pressed', 'true');
+      btn.setAttribute('aria-label', '暂停');
+      btn.title = '暂停播放';
+      btn.textContent = '⏸ 暂停';
+    }
+    let k = stepOf(st);
+    if (k < 0 || k >= frames.length - 1) {
+      k = 0;
+      setStep(st, 0, false, { keepPlay: true });
+    }
+    const tick = () => {
+      if (!st.isConnected || !st.classList.contains('playing') || reducedMotion()) { stopPlay(st); return; }
+      const cur = stepOf(st);
+      if (cur >= frames.length - 1) { stopPlay(st); return; }
+      setStep(st, cur + 1, false, { keepPlay: true });
+      if (cur + 1 >= frames.length - 1) { stopPlay(st); return; }
+      stTimers.set(st, setTimeout(tick, stepPlayDelay(st, cur + 1)));
+    };
+    stTimers.set(st, setTimeout(tick, stepPlayDelay(st, k)));
+  }
+  function togglePlay(st) {
+    if (st.classList.contains('playing')) stopPlay(st);
+    else startPlay(st);
+  }
+  function replayStep(st) {
+    stopPlay(st);
+    const k = Math.max(0, stepOf(st));
+    if (reducedMotion()) { setStep(st, k, true); return; }
+    prepMotion(st);
+    const targets = [];
+    if (st.classList.contains('layer')) {
+      st.querySelectorAll('.st-pic [data-step], .st-pic [data-say], .st-pic [data-anim], .st-pic [data-motion]').forEach((el) => {
+        if (el.classList.contains('st-off')) return;
+        const sm = parseStepRange(el.getAttribute('data-step'));
+        const say = parseInt(el.getAttribute('data-say') || '', 10);
+        const anim = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
+        if ((sm && +sm[1] === k + 1) || say === k + 1 || (!sm && !say && anim && (k === 0 || anim === 'pulse')) || (anim === 'pulse' && sm && +sm[1] <= k + 1 && (sm[2] == null || +sm[2] >= k + 1))) {
+          targets.push(el);
+        }
+      });
+    } else {
+      const f = st.querySelector('.st-frame.on');
+      if (f) targets.push(f);
+    }
+    if (!targets.length) return;
+    targets.forEach((el) => el.classList.add('st-replay-reset'));
+    void st.offsetWidth;
+    requestAnimationFrame(() => { targets.forEach((el) => el.classList.remove('st-replay-reset')); });
+  }
   // 画进页面以后：翻回记着的那一页；一张图分几页亮的，第一页也要先把后面的东西藏起来
   function applySteps(root) {
     root.querySelectorAll('.st').forEach((st) => {
+      prepMotion(st);
       const k = st.dataset.key ? S.stepAt[st.dataset.key] : 0;
       if (k || st.classList.contains('layer')) setStep(st, k || 0, true);
     });
   }
-  function setStep(st, k, quiet) {
+  function setStep(st, k, quiet, opts) {
+    if (!(opts && opts.keepPlay)) stopPlay(st);
     const frames = st.querySelectorAll('.st-frame');
     k = Math.max(0, Math.min(frames.length - 1, k));
+    if (quiet) st.classList.add('st-instant');
+    prepMotion(st);
     frames.forEach((f, i) => f.classList.toggle('on', i === k));
     st.querySelectorAll('.st-dot').forEach((d, i) => d.classList.toggle('on', i === k));
-    st.querySelector('[data-stmove="-1"]').disabled = k === 0;
-    st.querySelector('[data-stmove="1"]').disabled = k === frames.length - 1;
+    const prevBtn = st.querySelector('[data-stmove="-1"]');
+    const nextBtn = st.querySelector('[data-stmove="1"]');
+    if (prevBtn) prevBtn.disabled = k === 0;
+    if (nextBtn) nextBtn.disabled = k === frames.length - 1;
     // 图里标着 data-step 的：「2」第 2 页起出来，「2-3」只在第 2 到 3 页
     st.querySelectorAll('.st-pic [data-step]').forEach((el) => {
-      const m = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(el.getAttribute('data-step'));
+      const m = parseStepRange(el.getAttribute('data-step'));
       if (m) el.classList.toggle('st-off', k + 1 < +m[1] || (m[2] != null && k + 1 > +m[2]));
     });
     // 图里的话标着 data-say="3"：第 3 页出来，翻过去以后变淡
@@ -2825,9 +3056,41 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       el.classList.toggle('st-off', k + 1 < n);
       el.classList.toggle('st-said', k + 1 > n);
     });
+    // 聚焦与淡化（data-focus）：支持页码范围（"2" / "2-3"）、"dim"（翻过后淡化）、"glow"（当前页高亮）
+    st.querySelectorAll('.st-pic [data-focus]').forEach((el) => {
+      const f = (el.getAttribute('data-focus') || '').trim().toLowerCase();
+      const off = el.classList.contains('st-off');
+      const fm = parseStepRange(f);
+      if (fm) {
+        const a = +fm[1], b = fm[2] != null ? +fm[2] : a;
+        const on = !off && k + 1 >= a && k + 1 <= b;
+        el.classList.toggle('st-focus', on);
+        el.classList.toggle('st-dim', !off && !on);
+      } else {
+        const host = el.hasAttribute('data-step') ? el : el.closest('[data-step]');
+        const sm = host ? parseStepRange(host.getAttribute('data-step')) : null;
+        const start = sm ? +sm[1] : 1;
+        const end = sm && sm[2] != null ? +sm[2] : start;
+        if (f === 'dim' || f === 'fade') {
+          el.classList.toggle('st-dim', !off && k + 1 > end);
+          el.classList.remove('st-focus');
+        } else {
+          el.classList.toggle('st-focus', !off && k + 1 >= start && k + 1 <= end);
+          el.classList.remove('st-dim');
+        }
+      }
+    });
+    // pulse 动效：当前激活步触发脉冲强调
+    st.querySelectorAll('.st-pic [data-anim="pulse"], .st-pic [data-motion="pulse"]').forEach((el) => {
+      const off = el.classList.contains('st-off');
+      const sm = parseStepRange(el.getAttribute('data-step'));
+      const active = !off && (!sm || k + 1 === +sm[1]);
+      el.classList.toggle('st-pulse-on', active);
+    });
     hideCoveredSteps(st, k);
     hideCoveredSays(st, k);
-    requestAnimationFrame(() => { if (stepOf(st) === k) { hideCoveredSteps(st, k); hideCoveredSays(st, k); } }); // 刚画进页面时量不到位置，下一帧再量一次
+    if (quiet) { void st.offsetWidth; st.classList.remove('st-instant'); }
+    requestAnimationFrame(() => { if (stepOf(st) === k) { prepMotion(st); hideCoveredSteps(st, k); hideCoveredSays(st, k); } }); // 刚画进页面时量不到位置，下一帧再量一次
     if (st.dataset.key) S.stepAt[st.dataset.key] = k;
     if (!quiet) layoutRail();
   }
@@ -3043,8 +3306,17 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     // 课程：点时间，视频跳过去；一步步的图翻页；截图看大图；顶栏跳到预习、学、复习
     const ts = x.closest('.ts');
     if (ts && window.getSelection().isCollapsed) { e.preventDefault(); openVideo(+ts.dataset.ts, ts); return; }
-    const sm = x.closest('[data-stmove], [data-stgo]');
-    if (sm) { const st = sm.closest('.st'); setStep(st, sm.dataset.stgo != null ? +sm.dataset.stgo : stepOf(st) + +sm.dataset.stmove); return; }
+    const sm = x.closest('[data-stmove], [data-stgo], [data-stplay], [data-streplay]');
+    if (sm) {
+      const st = sm.closest('.st');
+      if (st) {
+        stLast = st;
+        if (sm.hasAttribute('data-stplay')) togglePlay(st);
+        else if (sm.hasAttribute('data-streplay')) replayStep(st);
+        else setStep(st, sm.dataset.stgo != null ? +sm.dataset.stgo : stepOf(st) + +sm.dataset.stmove);
+      }
+      return;
+    }
     const zm = x.closest('img[data-zoom]');
     if (zm) { $('modal-title').textContent = zm.alt || '截图'; $('modal-body').innerHTML = '<img class="zoom" src="' + esc(zm.getAttribute('src')) + '" alt="">'; openModal(zm); return; }
     const pt = x.closest('[data-part]');
