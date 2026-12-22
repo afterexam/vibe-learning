@@ -2030,6 +2030,9 @@ function stripSvgProlog(src) {
 function checkAnswer(text) {
   const objs = [];
   let depth = 0, start = -1, inStr = false, escp = false, n = 0, repaired = false;
+  // 解析失败时各门禁全算未通过（和 validateAnswer 解析失败时的 gates 一致）
+  const failGates = { json_format: false, view_required: false, svg_root_and_viewbox: false, svg_size_limit: false, svg_balanced_tags: false, svg_forbidden_tags: false, svg_step_parity: false, svg_text_density: false };
+  const fail = (msg) => ({ ok: false, objs, error: msg, errors: [msg], gates: failGates, repaired });
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (inStr) {
@@ -2052,22 +2055,22 @@ function checkAnswer(text) {
         if (!o) {
           o = repairJson(fixEscapes(seg)) || repairJson(seg);
           if (o) repaired = true;
-          else return { error: '第 ' + n + ' 个 JSON 对象解析不了（' + String(err?.message || '').slice(0, 80) + '），多半是图里 SVG 的引号没转义' };
+          else return fail('第 ' + n + ' 个 JSON 对象解析不了（' + String(err?.message || '').slice(0, 80) + '），多半是图里 SVG 的引号没转义');
         }
-        if (!o || typeof o !== 'object' || Array.isArray(o)) return { error: '第 ' + n + ' 项不是 JSON 对象' };
-        if (typeof o.svg === 'string' && !/^<svg[\s>][\s\S]*<\/svg>\s*$/i.test(stripSvgProlog(o.svg))) return { error: '第 ' + n + ' 个对象的 svg 不是完整的 <svg>…</svg>' };
+        if (!o || typeof o !== 'object' || Array.isArray(o)) return fail('第 ' + n + ' 项不是 JSON 对象');
+        if (typeof o.svg === 'string' && !/^<svg[\s>][\s\S]*<\/svg>\s*$/i.test(stripSvgProlog(o.svg))) return fail('第 ' + n + ' 个对象的 svg 不是完整的 <svg>…</svg>');
         objs.push(o);
         start = -1;
       }
     }
   }
-  if (depth > 0) return { error: '最后一个 JSON 对象没写完（大括号没闭合），回答可能被截断了' };
-  if (!objs.length) return { error: '回答里没有一行 JSON（要照回答格式一行一个 JSON 对象）' };
+  if (depth > 0) return fail('最后一个 JSON 对象没写完（大括号没闭合），回答可能被截断了');
+  if (!objs.length) return fail('回答里没有一行 JSON（要照回答格式一行一个 JSON 对象）');
   const usable = objs.filter((o) => (o.t === 'text' && typeof o.md === 'string' && o.md.trim()) || (o.t === 'view' && typeof o.kind === 'string') || (o.t === 'saved' && typeof o.path === 'string'));
-  if (!usable.length) return { error: '回答里的 JSON 对象没有一个是 text 或 view' };
+  if (!usable.length) return fail('回答里的 JSON 对象没有一个是 text 或 view');
   const v = validateBlocks(objs, { requireView: true });
-  if (!v.ok) return { error: v.errors[0] };
-  return { objs, repaired };
+  if (!v.ok) return { ok: false, objs, error: v.errors[0], errors: v.errors, gates: v.gates, repaired };
+  return { ok: true, objs, errors: [], gates: v.gates, repaired };
 }
 async function customSubmit(req, res, dir) {
   const startedAt = Date.now();

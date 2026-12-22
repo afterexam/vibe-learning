@@ -42,7 +42,7 @@ test('checkAnswer accepts XML prolog and comments before <svg>', () => {
 });
 
 test('checkAnswer recovers bare newlines and LaTeX escapes with repairJson', () => {
-  const payload = '{"t":"text","md":"公式 $\\frac{1}{2}$ 和\n换行"}\n{"t":"view","kind":"draw","svg":"<?xml version="1.0"?>\n<svg viewBox="0 0 100 100"><text x="10" y="20">\\alpha</text></svg>"}';
+  const payload = '{"t":"text","md":"公式 $\\frac{1}{2}$ 和\n换行"}\n{"t":"view","kind":"draw","svg":"<?xml version="1.0"?>\n<svg viewBox="0 0 100 100"><rect x=\"5\" y=\"5\" width=\"20\" height=\"10\"/><text x="10" y="20">\\alpha</text></svg>"}';
   const r = checkAnswer(payload);
   assert.equal(r.error, undefined);
   assert.equal(r.repaired, true);
