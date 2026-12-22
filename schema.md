@@ -5,7 +5,7 @@
 | 文件 | 谁写 | 内容 |
 |---|---|---|
 | `profile.json` | 学习者（可选） | `{"learner": "学习者是谁、喜欢怎么学"}`，新开的项目都带上这段；没有就用默认的 |
-| `settings.json` | 学习者（可选） | `{"readAnywhere": true}`：页面上的 AI 能读这台电脑上所有的文件；`{"approvedSourceDirs": ["/Users/me/Projects/my-site"]}`：用户明确批准给 AI 通过 `--add-dir` 读取的目录列表。不写的话，默认只读得到项目自己的文件夹 |
+| `settings.json` | 学习者（可选） | `{"readAnywhere": true}`：页面上的 AI 能读这台电脑上所有的文件；`{"approvedSourceDirs": ["/Users/me/Projects/my-site"]}`：用户明确批准给 AI 通过 `--add-dir` 读取的目录列表；`{"videoDirs": ["/Users/me/Movies/courses"]}`（或环境变量 `VIBE_LEARNING_VIDEO_DIRS`）：明确允许 `/<slug>/video` 播放的额外视频目录列表（默认只允许项目自身目录内的视频文件）。不写的话，默认只读得到项目自己的文件夹 |
 | `server.log` | 服务 | 日志 |
 | `<slug>/topic.json` | 首页开项目时服务写，后台开题再补全 | 项目名、学习者、资料在哪、底稿、起步问题 |
 | `<slug>/data/qa/<id>.json` | 页面写 | 一次问答 |

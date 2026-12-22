@@ -13,7 +13,8 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { renderTopic, checkTopic, HERE } from './render.mjs';
-
+import { checkAnswer } from './serve.mjs';
+import { validateBlocks } from './visual-validator.mjs';
 const dir = path.resolve(process.argv[2] ?? '.');
 const lint = checkTopic(dir);
 for (const w of lint.warnings) console.warn('提醒：' + w);
@@ -21,6 +22,17 @@ if (lint.errors.length) {
   console.error('格式有问题：\n' + lint.errors.map((e) => '- ' + e).join('\n'));
   process.exit(1);
 }
+// 服务端 checkAnswer 回归：未转义 SVG 引号 + XML 声明都能通过并标记 repaired
+const caRes = checkAnswer('{"t":"view","kind":"draw","svg":"<?xml version="1.0"?><svg viewBox="0 0 200 80"><rect x="10" y="10" width="180" height="60"/></svg>"}');
+if (caRes.error || !caRes.repaired || !caRes.objs?.length) {
+  console.error('checkAnswer 没能修复带未转义引号与 XML 声明的 SVG：', caRes.error || caRes);
+  process.exit(1);
+}
+// 使用共享视觉校验器汇总项目内已保存问答的 SVG 质量门禁状态
+for (const qa of (() => { try { return fs.readdirSync(path.join(dir, 'data', 'qa')).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(fs.readFileSync(path.join(dir, 'data', 'qa', n), 'utf8'))).filter(Boolean); } catch { return []; } })()) {
+  if (!Array.isArray(qa.blocks) || qa.lesson) continue;
+  const vr = validateBlocks(qa.blocks, { requireView: false });
+  if (!vr.ok) for (const err of vr.errors) console.warn(`视觉校验提醒（${qa.id}）：${err}`);}
 // 页面从本机服务的 /_vendor/ 取开源库；这里用 file:// 打开，换成 vendor/ 的文件地址
 const pageHtml = renderTopic(dir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
 const chrome = process.env.CHROME || [
@@ -44,7 +56,10 @@ const fixture = {
     { t: 'text', md: '一句话回答，带 **加粗** 和 `代码`。' },
     // 自己画的图：带箭头 marker（id 会被改名）、一段混进来的脚本和外部图片（要被去掉）
     { t: 'view', kind: 'draw', title: '自己画的图', alt: '两个框，一个箭头', svg: '<svg viewBox="0 0 720 200" width="720" height="200"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--accent)"/></marker></defs><rect x="20" y="60" width="200" height="80" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="120" y="106" text-anchor="middle" font-size="16">你的电脑</text><line x1="220" y1="100" x2="480" y2="100" style="stroke:var(--accent);stroke-width:2" marker-end="url(#arrow)"/><rect x="480" y="60" width="220" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/><text x="590" y="106" text-anchor="middle" font-size="16">claude.ai</text><script>window.__BAD = 1</script><image href="http://example.com/x.png" x="0" y="0" width="10" height="10"/><rect onclick="window.__BAD = 2" x="0" y="0" width="5" height="5"/></svg>' },
-    { t: 'view', kind: 'tree', title: '组成', root: { name: '一个很长很长的根节点名字用来测试换行', note: '一句很长的说明文字，看看会不会把框撑破，再长一点再长一点', children: [{ name: '子一', note: '说明', mark: true }, { name: '子二', children: [{ name: '孙一' }, { name: '孙二' }] }] } },
+    // 带 BOM、XML 声明、注释、DOCTYPE 的 SVG，且包含多行 tspan 公式（em 和无单位 dy）与非法 foreignObject
+    { t: 'view', kind: 'draw', title: 'XML 声明与多行公式', alt: '带 XML 声明和多行公式的图', svg: '\uFEFF<?xml version="1.0" encoding="UTF-8"?>\n<!-- leading comment -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg viewBox="0 0 640 160"><rect x="20" y="20" width="600" height="120" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="320" y="54" text-anchor="middle" font-size="15" data-step="1" opacity="0.95"><tspan x="320" dy="0">质能关系</tspan><tspan x="320" dy="1.7em">$E = mc^2$</tspan><tspan x="320" dy="28">动量 $p = mv$</tspan></text><foreignObject x="0" y="0" width="10" height="10"><div class="bad-fo">x</div></foreignObject></svg>' },
+    // 回归样例：图形超出 viewBox 边界、静态图里两行文字重叠、带公式 foreignObject
+    { t: 'view', kind: 'draw', title: '边界自适应与防重叠', alt: '超出边界的框、公式和重叠的标签', svg: '<svg viewBox="0 0 420 120"><rect x="20" y="20" width="220" height="80" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="130" y="58" text-anchor="middle" font-size="14">重叠标签一</text><text x="130" y="60" text-anchor="middle" font-size="14">重叠标签二</text><text x="295" y="60" text-anchor="middle" font-size="14">$E = mc^2$</text><rect x="360" y="70" width="120" height="70" rx="8" style="fill:var(--sheet);stroke:var(--ink-3)"/><text x="420" y="110" text-anchor="middle" font-size="14">超界标签</text></svg>' },    { t: 'view', kind: 'tree', title: '组成', root: { name: '一个很长很长的根节点名字用来测试换行', note: '一句很长的说明文字，看看会不会把框撑破，再长一点再长一点', children: [{ name: '子一', note: '说明', mark: true }, { name: '子二', children: [{ name: '孙一' }, { name: '孙二' }] }] } },
     { t: 'view', kind: 'web', center: { name: '中心概念', note: '说明' }, links: ['contains', 'partOf', 'isa', 'needs', 'causes', 'contrast', 'extends', 'example'].map((rel, i) => ({ name: '相关概念 ' + (i + 1), rel, note: '一句说明' })) },
     { t: 'view', kind: 'flow', title: '时序图', actors: [{ id: 'a', name: '浏览器' }, { id: 'b', name: '家里的路由器' }, { id: 'c', name: '网站的服务器' }, { id: 'd', name: 'claude.ai' }], steps: [{ title: '交给路由器', body: '目的地不在家里的网络里，浏览器把请求交给路由器', from: 'a', to: 'b' }, { title: '查路由表', body: '按路由表决定下一站交给谁', at: 'b' }, { title: '加密发出', body: '一句比较长的说明文字，用来测试换行会不会把格子撑破，再长一点', from: 'b', to: 'c' }, { title: '再转一站', from: 'c', to: 'd' }, { title: '原路送回', body: '说明', from: 'd', to: 'a' }] },
     { t: 'view', kind: 'flow', steps: [{ title: '没有角色的第一步', body: '说明' }, { title: '第二步', body: '说明' }] },
@@ -62,9 +77,10 @@ const fixture = {
     { t: 'view', kind: 'steps', title: '一步步', alt: '两步', steps: [{ svg: '<svg viewBox="0 0 720 120"><rect x="20" y="20" width="200" height="80" rx="10" style="fill:var(--accent-soft)"/><text x="120" y="66" text-anchor="middle">第一步</text></svg>', md: '第一步的说明' }, { svg: '<svg viewBox="0 0 720 120"><rect x="260" y="20" width="200" height="80" rx="10" style="fill:var(--marker)"/><text x="360" y="66" text-anchor="middle">第二步</text></svg>', md: '第二步的说明，长一点，看看会不会撑出框。' }] },
     // 一张图分几页亮出来（页面上 AI 的回答用的）：底子一直在，data-step="2" 第 2 页起出来，"2-2" 只在第 2 页，"3" 第 3 页起
     { t: 'view', kind: 'steps', title: '一张图分几页亮', alt: '三页', steps: [{ md: '第一页只有底子' }, { md: '第二页多出一个框，外面亮一圈' }, { md: '第三页再多一个框，亮的那圈没了' }], svg: '<svg viewBox="0 0 720 120"><rect x="20" y="20" width="200" height="80" rx="10" style="fill:var(--accent-soft)"/><g data-step="2"><rect x="260" y="20" width="200" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/></g><rect data-step="2-2" x="255" y="15" width="210" height="90" rx="12" style="fill:none;stroke:var(--marker);stroke-width:4"/><g data-step="3"><rect x="500" y="20" width="200" height="80" rx="10" style="fill:var(--marker)"/></g></svg>' },
-    // 边讲边画：每页的话画在图里（data-say），上面不放说明；翻过去以后变淡
-    { t: 'view', kind: 'steps', title: '边讲边画', alt: '三页，话在图里', steps: [{ say: '第一页的话' }, { say: '第二页的话' }, { say: '第三页的话' }], svg: '<svg viewBox="0 0 600 120"><g data-say="1"><text x="20" y="30">第一页的话</text></g><g data-step="2"><rect x="300" y="40" width="120" height="30" rx="6" style="fill:var(--accent-soft)"/></g><g data-say="2"><text x="20" y="60">第二页的话</text></g><g data-say="3"><text x="20" y="90">第三页的话</text></g></svg>' },
-    { t: 'img', items: [{ src: 'media/样例.jpg', caption: '一张截图的说明，长一点看看换行' }, { src: 'media/样例二.jpg', caption: '第二张' }] },
+    // 边讲边画：每页的话画在图里（data-say），上面不放说明；翻过去以后变淡；第 2 页带同页重叠标签验证自动挪开
+    { t: 'view', kind: 'steps', title: '边讲边画', alt: '三页，话在图里', steps: [{ say: '第一页的话' }, { say: '第二页的话' }, { say: '第三页的话' }], svg: '<svg viewBox="0 0 600 120"><g data-say="1"><text x="20" y="30">第一页的话</text></g><g data-step="2"><rect x="300" y="34" width="160" height="44" rx="6" style="fill:var(--accent-soft)"/><text x="380" y="56" text-anchor="middle" font-size="13">同页标签一</text><text x="380" y="58" text-anchor="middle" font-size="13">同页标签二</text></g><g data-say="2"><text x="20" y="60">第二页的话</text></g><g data-say="3"><text x="20" y="90">第三页的话</text></g></svg>' },
+    // 动效编排：路径绘制（draw）、滑入（slide）、缩放（scale）、旋转（rotate）、脉动（pulse）、延迟（data-delay）、聚焦/淡化（data-focus）
+    { t: 'view', kind: 'steps', title: '动效编排', alt: '三页动效演示', steps: [{ md: '第一步：起点框' }, { md: '第二步：连线绘制，目标框滑入' }, { md: '第三步：结果放大并脉动，旧步骤变淡' }], svg: '<svg viewBox="0 0 600 140"><g data-focus="1"><rect x="20" y="40" width="120" height="60" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="80" y="75" text-anchor="middle">起点</text></g><path data-step="2" data-anim="draw" data-dur="400ms" d="M140 70 L240 70" style="fill:none;stroke:var(--accent);stroke-width:3"/><g data-step="2" data-anim="slide" data-from="left" data-delay="120ms" data-focus="dim"><rect x="240" y="40" width="120" height="60" rx="10" style="fill:var(--sheet);stroke:var(--accent)"/><text x="300" y="75" text-anchor="middle">处理</text></g><path data-step="3" data-anim="draw" d="M360 70 L450 70" style="fill:none;stroke:var(--ok);stroke-width:3"/><g data-step="3" data-anim="scale" data-delay="150ms"><rect x="450" y="40" width="120" height="60" rx="10" style="fill:var(--marker);stroke:var(--r-causes)"/><text x="510" y="75" text-anchor="middle">结果</text></g><circle data-step="3" data-anim="pulse" cx="560" cy="48" r="7" style="fill:var(--accent)"/></svg>' },    { t: 'img', items: [{ src: 'media/样例.jpg', caption: '一张截图的说明，长一点看看换行' }, { src: 'media/样例二.jpg', caption: '第二张' }] },
     { t: 'fold', kind: 'quiz', title: 'Q1　一道自测题，题目比较长，看看折起来的时候怎么换行', md: '答案。' },
   ],
 };
@@ -74,7 +90,8 @@ const notes = [
     blocks: [{ t: 'text', md: '备注卡片里的回答，一两句。' }, { t: 'view', kind: 'compare', items: [{ name: '方案一' }, { name: '方案二' }], rows: [{ aspect: '改了什么', values: ['一个网址', '两个端口'] }] }] },
   { id: 'zz-n2', at: '9999-01-03T00:00:00Z', q: '在备注里追问', thread: 'zz-t1', blocks: [{ t: 'text', md: '追问的回答。' }, { t: 'view', kind: 'flow', actors: [{ id: 'a', name: '浏览器' }, { id: 'b', name: '家里的路由器' }], steps: [{ title: '交给路由器', from: 'a', to: 'b' }, { title: '查路由表', at: 'b' }] },
     { t: 'view', kind: 'steps', title: '卡片里边讲边画', alt: '两页，话在图里', steps: [{ say: '卡片第一页' }, { say: '卡片第二页' }], svg: '<svg viewBox="0 0 300 80"><g data-say="1"><text x="10" y="30">卡片第一页</text></g><g data-say="2"><text x="10" y="60">卡片第二页</text></g></svg>' }] },
-  { id: 'zz-n3', at: '9999-01-04T00:00:00Z', q: '备注的备注', thread: 'zz-t2', anchor: { qa: 'zz-n1', start: 0, end: 4, text: '备注卡片' }, blocks: [{ t: 'text', md: '更深一层。' }] },
+  { id: 'zz-n3', at: '9999-01-04T00:00:00Z', q: '备注的备注', thread: 'zz-t2', anchor: { qa: 'zz-n1', start: 0, end: 4, text: '备注卡片' }, blocks: [{ t: 'text', md: '更深一层。' },
+    { t: 'view', kind: 'draw', title: '高图预览', alt: '竖长图', svg: '<svg viewBox="0 0 300 420"><rect x="30" y="20" width="240" height="100" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="150" y="75" text-anchor="middle" font-size="14">顶部节点</text><line x1="150" y1="120" x2="150" y2="280" style="stroke:var(--accent);stroke-width:2"/><rect x="30" y="280" width="240" height="120" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/><text x="150" y="345" text-anchor="middle" font-size="14">底部节点</text></svg>' }] },
 ];
 // 一页复述：复述的是样例回答，第一个回答画了两张图（第二张收进了思维模型），后面追问过一次
 const tinySvg = (label) => '<svg viewBox="0 0 720 160"><rect x="20" y="40" width="300" height="80" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="170" y="86" text-anchor="middle" font-size="16">' + label + '</text></svg>';
@@ -125,11 +142,75 @@ const runner = `<script>
     const box = document.getElementById('stream-scroll');
     if (box.scrollWidth > box.clientWidth + 2) out.push({ where: '学习流', kind: '横向溢出', detail: '内容宽 ' + box.scrollWidth + '，可见宽 ' + box.clientWidth });
     if (where === '学习流') for (const k of ${JSON.stringify(KINDS)}) if (!document.querySelector('#stream .v-' + k)) out.push({ where, kind: '图没画出来', detail: k });
+    function checkSvgGeometry(svg, fig, whereLabel) {
+      const svgRect = svg.getBoundingClientRect();
+      if (svgRect.width <= 0 || svgRect.height <= 0) return;
+      const figRect = fig.getBoundingClientRect();
+      const vbRaw = (svg.getAttribute('viewBox') || '').trim().split(/[\\s,]+/).map(Number);
+      const hasVb = vbRaw.length === 4 && vbRaw.every((n) => Number.isFinite(n)) && vbRaw[2] > 0 && vbRaw[3] > 0;
+      if (!hasVb) {
+        out.push({ where: whereLabel, kind: 'SVG 缺少合法 viewBox', detail: text(fig) });
+        return;
+      }
+      const [minX, minY, vbW, vbH] = vbRaw;
+      const svgCTM = svg.getScreenCTM && svg.getScreenCTM();
+      const invSvgCTM = svgCTM ? svgCTM.inverse() : null;
+      const boxes = [];
+      for (const t of svg.querySelectorAll('text')) {
+        const tcs = getComputedStyle(t);
+        if (tcs.display === 'none' || tcs.visibility === 'hidden' || parseFloat(tcs.opacity) === 0) continue;
+        const label = text(t);
+        if (!label) continue;
+        let bb;
+        try { bb = t.getBBox(); } catch { continue; }
+        if (!bb || bb.width <= 0 || bb.height <= 0) continue;
+        let left = bb.x, top = bb.y, right = bb.x + bb.width, bottom = bb.y + bb.height;
+        const tCTM = t.getScreenCTM && t.getScreenCTM();
+        if (invSvgCTM && tCTM) {
+          const m = invSvgCTM.multiply(tCTM);
+          const pts = [
+            [bb.x, bb.y],
+            [bb.x + bb.width, bb.y],
+            [bb.x, bb.y + bb.height],
+            [bb.x + bb.width, bb.y + bb.height],
+          ].map(([px, py]) => ({ x: m.a * px + m.c * py + m.e, y: m.b * px + m.d * py + m.f }));
+          left = Math.min(...pts.map((p) => p.x));
+          right = Math.max(...pts.map((p) => p.x));
+          top = Math.min(...pts.map((p) => p.y));
+          bottom = Math.max(...pts.map((p) => p.y));
+        }
+        if (left < minX - 2 || top < minY - 2 || right > minX + vbW + 2 || bottom > minY + vbH + 2) {
+          out.push({ where: whereLabel, kind: 'SVG 文字超出 viewBox', detail: '「' + label + '」超出 viewBox(' + minX + ',' + minY + ',' + vbW + ',' + vbH + ')' });
+        }
+        const tr = t.getBoundingClientRect();
+        if (tr.width > 0 && tr.height > 0 && (tr.left < figRect.left - 2 || tr.right > figRect.right + 2 || tr.top < figRect.top - 2 || tr.bottom > figRect.bottom + 2)) {
+          out.push({ where: whereLabel, kind: 'SVG 文字超出图框', detail: '「' + label + '」超出 .view-fig' });
+        }
+        boxes.push({ label, left, top, right, bottom });
+      }
+      for (let ai = 0; ai < boxes.length; ai++) {
+        const a = boxes[ai];
+        const areaA = (a.right - a.left) * (a.bottom - a.top);
+        for (let bi = ai + 1; bi < boxes.length; bi++) {
+          const b = boxes[bi];
+          const ovW = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const ovH = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (ovW > 2 && ovH > 2) {
+            const areaB = (b.right - b.left) * (b.bottom - b.top);
+            const minArea = Math.min(areaA, areaB);
+            if (minArea > 0 && (ovW * ovH) / minArea > 0.12) {
+              out.push({ where: whereLabel, kind: 'SVG 文字重叠', detail: '「' + a.label + '」与「' + b.label + '」重叠' });
+            }
+          }
+        }
+      }
+    }
     for (const fig of document.querySelectorAll('#stream .view-fig')) {
       if (fig.scrollWidth > fig.clientWidth + 2) out.push({ where: '学习流', kind: '图比回答区宽', detail: name(fig) + '「' + text(fig) + '」' });
+      for (const svg of fig.querySelectorAll('svg')) checkSvgGeometry(svg, fig, where);
       for (const el of fig.querySelectorAll('*')) {
         const cs = getComputedStyle(el);
-        // SVG 里的文字没有 CSS 的框，浏览器报的 scrollWidth 不可靠（同样的图，页面别处一改它就变）；这里只查 HTML 的字
+        // SVG 节点已由上面的 checkSvgGeometry 通过 getBBox / getBoundingClientRect 检查；这里只查 HTML 节点的 scrollWidth
         if (el instanceof SVGElement || cs.display === 'none' || cs.overflowX !== 'visible' || el.closest('pre') || el.closest('.katex')) continue;
         if (el.scrollWidth > el.clientWidth + 2 && el.clientWidth > 0 && /\\S/.test(el.textContent || '')) out.push({ where: '学习流', kind: '文字撑出了框', detail: name(el) + '「' + text(el) + '」' });
       }
@@ -150,10 +231,62 @@ const runner = `<script>
       }
       if (!sq.querySelector('.sq-arr')) out.push({ where: '学习流', kind: '时序图没画出箭头', detail: '' });
     }
-    for (const svg of document.querySelectorAll('#stream .dw svg')) {
-      if (svg.querySelector('script, image, foreignObject, [onclick]')) out.push({ where, kind: '画的图里脚本或外部资源没去掉', detail: '' });
+    const checkSvgOverlap = (svg, whereLabel) => {
+      const boxes = [];
+      for (const el of svg.querySelectorAll('text, foreignObject.vlm-fo')) {
+        if (el.closest('defs, clipPath, mask, pattern, marker, symbol, .st-off')) continue;
+        if (el.tagName.toLowerCase() === 'text' && !(el.textContent || '').trim()) continue;
+        if (getComputedStyle(el).display === 'none' || getComputedStyle(el).visibility === 'hidden') continue;
+        const r = el.tagName.toLowerCase() === 'foreignobject' ? (el.querySelector('.vlm') || el).getBoundingClientRect() : el.getBoundingClientRect();
+        if (r.width > 1 && r.height > 1) boxes.push({ r, t: text(el) });
+      }
+      for (let a = 0; a < boxes.length; a++) {
+        for (let b = a + 1; b < boxes.length; b++) {
+          const ox = Math.min(boxes[a].r.right, boxes[b].r.right) - Math.max(boxes[a].r.left, boxes[b].r.left);
+          const oy = Math.min(boxes[a].r.bottom, boxes[b].r.bottom) - Math.max(boxes[a].r.top, boxes[b].r.top);
+          if (ox > 2 && oy > 2) out.push({ where: whereLabel, kind: '画的图里文字重叠', detail: boxes[a].t + ' 与 ' + boxes[b].t });
+        }
+      }
+    };
+    for (const svg of document.querySelectorAll('#stream .dw > svg')) {      if (svg.querySelector('script, image, foreignObject:not(.vlm-fo), [onclick]')) out.push({ where, kind: '画的图里脚本或外部资源没去掉', detail: '' });
       for (const m of svg.querySelectorAll('[marker-end]')) { const id = (m.getAttribute('marker-end').match(/#([^)]+)/) || [])[1]; if (!id || !svg.querySelector('[id="' + id + '"]')) out.push({ where, kind: '画的图里箭头找不到', detail: id || '' }); }
-      if (svg.getBoundingClientRect().width > svg.closest('.view-fig').getBoundingClientRect().width + 2) out.push({ where, kind: '画的图比回答区宽', detail: '' });
+      const dw = svg.closest('.dw');
+      const fig = svg.closest('.view-fig');
+      if (dw && fig && dw.getBoundingClientRect().width > fig.getBoundingClientRect().width + 2) out.push({ where, kind: '画的图比回答区宽', detail: '' });
+      if (getComputedStyle(svg).overflow !== 'hidden') out.push({ where, kind: '画的图未隐藏溢出', detail: getComputedStyle(svg).overflow });
+      if (svg.closest('.st-frame:not(.on)')) continue;
+      const sr = svg.getBoundingClientRect();
+      if (sr.width < 1 || sr.height < 1) continue;
+      const collapsedCard = svg.closest('.card:not(.on)');
+      if (collapsedCard) {
+        const cb = svg.closest('.card-body');
+        if (cb) {
+          const cbr = cb.getBoundingClientRect();
+          if (sr.top < cbr.bottom - 2 && sr.bottom > cbr.bottom + 2) out.push({ where, kind: '折叠卡片里的图被裁切', detail: Math.round(sr.bottom) + ' > ' + Math.round(cbr.bottom) });
+        }
+      } else {
+        const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+        if (vb.length === 4 && vb[2] > 0 && vb[3] > 0) {
+          const scale = Math.min(sr.width / vb[2], sr.height / vb[3]);
+          for (const t of svg.querySelectorAll('text')) {
+            if (t.closest('defs, clipPath, mask, pattern, marker, symbol, .st-off') || !(t.textContent || '').trim()) continue;
+            const fs = (parseFloat(t.getAttribute('font-size')) || parseFloat(getComputedStyle(t).fontSize) || 14) * scale;
+            if (fs < 10.8) out.push({ where, kind: '画的图里字号缩得太小', detail: text(t) + ' ' + fs.toFixed(1) + 'px' });
+          }
+        }
+      }
+      for (const el of svg.querySelectorAll('path, rect, circle, ellipse, line, polyline, polygon, text, foreignObject.vlm-fo')) {
+        if (el.closest('defs, clipPath, mask, pattern, marker, symbol, .st-off')) continue;
+        if (el.tagName.toLowerCase() === 'text' && !(el.textContent || '').trim()) continue;
+        if (getComputedStyle(el).display === 'none' || getComputedStyle(el).visibility === 'hidden') continue;
+        const r = el.tagName.toLowerCase() === 'foreignobject' ? (el.querySelector('.vlm') || el).getBoundingClientRect() : el.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) continue;
+        if (r.left < sr.left - 2 || r.right > sr.right + 2 || r.top < sr.top - 2 || r.bottom > sr.bottom + 2) {
+          out.push({ where, kind: '画的图里元素超出边界', detail: name(el) + '「' + text(el) + '」' });
+          break;
+        }
+      }
+      checkSvgOverlap(svg, where);
     }
     if (window.__BAD) out.push({ where, kind: '画的图里的脚本跑起来了', detail: '' });
     pageScroll(where);
@@ -190,7 +323,7 @@ const runner = `<script>
   const lessonStep = () => document.querySelector('#main .qa.lesson .st[data-key]');
   // 一张图分几页亮出来：标着 2、2-2、3 的三样东西各亮没亮
   const layer = () => sample().querySelector('.st.layer');
-  const layerShown = (st) => ['2', '2-2', '3'].map((v) => { const el = st.querySelector('.st-pic [data-step="' + v + '"]'); return el && getComputedStyle(el).visibility !== 'hidden' ? '亮' : '暗'; }).join('');
+  const layerShown = (st) => ['2', '2-2', '3'].map((v) => { const el = st.querySelector('.st-pic [data-step="' + v + '"]'); return el && !el.classList.contains('st-off') && getComputedStyle(el).visibility !== 'hidden' ? '亮' : '暗'; }).join('');
   // 边讲边画的图（正文里的、侧栏卡片里的）翻到第几页
   const cardSays = () => document.querySelector('#rail .card[data-t="zz-t1"] .st.says');
   const pageOf = (st) => (st ? [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on')) : -1);
@@ -201,6 +334,52 @@ const runner = `<script>
   };
   const steps = [
     () => checkStream(),
+    () => {
+      // XML 声明 SVG + 多行 tspan 公式回归检查
+      const fig = [...sample().querySelectorAll('.view-fig.v-draw')].find((f) => (f.querySelector('.vt')?.textContent || '').trim() === 'XML 声明与多行公式');
+      const svg = fig && fig.querySelector('.dw > svg');
+      if (!svg) { out.push({ where: 'XML 声明 SVG', kind: '带 XML 声明和注释的 SVG 被丢掉了', detail: '' }); return; }
+      if (svg.querySelector('.bad-fo')) out.push({ where: 'XML 声明 SVG', kind: '原始 foreignObject 没有被过滤掉', detail: '' });
+      const fos = [...svg.querySelectorAll('foreignObject.vlm-fo')];
+      if (fos.length !== 2) out.push({ where: '多行 tspan 公式', kind: '多行 tspan 里的公式没有全部渲染', detail: '期望 2 个，实际 ' + fos.length });
+      for (const fo of fos) {
+        if (!fo.querySelector('.katex')) out.push({ where: '多行 tspan 公式', kind: 'foreignObject 里没有 KaTeX 公式', detail: fo.textContent || '' });
+        if (fo.getAttribute('data-step') !== '1' || fo.getAttribute('opacity') !== '0.95') out.push({ where: '多行 tspan 公式', kind: 'data-step 或 opacity 属性丢失', detail: '' });
+      }
+      if (fos.length === 2 && parseFloat(fos[1].getAttribute('y')) <= parseFloat(fos[0].getAttribute('y'))) out.push({ where: '多行 tspan 公式', kind: '两行公式的纵向位置没错开', detail: fos.map((f) => f.getAttribute('y')).join(' / ') });
+      const leftText = [...svg.querySelectorAll('text')].map((t) => t.textContent || '').join('');
+      if (/\\$[^$]+\\$/.test(leftText)) out.push({ where: '多行 tspan 公式', kind: '仍有未渲染的原始 $...$ 公式', detail: leftText });
+      if (!leftText.includes('质能关系')) out.push({ where: '多行 tspan 公式', kind: '非公式的 tspan 行丢失了', detail: leftText });
+    },
+    () => {
+      // liveChanged 增量更新 + 坏 JSON 块提示回归检查
+      const T = window.__VL_TEST;
+      if (!T) { out.push({ where: 'liveChanged', kind: '缺少测试钩子', detail: '' }); return; }
+      T.setLive({ id: 'zz-live', q: '实时图测试', thread: '', elapsed: 1000, text: '{"t":"text","md":"开始"}' });
+      const stepSvg = '<svg viewBox="0 0 400 120"><rect x="10" y="10" width="120" height="50"/><text x="70" y="40" text-anchor="middle">$a^2+b^2=c^2$</text><g data-step="2"><rect x="200" y="10" width="120" height="50"/></g></svg>';
+      const stepObj = JSON.stringify({ t: 'view', kind: 'steps', title: '实时分步图', steps: [{ md: '第一步' }, { md: '第二步' }], svg: stepSvg });
+      // 同一个 id 再次更新，走 liveChanged 的 el.innerHTML = liveInner(L) 快路径
+      T.setLive({ id: 'zz-live', q: '实时图测试', thread: '', elapsed: 2000, text: '{"t":"text","md":"开始"}\\n' + stepObj });
+      const liveEl = document.getElementById('live');
+      const liveSvg = liveEl && liveEl.querySelector('.dw > svg');
+      if (!liveSvg || liveSvg.dataset.fixed !== '1') out.push({ where: 'liveChanged', kind: '增量更新没有执行 fixDrawings', detail: '' });
+      if (!liveEl || !liveEl.querySelector('.vlm-fo .katex')) out.push({ where: 'liveChanged', kind: '增量更新没有渲染 SVG 里的公式', detail: '' });
+      const step2 = liveEl && liveEl.querySelector('.st.layer .st-pic [data-step="2"]');
+      if (!step2 || getComputedStyle(step2).visibility !== 'hidden') out.push({ where: 'liveChanged', kind: '增量更新没有执行 applySteps 隐藏第 2 步图层', detail: '' });
+      // 未转义引号可修复 + 未闭合流式尾巴不应误报 drop-warn
+      const unescapedSvg = '{"t":"view","kind":"draw","svg":"<svg viewBox="0 0 200 60"><text x="10" y="30">OK</text></svg>"}\\n{"t":"text","md":"还在写';
+      T.setLive({ id: 'zz-live', q: '实时图测试', thread: '', elapsed: 3000, text: unescapedSvg });
+      if (!document.querySelector('#live .dw > svg')) out.push({ where: 'scan', kind: '未转义 SVG 引号没有通过 fixQuotes 恢复', detail: '' });
+      if (document.querySelector('#live .drop-warn')) out.push({ where: 'scan', kind: '未闭合流式尾巴误报了丢块提示', detail: '' });
+      // 无法修复的坏 JSON 块应显示提示
+      T.setLive({ id: 'zz-live', q: '实时图测试', thread: '', elapsed: 4000, text: '{not valid json}\\n{"t":"text","md":"正常内容"}' });
+      if (!document.querySelector('#live .drop-warn')) out.push({ where: 'scan', kind: '无法修复的坏 JSON 块没有显示丢块提示', detail: '' });
+      const pHtmlBad = T.pendingInner({ qid: 'zz-p1', text: '{not valid json}\\n{"t":"text","md":"正常"}', started: Date.now() });
+      if (!pHtmlBad.includes('drop-warn')) out.push({ where: 'pendingInner', kind: 'pendingInner 没有显示坏 JSON 块提示', detail: '' });
+      const pHtmlTail = T.pendingInner({ qid: 'zz-p2', text: '{"t":"text","md":"还没写完', started: Date.now() });
+      if (pHtmlTail.includes('drop-warn')) out.push({ where: 'pendingInner', kind: 'pendingInner 对未闭合流式尾巴误报了提示', detail: '' });
+      T.setLive(null);
+    },
     () => {
       // 一张图分几页亮出来：只有一张图；第一页只有底子，翻一页多一样，只在第 2 页的那圈到第 3 页藏起来；最后停在第 2 页，看重画后还在不在
       const st = layer();
@@ -226,12 +405,55 @@ const runner = `<script>
       for (let k = 0; k < 3; k++) {
         if (k) st.querySelector('[data-stmove="1"]').click();
         if (said() !== want[k]) out.push({ where: '边讲边画', kind: '第 ' + (k + 1) + ' 页的话不对', detail: '应该' + want[k] + '，实际' + said() });
+        const picSvg = st.querySelector('.st-pic .dw > svg');
+        if (picSvg) {
+          const boxes = [...picSvg.querySelectorAll('text, foreignObject.vlm-fo')]
+            .filter((el) => !el.closest('defs, .st-off') && (el.tagName.toLowerCase() !== 'text' || (el.textContent || '').trim()) && getComputedStyle(el).visibility !== 'hidden')
+            .map((el) => ({ r: el.tagName.toLowerCase() === 'foreignobject' ? (el.querySelector('.vlm') || el).getBoundingClientRect() : el.getBoundingClientRect(), t: text(el) }))
+            .filter((x) => x.r.width > 1 && x.r.height > 1);
+          for (let a = 0; a < boxes.length; a++) {
+            for (let b = a + 1; b < boxes.length; b++) {
+              const ox = Math.min(boxes[a].r.right, boxes[b].r.right) - Math.max(boxes[a].r.left, boxes[b].r.left);
+              const oy = Math.min(boxes[a].r.bottom, boxes[b].r.bottom) - Math.max(boxes[a].r.top, boxes[b].r.top);
+              if (ox > 2 && oy > 2) out.push({ where: '边讲边画', kind: '第 ' + (k + 1) + ' 页同页文字重叠', detail: boxes[a].t + ' 与 ' + boxes[b].t });
+            }
+          }
+        }
       }
       // 停在第 2 页，侧栏卡片里的那张也翻到第 2 页：看重画（标记、点「问 Claude」）后还在不在
       st.querySelector('[data-stgo="1"]').click();
       const cst = cardSays();
       if (!cst) out.push({ where: '边讲边画', kind: '侧栏卡片里的一步步的图没画出来', detail: '' });
       else cst.querySelector('[data-stgo="1"]').click();
+    },
+    () => {
+      // 动效编排：data-anim="draw" 量路径长度、data-from/data-delay 写进 CSS 变量、data-focus 切换高亮和淡化、播放/暂停/重播按钮可用
+      const fig = [...sample().querySelectorAll('.v-steps')].find((f) => (f.querySelector('.vt')?.textContent || '').trim() === '动效编排');
+      const st = fig && fig.querySelector('.st.layer');
+      if (!st) { out.push({ where: '动效编排', kind: '没画出来', detail: '' }); return; }
+      const p2 = st.querySelector('path[data-step="2"][data-anim="draw"]');
+      const g2 = st.querySelector('g[data-step="2"][data-anim="slide"]');
+      const f1 = st.querySelector('g[data-focus="1"]');
+      const pulse = st.querySelector('[data-anim="pulse"]');
+      if (!p2 || !p2.classList.contains('st-draw') || !(parseFloat(p2.style.getPropertyValue('--st-len')) > 0)) out.push({ where: '动效编排', kind: 'draw 路径没量出长度', detail: p2 ? p2.style.getPropertyValue('--st-len') : '缺元素' });
+      if (!g2 || g2.style.getPropertyValue('--st-dx') !== '-24px' || g2.style.getPropertyValue('--st-delay') !== '120ms') out.push({ where: '动效编排', kind: 'slide/delay 参数没生效', detail: g2 ? g2.style.getPropertyValue('--st-dx') + '/' + g2.style.getPropertyValue('--st-delay') : '缺元素' });
+      if (!f1 || !f1.classList.contains('st-focus')) out.push({ where: '动效编排', kind: '第 1 页聚焦没高亮', detail: '' });
+      st.querySelector('[data-stmove="1"]').click();
+      if (p2 && p2.classList.contains('st-off')) out.push({ where: '动效编排', kind: '翻到第 2 页后 draw 路径还藏着', detail: '' });
+      if (f1 && !f1.classList.contains('st-dim')) out.push({ where: '动效编排', kind: '翻到第 2 页后旧聚焦没变淡', detail: '' });
+      st.querySelector('[data-stmove="1"]').click();
+      if (g2 && !g2.classList.contains('st-dim')) out.push({ where: '动效编排', kind: '翻到第 3 页后 data-focus="dim" 没变淡', detail: '' });
+      if (pulse && !pulse.classList.contains('st-pulse-on')) out.push({ where: '动效编排', kind: '第 3 页 pulse 没激活', detail: '' });
+      const playBtn = st.querySelector('[data-stplay]');
+      const replayBtn = st.querySelector('[data-streplay]');
+      if (!playBtn || !replayBtn) { out.push({ where: '动效编排', kind: '缺少播放或重播按钮', detail: '' }); return; }
+      replayBtn.click();
+      playBtn.click();
+      if (!st.classList.contains('playing') || playBtn.getAttribute('aria-pressed') !== 'true') out.push({ where: '动效编排', kind: '点播放没进入播放状态', detail: '' });
+      playBtn.click();
+      if (st.classList.contains('playing') || playBtn.getAttribute('aria-pressed') !== 'false') out.push({ where: '动效编排', kind: '点暂停没停下', detail: '' });
+      st.querySelector('[data-stgo="0"]').click();
+      if (p2 && !p2.classList.contains('st-off')) out.push({ where: '动效编排', kind: '退回第 1 页后 draw 路径没重置', detail: '' });
     },
     () => {
       // 一步步的图：「下一步」翻到第二张，「上一步」在第一张时藏着
@@ -695,7 +917,7 @@ let total = 0;
 for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000'], ['大屏', '2048,1100'], ['手机', '390,844']]) {
   let dom = '';
   try {
-    dom = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, '--virtual-time-budget=20000', '--dump-dom', 'file://' + file],
+    dom = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, '--virtual-time-budget=25000', '--dump-dom', 'file://' + file],
       { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 120000 });
   } catch (e) {
     console.error(`${label}：Chrome 没跑完（${e.message.split('\n')[0]}）`);
