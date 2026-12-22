@@ -10,6 +10,7 @@
 // 它能上网查；默认只读得到这个项目的文件夹和用户明确批准的目录（approvedSourceDirs，数据目录的 settings.json 里
 // readAnywhere 为 true 时，整台电脑都读得到）；只能往这个项目的 files/ 里写，不能运行命令。
 import http from 'node:http';
+import net from 'node:net';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -21,8 +22,14 @@ import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopic, codeRev, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, crumb, inRequest, routeOf, count, head, tail, hostOf } from './sentry.mjs';
 
+const SELF = fileURLToPath(import.meta.url);
+const IS_MAIN = (() => {
+  if (!process.argv[1]) return false;
+  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(SELF); } catch { return path.resolve(process.argv[1]) === SELF; }
+})();
+
 // 报错上报：只在前台跑服务（run）且设了 SENTRY_DSN 时才加载 @sentry/node；没设或没装这个包都照常启动
-if (process.argv[2] === 'run') await initSentry({ here: HERE });
+if (IS_MAIN && process.argv[2] === 'run') await initSentry({ here: HERE });
 
 // 数据目录和端口：环境变量 VIBE_LEARNING_HOME、VIBE_LEARNING_PORT 可以换（VISUAL_LEARNING_* 是旧名字，也认）
 const ROOT = process.env.VIBE_LEARNING_HOME || process.env.VISUAL_LEARNING_HOME || path.join(os.homedir(), '.vibe-learning');
@@ -33,10 +40,13 @@ const BASE = `http://${HOST}:${PORT}`;
 // VIBE_LEARNING_PUBLIC_HOST 设对外的域名（不带协议）。这时页面走 https，访问控制交给前面的代理（比如带口令的私有端口）
 const LISTEN = process.env.VIBE_LEARNING_LISTEN || HOST;
 const PUBLIC_HOST = String(process.env.VIBE_LEARNING_PUBLIC_HOST || '').trim().toLowerCase();
+// 可信代理列表（逗号分隔 IP 或 CIDR，默认空：不信任任何代理头，直接用 TCP 对端地址）
+const TRUSTED_PROXIES = String(process.env.VIBE_LEARNING_TRUSTED_PROXIES || '').trim();
+// 仅在显式启用且对端属于可信代理时，才采信 CF-Connecting-IP
+const TRUST_CLOUDFLARE = /^(1|true|yes|on)$/i.test(String(process.env.VIBE_LEARNING_TRUST_CLOUDFLARE || '').trim());
 const ALLOWED_HOSTS = [`${HOST}:${PORT}`, `localhost:${PORT}`, ...(PUBLIC_HOST ? [PUBLIC_HOST] : [])];
 const ALLOWED_ORIGINS = [`http://${HOST}:${PORT}`, `http://localhost:${PORT}`, ...(PUBLIC_HOST ? ['https://' + PUBLIC_HOST] : [])];
 const LOG_FILE = path.join(ROOT, 'server.log');
-const SELF = fileURLToPath(import.meta.url);
 const APP = 'vibe-learning';
 // 旧版本的服务也认，好把它换掉
 const OLD_APPS = ['visual-learning'];
@@ -51,10 +61,12 @@ const MAX_FILE = 512 * 1024;
 const DEFAULT_LEARNER = '没有特别说明。当他从零学起：讲真概念、真术语，每个术语紧跟一句大白话；图上的字写成完整的话，不用暗号式的缩写。';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const cmd = process.argv[2] ?? '';
-if (cmd === 'run') serve();
-else if (cmd === 'stop') await stop();
-else await open(cmd);
+if (IS_MAIN) {
+  const cmd = process.argv[2] ?? '';
+  if (cmd === 'run') serve();
+  else if (cmd === 'stop') await stop();
+  else await open(cmd);
+}
 
 // ---------- 命令 ----------
 async function status() {
@@ -1256,7 +1268,10 @@ const PW_FILE = path.join(ROOT, 'password-hash');
 const SECRET_FILE = path.join(ROOT, 'session-secret');
 const COOKIE = 'vl_session';
 const SESSION_MS = 30 * 24 * 3600 * 1000;
-const LOGIN_FAILS = new Map(); // ip -> 最近一分钟内登录失败的时间
+const LOGIN_FAIL_WINDOW_MS = 60_000;
+const LOGIN_FAIL_MAX_PER_IP = 5;
+const LOGIN_FAIL_MAX_KEYS = 5000;
+const LOGIN_FAIL_GLOBAL_MAX = 100;
 let PW_WARNED = 0;
 async function pwHashAsync() {
   const e = String(process.env.VIBE_LEARNING_PASSWORD_HASH || '').trim();
@@ -1308,15 +1323,160 @@ function readCookie(req, name) {
   }
   return '';
 }
-// 走 Cloudflare 隧道或 nginx 进来时，真正的来源在 CF-Connecting-IP / X-Forwarded-For
-const clientIp = (req) => String(req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0] || req.socket.remoteAddress || '').trim();
-function tooManyFails(ip) {
-  const now = Date.now();
-  const a = (LOGIN_FAILS.get(ip) || []).filter((t) => now - t < 60000);
-  if (a.length) LOGIN_FAILS.set(ip, a); else LOGIN_FAILS.delete(ip);
-  if (LOGIN_FAILS.size > 5000) LOGIN_FAILS.clear();
-  return a.length >= 5;
+// 规范化 IP 地址：去掉 IPv6 zone id，并把 IPv4 映射的 IPv6（如 ::ffff:127.0.0.1）还原成 IPv4；非法地址返回空串
+export function normalizeIp(raw) {
+  let s = String(raw ?? '').trim().toLowerCase();
+  if (!s) return '';
+  const zone = s.indexOf('%');
+  if (zone !== -1) s = s.slice(0, zone);
+  const mDot = /^(?:::ffff:|(?:0{1,4}:){5}ffff:)(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (mDot) return net.isIP(mDot[1]) === 4 ? mDot[1] : '';
+  const mHex = /^(?:::ffff:|(?:0{1,4}:){5}ffff:)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(s);
+  if (mHex) {
+    const hi = parseInt(mHex[1], 16);
+    const lo = parseInt(mHex[2], 16);
+    return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+  }
+  return net.isIP(s) ? s : '';
 }
+export function parseTrustedProxies(spec) {
+  const bl = new net.BlockList();
+  let count = 0;
+  for (const token of String(spec ?? '').split(',')) {
+    const entry = token.trim();
+    if (!entry) continue;
+    if (entry.includes('/')) {
+      const parts = entry.split('/');
+      if (parts.length !== 2 || !/^\d+$/.test(parts[1])) continue;
+      const addr = normalizeIp(parts[0]);
+      const family = net.isIP(addr);
+      const prefix = Number(parts[1]);
+      if (family === 4 && prefix >= 0 && prefix <= 32) { bl.addSubnet(addr, prefix, 'ipv4'); count++; }
+      else if (family === 6 && prefix >= 0 && prefix <= 128) { bl.addSubnet(addr, prefix, 'ipv6'); count++; }
+    } else {
+      const addr = normalizeIp(entry);
+      const family = net.isIP(addr);
+      if (family === 4) { bl.addAddress(addr, 'ipv4'); count++; }
+      else if (family === 6) { bl.addAddress(addr, 'ipv6'); count++; }
+    }
+  }
+  return {
+    count,
+    matches(ip) {
+      if (!count) return false;
+      const norm = normalizeIp(ip);
+      const family = net.isIP(norm);
+      return family ? bl.check(norm, family === 4 ? 'ipv4' : 'ipv6') : false;
+    },
+  };
+}
+// 仅当 TCP 对端匹配可信代理列表时才解析代理头：
+// - 显式开启 Cloudflare 模式时采信合法的 CF-Connecting-IP
+// - 否则从右向左解析 X-Forwarded-For，取最右侧的非可信跳点；格式异常时安全回退到对端地址
+export function createClientIpResolver({ trustedProxies = '', trustCloudflare = false } = {}) {
+  const proxies = parseTrustedProxies(trustedProxies);
+  return function resolveClientIp(req) {
+    const rawPeer = String(req?.socket?.remoteAddress || '').trim();
+    const peer = normalizeIp(rawPeer) || rawPeer;
+    if (!peer || !proxies.matches(peer)) return peer;
+
+    if (trustCloudflare) {
+      const cfHeader = req.headers?.['cf-connecting-ip'];
+      const cfRaw = Array.isArray(cfHeader) ? cfHeader[0] : cfHeader;
+      const cfIp = normalizeIp(cfRaw);
+      if (cfIp) return cfIp;
+    }
+
+    const xffHeader = req.headers?.['x-forwarded-for'];
+    if (xffHeader) {
+      const rawList = Array.isArray(xffHeader) ? xffHeader.join(',') : String(xffHeader);
+      const parts = rawList.split(',').map((s) => s.trim());
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const ip = normalizeIp(parts[i]);
+        if (!ip) return peer;
+        if (!proxies.matches(ip)) return ip;
+      }
+    }
+    return peer;
+  };
+}
+// 有界登录失败限流：优先清理过期键，超限时只淘汰最旧条目（优先保留已锁定的键），并叠加全局失败上限
+export function createLoginRateLimiter({
+  windowMs = LOGIN_FAIL_WINDOW_MS,
+  maxFailsPerIp = LOGIN_FAIL_MAX_PER_IP,
+  maxKeys = LOGIN_FAIL_MAX_KEYS,
+  globalMaxFails = LOGIN_FAIL_GLOBAL_MAX,
+  nowFn = () => Date.now(),
+} = {}) {
+  const fails = new Map(); // ip -> 最近窗口内登录失败的时间戳
+  const globalFails = [];
+  let lastPruneAt = -Infinity;
+
+  function pruneGlobal(now) {
+    let i = 0;
+    while (i < globalFails.length && now - globalFails[i] >= windowMs) i++;
+    if (i > 0) globalFails.splice(0, i);
+  }
+  function pruneIp(ip, now) {
+    const prev = fails.get(ip);
+    if (!prev) return [];
+    const a = prev.filter((t) => now - t < windowMs);
+    if (a.length) fails.set(ip, a);
+    else fails.delete(ip);
+    return a;
+  }
+  function pruneAllExpired(now) {
+    for (const [k, arr] of fails) {
+      const a = arr.filter((t) => now - t < windowMs);
+      if (a.length) {
+        if (a.length !== arr.length) fails.set(k, a);
+      } else {
+        fails.delete(k);
+      }
+    }
+    lastPruneAt = now;
+  }
+  function evictOverflow(now) {
+    if (fails.size <= maxKeys) return;
+    if (now > lastPruneAt) pruneAllExpired(now);
+    if (fails.size <= maxKeys) return;
+    // 优先淘汰未达到锁定阈值的最旧条目，避免攻击者塞满表把生效中的锁定顶掉
+    for (const [k, arr] of fails) {
+      if (fails.size <= maxKeys) break;
+      if (arr.length < maxFailsPerIp) fails.delete(k);
+    }
+    // 全部都是已锁定条目时，只淘汰最旧的条目，绝不整表清空
+    for (const k of fails.keys()) {
+      if (fails.size <= maxKeys) break;
+      fails.delete(k);
+    }
+  }
+  function tooManyFails(ip) {
+    const now = nowFn();
+    pruneGlobal(now);
+    const a = pruneIp(ip, now);
+    if (fails.size > maxKeys) evictOverflow(now);
+    return a.length >= maxFailsPerIp || globalFails.length >= globalMaxFails;
+  }
+  function recordFail(ip) {
+    const now = nowFn();
+    pruneGlobal(now);
+    globalFails.push(now);
+    const a = pruneIp(ip, now);
+    a.push(now);
+    fails.set(ip, a);
+    if (fails.size > maxKeys) evictOverflow(now);
+  }
+  function clearIp(ip) {
+    fails.delete(ip);
+  }
+  return { tooManyFails, recordFail, clearIp, fails, globalFails };
+}
+const clientIp = createClientIpResolver({ trustedProxies: TRUSTED_PROXIES, trustCloudflare: TRUST_CLOUDFLARE });
+const loginRateLimiter = createLoginRateLimiter();
+const tooManyFails = (ip) => loginRateLimiter.tooManyFails(ip);
+const recordLoginFail = (ip) => loginRateLimiter.recordFail(ip);
+const clearLoginFails = (ip) => loginRateLimiter.clearIp(ip);
 const isHttps = (req) => (PUBLIC_HOST && req.headers.host === PUBLIC_HOST) || req.headers['x-forwarded-proto'] === 'https';
 const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !n.startsWith('//') && !n.startsWith('/\\') && !n.startsWith('/_login') ? n : '/');
 // 返回 true 表示这个请求已经由密码门回了（登录页、登录、退出、没登录）
@@ -1341,11 +1501,11 @@ async function gate(req, res) {
     if (tooManyFails(ip)) return count('login_rate_limited'), loginPage(res, 429, '试得太多了，请一分钟后再试', next), true;
     if (!checkPassword(pw, h)) {
       count('login_fail'); // 只计数，不上报事件
-      LOGIN_FAILS.set(ip, [...(LOGIN_FAILS.get(ip) || []), Date.now()]);
+      recordLoginFail(ip);
       console.log(new Date().toISOString(), 'login fail', ip);
       return loginPage(res, 401, '密码不对', next), true;
     }
-    LOGIN_FAILS.delete(ip);
+    clearLoginFails(ip);
     res.writeHead(303, {
       Location: next,
       'Set-Cookie': `${COOKIE}=${makeSession(h)}; Path=/; Max-Age=${SESSION_MS / 1000}; HttpOnly; SameSite=Lax${isHttps(req) ? '; Secure' : ''}`,
