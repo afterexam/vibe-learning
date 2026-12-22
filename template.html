@@ -710,6 +710,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     network: '连不上 Claude。先看看终端里的 Claude Code 能不能用；上网要开代理的话，打开代理再问一次。',
     upstream_error: '连接中断了。再问一次试试。',
     no_public_host: '这台服务没有公网地址，均衡模式拿不到附的文件。去掉文件再问，或者在有公网地址的服务上问。',
+    unsupported_image: '当前模式不支持直接看图，且未配置识图预处理模型。去掉图片或切换支持识图的模式后再试。',
+    format: '回答格式不对，未能通过校验。请再问一次。',
     busy: '这条分支里有人正在提问，等它答完再问；别的分支可以接着问。',
     // 用 Antigravity CLI（agy）回答时的几种
     no_cli_agy: '这台电脑上找不到 agy 命令。装好 Antigravity CLI（agy）后，重新打开学习页。',
@@ -1416,7 +1418,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     } catch (e) {
       const code = (e && e.code) || 'upstream_error';
       const blocks = toBlocks(parseObjects((e && e.text) || p.text), '');
-      if (blocks.length && code !== 'cancelled') await settle(p, blocks, true);
+      if (blocks.length && code !== 'cancelled' && code !== 'format' && code !== 'custom_format') await settle(p, blocks, true);
       else {
         dropP();
         if (p.card) S.inputs[t] = question;
@@ -3572,8 +3574,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     };
     const files = { read: (name) => call('api/file?name=' + q(name)) };
     // 问 Claude：服务转给本机的 claude -p，一行一行流回来
-    // 自定义 API：服务端只给这一问的 messages（api/prompt），页面自己连学习者的接口、悄悄答完，
-    // 整段交给 api/submit 检查格式、存好。key 和接口地址都不发给服务端
+    // 自定义 API：服务端只给这一问的 messages（api/prompt），页面自己连学习者的接口、边流边画，
+    // 答完把整段交给 api/submit 检查格式、存好。key 和接口地址都不发给服务端
     async function customSample(turns, opts) {
       const cfg = VLC && VLC.get();
       if (!cfg) throw fail('custom_config', { text: '', userMsg: '还没设置自定义 API。在提问框上的模式菜单里设置一下。' });
@@ -3582,26 +3584,33 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       let pr;
       try { pr = await call('api/prompt', body('POST', { turns, qa: opts.qa, images: opts.images, mode: 'custom' })); } catch { throw fail('service_down', { text: '' }); }
       say('在想（自定义 API）');
+      let text = '';
       let out;
       try {
         out = await VLC.complete(cfg, pr.messages, {
           signal: opts.signal,
           hasImages: pr.images > 0,
-          onProgress: ({ thought, written }) => say(written ? '在写（已写 ' + written + ' 字）' : '在想（已想 ' + thought + ' 字）'),
+          onDelta: (delta, full) => {
+            text = typeof full === 'string' ? full : (text + delta);
+            if (opts.onText) opts.onText({ text, delta });
+          },
+          onProgress: ({ thought, written }) => {
+            if (!written) say('在想（已想 ' + thought + ' 字）');
+          },
         });
       } catch (e) {
-        if (e && e.code === 'cancelled') throw fail('cancelled', { text: '' });
-        throw fail((e && e.code) || 'upstream_error', { text: '', userMsg: (e && e.userMsg) || ERR.upstream_error });
+        if (e && e.code === 'cancelled') throw fail('cancelled', { text });
+        throw fail((e && e.code) || 'upstream_error', { text, userMsg: (e && e.userMsg) || ERR.upstream_error });
       }
       // 原文先留在浏览器里：格式不对、没交上时还在
       try { localStorage.setItem('vl-custom-last-raw', JSON.stringify({ at: now(), q: opts.qa && opts.qa.q, text: out.text })); } catch { /* 太大或存不了 */ }
       say('在检查格式');
       let r;
-      try { r = await fetch('api/submit', Object.assign({ cache: 'no-store' }, body('POST', { qa: opts.qa, text: out.text }))); } catch { throw fail('service_down', { text: '' }); }
+      try { r = await fetch('api/submit', Object.assign({ cache: 'no-store' }, body('POST', { qa: opts.qa, text: out.text }))); } catch { throw fail('service_down', { text: out.text }); }
       if (!r.ok) {
         const j = await r.json().catch(() => null);
         if (r.status === 422) throw fail('custom_format', { text: '', userMsg: '回答格式不对：' + ((j && j.message) || '解析不了') + '。原文留在这个浏览器里了，可以再问一次。' });
-        throw fail('upstream_error', { text: '' });
+        throw fail('upstream_error', { text: out.text });
       }
       return { text: out.text };
     }
@@ -3642,7 +3651,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         }
       } catch { throw fail(aborted() ? 'cancelled' : 'upstream_error', { text }); }
       if (!end) throw fail('upstream_error', { text });
-      if (end.error) throw fail(end.error, { text: end.text || text, message: end.message });
+      if (end.error) {
+        const userMsg = (end.error === 'format' || end.error === 'unsupported_image') && end.message
+          ? (end.error === 'format' ? '回答格式不对：' + end.message + '。请再问一次。' : end.message)
+          : undefined;
+        throw fail(end.error, { text: end.error === 'format' ? '' : (end.text || text), message: end.message, userMsg });
+      }
       return { text: end.text || text };
     }
     return { db, sample, files };

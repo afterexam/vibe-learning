@@ -71,7 +71,7 @@
     }
   }
 
-  // 发一次 chat/completions（stream: true），悄悄收完整段。
+  // 发一次 chat/completions（stream: true），边收边通过 onDelta(delta, text) 吐出增量正文。
   // onProgress({ thought, written })：想了多少字（reasoning_content，不算进回答）、写了多少字
   async function complete(cfg, messages, opts) {
     opts = opts || {};
@@ -91,6 +91,11 @@
     let text = '';
     let thought = 0;
     let last = 0;
+    const emitDelta = (piece) => {
+      if (!piece) return;
+      text += piece;
+      if (typeof opts.onDelta === 'function') opts.onDelta(piece, text);
+    };
     const tell = (force) => {
       if (!opts.onProgress) return;
       const t = Date.now();
@@ -103,8 +108,9 @@
         const j = await r.json();
         if (j && j.error) throw new CustomError('custom_http', '服务商报错：' + scrub(j.error.message || JSON.stringify(j.error), cfg.key));
         const m = j && j.choices && j.choices[0] && j.choices[0].message;
-        text = m && typeof m.content === 'string' ? m.content : '';
+        const full = m && typeof m.content === 'string' ? m.content : '';
         thought = m && typeof (m.reasoning_content || m.reasoning) === 'string' ? (m.reasoning_content || m.reasoning).length : 0;
+        if (full) emitDelta(full);
       } else {
         const reader = r.body.getReader();
         const dec = new TextDecoder();
@@ -121,7 +127,7 @@
           if (!d) return;
           const think = typeof (d.reasoning_content ?? d.reasoning) === 'string' ? (d.reasoning_content ?? d.reasoning) : '';
           if (think) thought += think.length;
-          if (typeof d.content === 'string') text += d.content;
+          if (typeof d.content === 'string' && d.content) emitDelta(d.content);
           tell(false);
         };
         for (;;) {
