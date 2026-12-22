@@ -121,7 +121,7 @@
     });
 
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && isOpen()) {
+      if (e.key === 'Escape' && !e.defaultPrevented && !(window.VLOverlay && window.VLOverlay.top()) && isOpen()) {
         e.preventDefault();
         close(true);
       }
