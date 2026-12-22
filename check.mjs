@@ -150,13 +150,22 @@ const runner = `<script>
       const svgRect = svg.getBoundingClientRect();
       if (svgRect.width <= 0 || svgRect.height <= 0) return;
       const figRect = fig.getBoundingClientRect();
+      const qaEl = fig.closest('.qa');
+      const isBuiltInFixture = !!(qaEl && /^zz-/.test(qaEl.dataset.qa || ''));
+      const dw = svg.closest('.dw');
+      const dwScrollsX = !!(dw && dw.scrollWidth > dw.clientWidth + 2 && /^(auto|scroll)$/.test(getComputedStyle(dw).overflowX));
       const vbRaw = (svg.getAttribute('viewBox') || '').trim().split(/[\\s,]+/).map(Number);
       const hasVb = vbRaw.length === 4 && vbRaw.every((n) => Number.isFinite(n)) && vbRaw[2] > 0 && vbRaw[3] > 0;
       if (!hasVb) {
         out.push({ where: whereLabel, kind: 'SVG 缺少合法 viewBox', detail: text(fig) });
         return;
       }
-      const [minX, minY, vbW, vbH] = vbRaw;
+      const origVbRaw = !isBuiltInFixture && svg.dataset.vlOrigViewbox
+        ? svg.dataset.vlOrigViewbox.trim().split(/[\\s,]+/).map(Number)
+        : null;
+      const [minX, minY, vbW, vbH] = (origVbRaw && origVbRaw.length === 4 && origVbRaw.every((n) => Number.isFinite(n)) && origVbRaw[2] > 0 && origVbRaw[3] > 0)
+        ? origVbRaw
+        : vbRaw;
       const svgCTM = svg.getScreenCTM && svg.getScreenCTM();
       const invSvgCTM = svgCTM ? svgCTM.inverse() : null;
       const boxes = [];
@@ -183,14 +192,17 @@ const runner = `<script>
           top = Math.min(...pts.map((p) => p.y));
           bottom = Math.max(...pts.map((p) => p.y));
         }
-        if (left < minX - 2 || top < minY - 2 || right > minX + vbW + 2 || bottom > minY + vbH + 2) {
+        const nudgeDy = !isBuiltInFixture ? (parseFloat(t.dataset.vlNudgeDy) || 0) : 0;
+        const rawTop = top - nudgeDy;
+        const rawBottom = bottom - nudgeDy;
+        if (left < minX - 2 || rawTop < minY - 2 || right > minX + vbW + 2 || rawBottom > minY + vbH + 2) {
           out.push({ where: whereLabel, kind: 'SVG 文字超出 viewBox', detail: '「' + label + '」超出 viewBox(' + minX + ',' + minY + ',' + vbW + ',' + vbH + ')' });
         }
         const tr = t.getBoundingClientRect();
-        if (tr.width > 0 && tr.height > 0 && (tr.left < figRect.left - 2 || tr.right > figRect.right + 2 || tr.top < figRect.top - 2 || tr.bottom > figRect.bottom + 2)) {
+        if (tr.width > 0 && tr.height > 0 && (tr.top < figRect.top - 2 || tr.bottom > figRect.bottom + 2 || (!dwScrollsX && (tr.left < figRect.left - 2 || tr.right > figRect.right + 2)))) {
           out.push({ where: whereLabel, kind: 'SVG 文字超出图框', detail: '「' + label + '」超出 .view-fig' });
         }
-        boxes.push({ label, left, top, right, bottom });
+        boxes.push({ label, left, top: rawTop, right, bottom: rawBottom });
       }
       for (let ai = 0; ai < boxes.length; ai++) {
         const a = boxes[ai];
