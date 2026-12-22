@@ -185,30 +185,37 @@
 .vlc-back { position: fixed; inset: 0; z-index: 80; background: rgba(16, 22, 30, .45); display: flex; align-items: center; justify-content: center; padding: 20px; }
 .vlc-box { width: min(460px, 100%); background: var(--sheet, #fff); color: var(--ink, #1b2430); border-radius: 14px; box-shadow: 0 12px 40px rgba(0,0,0,.22); padding: 18px 20px 16px; font: inherit; font-size: 14px; }
 .vlc-box h2 { margin: 0 0 4px; font-size: 16px; }
-.vlc-note { margin: 0 0 12px; color: var(--ink-3, #6b7380); font-size: 12.5px; line-height: 1.55; }
-.vlc-box label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--ink-2, #3a4350); }
-.vlc-box input { box-sizing: border-box; width: 100%; padding: 8px 10px; border: 1px solid var(--rule, #d8dce2); border-radius: 8px; background: var(--paper, #fff); color: inherit; font: inherit; font-size: 14px; }
-.vlc-box input:focus { outline: none; border-color: var(--accent, #3b6fd8); }
-.vlc-msg { min-height: 1.5em; margin: 10px 0 0; font-size: 13px; line-height: 1.5; color: var(--ink-2, #3a4350); }
-.vlc-msg.bad { color: #b3261e; } .vlc-msg.good { color: #1e7b3a; }
+.vlc-note { margin: 0 0 12px; color: var(--ink-3, #606A78); font-size: 12.5px; line-height: 1.55; }
+.vlc-box label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--ink-2, #465363); }
+.vlc-box input { box-sizing: border-box; width: 100%; padding: 8px 10px; border: 1px solid var(--rule-ui, #7C8796); border-radius: 8px; background: var(--paper, #fff); color: inherit; font: inherit; font-size: 14px; }
+.vlc-box input:focus { outline: 2px solid var(--accent, #2E44C6); outline-offset: 1px; border-color: var(--accent, #2E44C6); }
+.vlc-msg { min-height: 1.5em; margin: 10px 0 0; font-size: 13px; line-height: 1.5; color: var(--ink-2, #465363); }
+.vlc-msg.bad { color: var(--err, #B3261E); } .vlc-msg.good { color: var(--ok, #1C7A51); }
 .vlc-act { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.vlc-act button { padding: 7px 14px; border: 1px solid var(--rule, #d8dce2); border-radius: 999px; background: var(--sheet, #fff); color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
-.vlc-act button.main { background: var(--accent, #3b6fd8); border-color: var(--accent, #3b6fd8); color: #fff; }
+.vlc-act button { padding: 7px 14px; border: 1px solid var(--rule-ui, #7C8796); border-radius: 999px; background: var(--sheet, #fff); color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+.vlc-act button:focus-visible { outline: 2px solid var(--accent, #2E44C6); outline-offset: 2px; }
+.vlc-act button.main { background: var(--accent, #2E44C6); border-color: var(--accent, #2E44C6); color: var(--accent-ink, #FFFFFF); }
 .vlc-act .grow { flex: 1; }
 `;
-  function openSettings(onChange) {
+  function openSettings(onChange, opts) {
     if (!document.getElementById('vlc-style')) {
       const st = document.createElement('style');
       st.id = 'vlc-style';
       st.textContent = CSS;
       document.head.appendChild(st);
     }
+    const O = window.VLOverlay || null;
     const old = document.querySelector('.vlc-back');
-    if (old) old.remove();
+    if (old) {
+      if (O) O.closeDialog(old, { restoreFocus: false });
+      old.remove();
+    }
+    const trigger = opts && opts.trigger !== undefined ? opts.trigger : document.activeElement;
+    const fallback = (opts && opts.fallback) || (() => document.getElementById('modes-btn') || document.getElementById('ask-modes-btn'));
     const cur = get() || { base: '', key: '', model: '' };
     const back = document.createElement('div');
     back.className = 'vlc-back';
-    back.innerHTML = '<form class="vlc-box" role="dialog" aria-modal="true" aria-labelledby="vlc-h" autocomplete="off">' +
+    back.innerHTML = '<div class="vlc-box" role="dialog" aria-modal="true" aria-labelledby="vlc-h"><form autocomplete="off">' +
       '<h2 id="vlc-h">自定义 API</h2>' +
       '<p class="vlc-note">任何 OpenAI 兼容的接口（/v1/chat/completions）。只存在这个浏览器里；回答时浏览器直接连这个地址，key 不经过 Vibe Learning 的服务器。</p>' +
       '<label for="vlc-base">接口地址</label><input id="vlc-base" type="url" placeholder="https://api.openai.com/v1" spellcheck="false">' +
@@ -216,7 +223,7 @@
       '<label for="vlc-model">模型名</label><input id="vlc-model" type="text" placeholder="gpt-4o-mini" spellcheck="false">' +
       '<p class="vlc-msg" id="vlc-msg" role="status"></p>' +
       '<div class="vlc-act"><button type="button" id="vlc-test">测试连接</button><button type="button" id="vlc-clear"' + (get() ? '' : ' hidden') + '>清除</button><span class="grow"></span>' +
-      '<button type="button" id="vlc-cancel">取消</button><button type="submit" class="main">保存</button></div></form>';
+      '<button type="button" id="vlc-cancel">取消</button><button type="submit" class="main">保存</button></div></form></div>';
     document.body.appendChild(back);
     const $ = (id) => back.querySelector('#' + id);
     $('vlc-base').value = cur.base;
@@ -224,9 +231,31 @@
     $('vlc-model').value = cur.model;
     const val = () => ({ base: $('vlc-base').value, key: $('vlc-key').value.trim(), model: $('vlc-model').value.trim() });
     const msg = (t, cls) => { const el = $('vlc-msg'); el.textContent = t; el.className = 'vlc-msg' + (cls ? ' ' + cls : ''); };
-    const close = () => { back.remove(); document.removeEventListener('keydown', onKey, true); };
+    let closed = false;
     const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
-    document.addEventListener('keydown', onKey, true);
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      if (O) {
+        O.closeDialog(back);
+      } else {
+        document.removeEventListener('keydown', onKey, true);
+      }
+      back.remove();
+    };
+    if (O) {
+      O.openDialog(back, {
+        dialogEl: back.querySelector('.vlc-box'),
+        labelledBy: 'vlc-h',
+        trigger,
+        fallback,
+        initialFocus: () => $(cur.base ? 'vlc-model' : 'vlc-base'),
+        onClose: close,
+      });
+    } else {
+      document.addEventListener('keydown', onKey, true);
+      setTimeout(() => $(cur.base ? 'vlc-model' : 'vlc-base').focus(), 0);
+    }
     back.addEventListener('mousedown', (e) => { if (e.target === back) close(); });
     $('vlc-cancel').addEventListener('click', close);
     $('vlc-clear').addEventListener('click', () => { clear(); close(); if (onChange) onChange(null); });
@@ -247,7 +276,6 @@
       close();
       if (onChange) onChange(saved);
     });
-    setTimeout(() => $(cur.base ? 'vlc-model' : 'vlc-base').focus(), 0);
   }
 
   window.VLCustom = { get, save, clear, normBase, complete, test, openSettings, CustomError };
