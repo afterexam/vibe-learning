@@ -7,7 +7,7 @@
 // 每个学习项目在数据目录下的 <项目>/ 里：topic.json 是项目本身，data/qa/ 是问答（一问一个 JSON 文件），
 // files/ 是页面上的 AI 存下的资料。
 // 页面里提问，走这台电脑上 Claude Code 的登录（claude -p），花的是它的额度。
-// 它能上网查；只读得到这个项目的文件夹和 topic.json 里 sources 写的路径（数据目录的 settings.json 里
+// 它能上网查；默认只读得到这个项目的文件夹和用户明确批准的目录（approvedSourceDirs，数据目录的 settings.json 里
 // readAnywhere 为 true 时，整台电脑都读得到）；只能往这个项目的 files/ 里写，不能运行命令。
 import http from 'node:http';
 import fs from 'node:fs';
@@ -1689,7 +1689,7 @@ async function customSubmit(req, res, dir) {
 
 // ---------- 本机的 AI ----------
 // tools：learn（回答问题：能读、能搜、能上网查，只能往 files/ 里写）、research（开题：能读、能上网查，不写）、none。
-// 读：默认只读得到这个项目的文件夹（工作目录）和 sources 里写的路径（--add-dir）；settings.json 里 readAnywhere 为 true 时整台电脑都能读
+// 读：默认只读得到这个项目的文件夹（工作目录）和用户明确批准的目录（approvedSourceDirs，--add-dir）；settings.json 里 readAnywhere 为 true 时整台电脑都能读
 // 返回 { done: Promise<{ text, model } 或 { error, message, text }>, kill }
 const SYSTEM = '你在学习者自己电脑上的学习页面里当导师。回答格式、规则和材料都在用户消息里，严格照着做。';
 // 只有一档：Opus，思考力度 high。xhigh 一个回答常要一到四分钟；medium 和 low 快不了多少，还常把 JSON 写坏，页面就丢字丢图
@@ -1702,20 +1702,75 @@ const CLAUDE_TOOLS = {
   research: ['Read,Grep,Glob,WebSearch,WebFetch', 'WebSearch,WebFetch'],
 };
 const READ_ANYWHERE = 'Read,Grep,Glob';
-const NARROW = '\n\n这台电脑上，你只读得到这个学习项目的文件夹，和材料里列出的资料路径，别处的文件读不到。学习者想让你读他电脑上别的文件，可以在 Claude Code 里说「让 Vibe Learning 能读我电脑上的文件」。';
+const NARROW = '\n\n这台电脑上，你只读得到这个学习项目的文件夹，和学习者明确批准的资料路径，别处的文件读不到。学习者想让你读他电脑上别的文件，可以在 Claude Code 里说「让 Vibe Learning 能读我电脑上的文件」。';
 // 数据目录下的 settings.json：{ "readAnywhere": true } 让页面上的 AI 能读整台电脑的文件
 function settings() {
   const s = readJson(path.join(ROOT, 'settings.json'));
   return s && typeof s === 'object' ? s : {};
 }
-// topic.json 的 sources 里写的、确实存在的文件夹（是文件就用它所在的文件夹）
+const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
+function normPath(p) {
+  const resolved = path.resolve(p);
+  return CASE_INSENSITIVE_FS ? resolved.toLowerCase() : resolved;
+}
+function isSameOrSubpath(child, parent) {
+  const rel = path.relative(normPath(parent), normPath(child));
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+function safeRealpath(p) {
+  try { return fs.realpathSync(p); } catch { return path.resolve(p); }
+}
+function isSensitiveSourceDir(dir) {
+  const realDir = safeRealpath(dir);
+  if (path.parse(realDir).root === realDir) return true;
+  const home = os.homedir();
+  const realHome = safeRealpath(home);
+  if (isSameOrSubpath(realHome, realDir)) return true;
+  const sensitive = [
+    ROOT,
+    path.join(home, '.ssh'),
+    path.join(home, '.aws'),
+    path.join(home, '.gnupg'),
+    path.join(home, '.kube'),
+    path.join(home, '.docker'),
+    path.join(home, '.config', 'gcloud'),
+    path.join(home, '.azure'),
+    path.join(home, '.claude'),
+    path.join(home, '.gemini'),
+  ];
+  if (process.platform !== 'win32') {
+    sensitive.push('/etc', '/private/etc', '/var/run', '/private/var/run', '/proc', '/sys', '/dev');
+    if (!isSameOrSubpath(realHome, '/root')) sensitive.push('/root');
+  }
+  for (const s of sensitive) {
+    for (const candidate of new Set([path.resolve(s), safeRealpath(s)])) {
+      if (isSameOrSubpath(realDir, candidate) || isSameOrSubpath(candidate, realDir)) return true;
+    }
+  }
+  return false;
+}
+// 只读取用户明确批准的目录（topic.json 或 settings.json 的 approvedSourceDirs），不采信模型写的 topic.sources；
+// 解析真实路径（防符号链接越权），除非 readAnywhere 为 true，否则拒绝敏感目录和文件系统根目录
 function sourceDirs(cwd) {
+  const cfg = settings();
   const topic = readJson(path.join(cwd, 'topic.json'));
+  const approved = [
+    ...(Array.isArray(topic?.approvedSourceDirs) ? topic.approvedSourceDirs : []),
+    ...(Array.isArray(cfg.approvedSourceDirs) ? cfg.approvedSourceDirs : []),
+  ];
+  if (!approved.length) return [];
+  const wide = cfg.readAnywhere === true;
   const out = new Set();
-  for (const s of Array.isArray(topic?.sources) ? topic.sources : []) {
-    const p = typeof s?.path === 'string' ? s.path.replace(/^~(?=[\\/]|$)/, os.homedir()) : '';
+  for (const raw of approved) {
+    if (typeof raw !== 'string') continue;
+    const p = raw.trim().replace(/^~(?=[\\/]|$)/, os.homedir());
     if (!p || !path.isAbsolute(p)) continue;
-    try { out.add(fs.statSync(p).isDirectory() ? p : path.dirname(p)); } catch { /* 不在了 */ }
+    try {
+      const real = fs.realpathSync(p);
+      const dir = fs.statSync(real).isDirectory() ? real : path.dirname(real);
+      if (!wide && isSensitiveSourceDir(dir)) continue;
+      out.add(dir);
+    } catch { /* 不在了 */ }
   }
   return [...out].slice(0, 8);
 }

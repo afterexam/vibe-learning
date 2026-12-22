@@ -11,7 +11,8 @@
     "start": "node serve.mjs",
     "stop": "node serve.mjs stop",
     "setup": "node setup.mjs",
-    "check": "node check.mjs"
+    "check": "node check.mjs",
+    "test": "node --test"
   },
   "engines": { "node": ">=18" }
 }

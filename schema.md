@@ -5,7 +5,7 @@
 | 文件 | 谁写 | 内容 |
 |---|---|---|
 | `profile.json` | 学习者（可选） | `{"learner": "学习者是谁、喜欢怎么学"}`，新开的项目都带上这段；没有就用默认的 |
-| `settings.json` | 学习者（可选） | `{"readAnywhere": true}`：页面上的 AI 能读这台电脑上所有的文件。不写的话，只读得到项目自己的文件夹和 `sources` 里写的路径 |
+| `settings.json` | 学习者（可选） | `{"readAnywhere": true}`：页面上的 AI 能读这台电脑上所有的文件；`{"approvedSourceDirs": ["/Users/me/Projects/my-site"]}`：用户明确批准给 AI 通过 `--add-dir` 读取的目录列表。不写的话，默认只读得到项目自己的文件夹 |
 | `server.log` | 服务 | 日志 |
 | `<slug>/topic.json` | 首页开项目时服务写，后台开题再补全 | 项目名、学习者、资料在哪、底稿、起步问题 |
 | `<slug>/data/qa/<id>.json` | 页面写 | 一次问答 |
@@ -28,9 +28,12 @@
   "title": "VS Code 怎么用",          // 主题名，短
   "scope": "这次想弄懂什么，一句话",
   "learner": "学习者是谁、会什么、为什么学、喜欢怎么学",
-  "sources": [                        // 页面上的 AI 需要事实时去读、去查的地方；路径写绝对路径
+  "sources": [                        // 供提示词和页面展示参考的资料来源（不会自动授予 --add-dir 权限）
     { "path": "/Users/me/Projects/my-site", "note": "他自己的代码，主要逻辑在哪个文件" },
     { "url": "https://code.visualstudio.com/docs", "note": "官方文档" }
+  ],
+  "approvedSourceDirs": [             // 可选，仅由用户手工配置：明确批准传给 --add-dir 的本机目录；开题和做梦不会写这个字段
+    "/Users/me/Projects/my-site"
   ],
   "brief": "底稿：整理好的事实、数字、学习者自己的情况。页面上的 AI 每次都会读到",
   "starters": ["可以从这里问起的问题，2 到 4 个"],
