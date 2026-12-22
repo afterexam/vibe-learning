@@ -962,11 +962,21 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const dots = ss.map((_, i) => '<button type="button" class="st-dot' + (i ? '' : ' on') + '" data-stgo="' + i + '" aria-label="第 ' + (i + 1) + ' 步"></button>').join('');
       return '<div class="st' + (layer ? ' layer' : '') + (says ? ' says' : '') + '">' + frames + (layer ? '<div class="st-pic">' + RENDER.draw(v) + '</div>' : '') + '<div class="st-bar"><button type="button" class="btn sm" data-stmove="-1" disabled>上一步</button><span class="st-dots">' + dots + '</span><button type="button" class="btn sm" data-stmove="1"' + (ss.length > 1 ? '' : ' disabled') + '>下一步</button></div></div>';
     },
-    // 自己画的图：清理掉脚本、外部资源，只留 SVG 本身
+    // 自己画的图：去掉开头的 BOM、XML 声明、DOCTYPE 和注释，再清理掉脚本、外部资源，只留 SVG 本身
     draw(v) {
-      const src = String(v.svg || '');
-      if (!window.DOMPurify || !/^\s*<svg[\s>]/i.test(src)) return '';
+      const raw = String(v.svg || '');
+      if (!raw.trim()) return '';
+      if (!window.DOMPurify) return '';
+      const src = stripSvgProlog(raw);
+      if (!/^<svg[\s>]/i.test(src)) {
+        console.warn('SVG 格式不对，已跳过', raw.slice(0, 120));
+        return '';
+      }
       const svg = DOMPurify.sanitize(src, { USE_PROFILES: { svg: true, svgFilters: true }, FORBID_TAGS: ['style', 'image', 'foreignObject', 'a', 'script'] });
+      if (!svg.trim()) {
+        console.warn('SVG 清理后为空，已跳过', raw.slice(0, 120));
+        return '';
+      }
       return '<div class="dw">' + svg + '</div>';
     },
     formula(v) {
@@ -1008,6 +1018,57 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     return out + esc(t.slice(last));
   }
+  function stripSvgProlog(src) {
+    let s = String(src || '').replace(/^\uFEFF/, '');
+    for (;;) {
+      const next = s.replace(/^\s*(?:<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE(?:\s+[^[>]*\[[\s\S]*?\]|[^>]*)>)\s*/i, '');
+      if (next === s) break;
+      s = next;
+    }
+    return s.trim();
+  }
+  function parseSvgLen(val, fs) {
+    if (val == null || val === '') return 0;
+    const s = String(val).trim();
+    const n = parseFloat(s);
+    if (!Number.isFinite(n)) return 0;
+    if (/em$/i.test(s) && !/rem$/i.test(s)) return n * fs;
+    if (/rem$/i.test(s)) return n * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
+    return n;
+  }
+  function makeMathFO(el, parentText, txt, x, y, W) {
+    const cs = getComputedStyle(el);
+    const fs = parseFloat(cs.fontSize) || parseFloat(getComputedStyle(parentText).fontSize) || 14;
+    const anchor = cs.textAnchor || el.getAttribute('text-anchor') || parentText.getAttribute('text-anchor') || 'start';
+    const base = cs.dominantBaseline || el.getAttribute('dominant-baseline') || parentText.getAttribute('dominant-baseline') || 'auto';
+    const H = fs * 4;
+    const fo = document.createElementNS(SVG_NS, 'foreignObject');
+    const left = anchor === 'middle' ? x - W / 2 : anchor === 'end' ? x - W : x;
+    // 一行高 H、行高 H：字的基线大约在 H/2 + 0.35em
+    let top = y - (H / 2 + 0.35 * fs);
+    if (/middle|central/.test(base)) top = y - H / 2;
+    else if (/hanging|text-before-edge/.test(base)) top = y - H / 2 + 0.45 * fs;
+    fo.setAttribute('x', left);
+    fo.setAttribute('y', top);
+    fo.setAttribute('width', W);
+    fo.setAttribute('height', H);
+    const cls = [parentText.getAttribute('class') || '', el !== parentText ? el.getAttribute('class') || '' : '', 'vlm-fo'].filter(Boolean).join(' ').trim();
+    fo.setAttribute('class', cls);
+    for (const a of ['data-step', 'data-say', 'transform', 'opacity']) {
+      if (el.hasAttribute(a)) fo.setAttribute(a, el.getAttribute(a));
+      else if (parentText.hasAttribute(a)) fo.setAttribute(a, parentText.getAttribute(a));
+    }
+    const div = document.createElement('div');
+    div.className = 'vlm-box';
+    div.style.cssText = 'width:' + W + 'px;height:' + H + 'px;line-height:' + H + 'px;text-align:' + (anchor === 'middle' ? 'center' : anchor === 'end' ? 'right' : 'left') +
+      ';font-size:' + fs + 'px;font-weight:' + cs.fontWeight + ';font-style:' + cs.fontStyle + ';font-family:' + cs.fontFamily + ';color:' + (cs.fill && cs.fill !== 'none' && !/^url/.test(cs.fill) ? cs.fill : 'inherit');
+    const span = document.createElement('span');
+    span.className = 'vlm';
+    span.innerHTML = inlineMathHTML(txt);
+    div.appendChild(span);
+    fo.appendChild(div);
+    return fo;
+  }
   function svgMath(svg) {
     if (!window.katex) return;
     const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
@@ -1015,37 +1076,45 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     for (const t of [...svg.querySelectorAll('text')]) {
       const txt = t.textContent || '';
       if (!SVG_MATH.test(txt)) continue;
-      // 一个 <text> 里有几行（tspan 自己带 x/y/dy）的不动，免得排乱
-      if ([...t.querySelectorAll('tspan')].some((s) => s.hasAttribute('x') || s.hasAttribute('y') || s.hasAttribute('dy'))) continue;
-      const cs = getComputedStyle(t);
-      const fs = parseFloat(cs.fontSize) || 14;
-      const x = parseFloat(t.getAttribute('x')) || 0;
-      const y = parseFloat(t.getAttribute('y')) || 0;
-      const anchor = cs.textAnchor || t.getAttribute('text-anchor') || 'start';
-      const base = cs.dominantBaseline || t.getAttribute('dominant-baseline') || 'auto';
-      const H = fs * 4;
-      const fo = document.createElementNS(SVG_NS, 'foreignObject');
-      const left = anchor === 'middle' ? x - W / 2 : anchor === 'end' ? x - W : x;
-      // 一行高 H、行高 H：字的基线大约在 H/2 + 0.35em
-      let top = y - (H / 2 + 0.35 * fs);
-      if (/middle|central/.test(base)) top = y - H / 2;
-      else if (/hanging|text-before-edge/.test(base)) top = y - H / 2 + 0.45 * fs;
-      fo.setAttribute('x', left);
-      fo.setAttribute('y', top);
-      fo.setAttribute('width', W);
-      fo.setAttribute('height', H);
-      fo.setAttribute('class', ((t.getAttribute('class') || '') + ' vlm-fo').trim());
-      for (const a of ['data-step', 'data-say', 'transform', 'opacity']) if (t.hasAttribute(a)) fo.setAttribute(a, t.getAttribute(a));
-      const div = document.createElement('div');
-      div.className = 'vlm-box';
-      div.style.cssText = 'width:' + W + 'px;height:' + H + 'px;line-height:' + H + 'px;text-align:' + (anchor === 'middle' ? 'center' : anchor === 'end' ? 'right' : 'left') +
-        ';font-size:' + fs + 'px;font-weight:' + cs.fontWeight + ';font-style:' + cs.fontStyle + ';font-family:' + cs.fontFamily + ';color:' + (cs.fill && cs.fill !== 'none' && !/^url/.test(cs.fill) ? cs.fill : 'inherit');
-      const span = document.createElement('span');
-      span.className = 'vlm';
-      span.innerHTML = inlineMathHTML(txt);
-      div.appendChild(span);
-      fo.appendChild(div);
-      t.replaceWith(fo);
+      const tspans = [...t.querySelectorAll('tspan')];
+      const hasPositioned = tspans.some((s) => s.hasAttribute('x') || s.hasAttribute('y') || s.hasAttribute('dy'));
+      const x0 = parseFloat(t.getAttribute('x')) || 0;
+      const y0 = parseFloat(t.getAttribute('y')) || 0;
+      if (!hasPositioned) {
+        t.replaceWith(makeMathFO(t, t, txt, x0, y0, W));
+        continue;
+      }
+      // 一个 <text> 里有几行（tspan 自己带 x/y/dy）：逐行算绝对坐标，带 $..$ 的行换成同位置的 foreignObject
+      const tfs = parseFloat(getComputedStyle(t).fontSize) || 14;
+      let curX = x0;
+      let curY = y0;
+      const lines = [];
+      for (const s of tspans) {
+        const sfs = parseFloat(getComputedStyle(s).fontSize) || tfs;
+        if (s.hasAttribute('x')) { const nx = parseFloat(s.getAttribute('x')); if (Number.isFinite(nx)) curX = nx; }
+        if (s.hasAttribute('dx')) curX += parseSvgLen(s.getAttribute('dx'), sfs);
+        if (s.hasAttribute('y')) { const ny = parseFloat(s.getAttribute('y')); if (Number.isFinite(ny)) curY = ny; }
+        if (s.hasAttribute('dy')) curY += parseSvgLen(s.getAttribute('dy'), sfs);
+        const stxt = s.textContent || '';
+        lines.push({ s, x: curX, y: curY, txt: stxt, hasMath: SVG_MATH.test(stxt) });
+      }
+      if (!lines.some((l) => l.hasMath)) continue;
+      const fos = [];
+      for (const l of lines) {
+        if (l.hasMath) {
+          fos.push(makeMathFO(l.s, t, l.txt, l.x, l.y, W));
+        } else {
+          l.s.setAttribute('x', l.x);
+          l.s.setAttribute('y', l.y);
+          l.s.removeAttribute('dx');
+          l.s.removeAttribute('dy');
+        }
+      }
+      for (const l of lines) if (l.hasMath) l.s.remove();
+      let anchorNode = t;
+      for (const fo of fos) { anchorNode.after(fo); anchorNode = fo; }
+      const hasLeftover = [...t.childNodes].some((n) => (n.nodeType === 1) || (n.nodeType === 3 && /\S/.test(n.data)));
+      if (!hasLeftover) t.remove();
     }
   }
   // 图里一个东西占的地方：公式外框画得很宽，量里面那行字
@@ -1116,9 +1185,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function parseLoose(s) {
     try { return JSON.parse(fixEscapes(s)); } catch { return JSON.parse(s); }
   }
-  // objs 是已经写完的对象；tail 是最后一个还没写完的对象从哪开始（没有就是 -1）
+  // objs 是已经写完的对象；tail 是最后一个还没写完的对象从哪开始（没有就是 -1）；dropped 是解析失败丢掉的完整块数
   function scan(text) {
     const objs = [];
+    let dropped = 0;
     let depth = 0;
     let start = -1;
     let inStr = false;
@@ -1135,10 +1205,23 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (ch === '{') { if (depth === 0) start = i; depth++; }
       else if (ch === '}' && depth > 0) {
         depth--;
-        if (depth === 0) { try { objs.push(parseLoose(text.slice(start, i + 1))); } catch { /* 坏的一行跳过 */ } start = -1; }
+        if (depth === 0) {
+          const seg = text.slice(start, i + 1);
+          try {
+            objs.push(parseLoose(seg));
+          } catch {
+            try {
+              objs.push(parseLoose(fixQuotes(seg)));
+            } catch (e) {
+              dropped++;
+              console.warn('JSON 块解析失败，已跳过', e.message, seg.slice(0, 120));
+            }
+          }
+          start = -1;
+        }
       }
     }
-    return { objs, tail: depth > 0 ? start : -1 };
+    return { objs, tail: depth > 0 ? start : -1, dropped };
   }
   // 模型漏了转义、字符串里直接写了 " 的一行：串里的 " 后面不是 , } ] : 的，当成内容补上反斜杠
   function fixQuotes(s) {
@@ -1590,13 +1673,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const secs = Math.round((L.elapsed + Date.now() - S.liveAt) / 1000);
     return (L.status || (L.text ? '在写' : '在想')) + ' · ' + secs + ' 秒';
   }
+  const dropWarn = (n) => (n > 0 ? '<p class="hint drop-warn">有 ' + n + ' 块内容格式有误，未能显示。</p>' : '');
   function liveInner(L) {
-    const { objs, tail } = scan(L.text || '');
+    const { objs, tail, dropped } = scan(L.text || '');
     let h = toBlocks(objs, '').map((b) => blockHTML(b)).join('');
     const o = tail >= 0 ? repair(L.text.slice(tail)) : null;
     if (o && o.t === 'text' && str(o.md)) h += '<div class="md a-text typing">' + md(o.md) + '</div>';
     else if (o && o.t === 'view' && RENDER[o.kind]) h += viewHTML(o, true);
-    return h + '<div class="status" id="live-status">' + esc(liveStatus(L)) + '</div>';
+    return h + dropWarn(dropped) + '<div class="status" id="live-status">' + esc(liveStatus(L)) + '</div>';
   }
   function liveHTML(L) {
     return '<article class="qa live-qa"><div class="q">' + esc(L.q) + '</div><div class="a" id="live" data-id="' + esc(L.id) + '">' + liveInner(L) + '</div></article>';
@@ -1604,7 +1688,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function liveChanged() {
     const L = liveOn(S.page);
     const el = $('live');
-    if (L && el && el.dataset.id === L.id) { el.innerHTML = liveInner(L); return; }
+    if (L && el && el.dataset.id === L.id) { el.innerHTML = liveInner(L); fixDrawings(el); applySteps(el); return; }
     if (!L && !el) return;
     if (S.pends.size) renderCrumbs(); else renderStream();
     renderComposer();
@@ -1957,7 +2041,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   // 正在回答：写完的块照常画，最后一块边收边画；文字后面跟一个闪烁的光标
   function pendingInner(p) {
-    const { objs, tail } = scan(p.text);
+    const { objs, tail, dropped } = scan(p.text);
     // 一步步的图边写边翻：记在 pending:第几块 上，写完换成回答的 id（settle）
     const done = toBlocks(objs, '');
     let h = done.map((b, i) => (b.t === 'view' && b.kind === 'steps' ? keySteps(blockHTML(b), 'pending:' + p.qid + ':' + i) : blockHTML(b))).join('');
@@ -1965,7 +2049,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (o && o.t === 'text' && str(o.md)) h += '<div class="md a-text typing">' + md(o.md) + '</div>';
     else if (o && o.t === 'view' && RENDER[o.kind]) h += o.kind === 'steps' ? keySteps(viewHTML(o, true), 'pending:' + p.qid + ':' + done.length) : viewHTML(o, true);
     p.phase = o && o.t === 'view' ? '在画图' : '';
-    return h + '<div class="status pend-status">' + esc(statusText(p)) + '</div>';
+    return h + dropWarn(dropped) + '<div class="status pend-status">' + esc(statusText(p)) + '</div>';
   }
   function statusText(p) {
     if (!p) return '';
@@ -3222,7 +3306,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   S.trail = trailOf(here());
   if (here().y != null) scrollMemo[S.page] = here().y;
   renderComposer();
-  if (window.__VL_DATA) S.qas = arr(window.__VL_DATA.qa).slice().sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  if (window.__VL_DATA) {
+    S.qas = arr(window.__VL_DATA.qa).slice().sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    window.__VL_TEST = {
+      setLive(L) { S.lives = L ? [L] : []; S.liveAt = Date.now(); liveChanged(); },
+      scan,
+      pendingInner,
+    };
+  }
   show({});
   renderComposer();
 

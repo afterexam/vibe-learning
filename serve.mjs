@@ -46,10 +46,15 @@ const MAX_FILE = 512 * 1024;
 const DEFAULT_LEARNER = '没有特别说明。当他从零学起：讲真概念、真术语，每个术语紧跟一句大白话；图上的字写成完整的话，不用暗号式的缩写。';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const cmd = process.argv[2] ?? '';
-if (cmd === 'run') serve();
-else if (cmd === 'stop') await stop();
-else await open(cmd);
+const isMain = () => {
+  try { return Boolean(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(SELF); } catch { return false; }
+};
+if (isMain()) {
+  const cmd = process.argv[2] ?? '';
+  if (cmd === 'run') serve();
+  else if (cmd === 'stop') await stop();
+  else await open(cmd);
+}
 
 // ---------- 命令 ----------
 async function status() {
@@ -1631,11 +1636,20 @@ async function customPrompt(req, res, dir) {
   // 图：和快速模式一样，原图（data: 地址）接在问题后面；模型看不了图的，服务商会报错，页面照实说
   return json(res, 200, { messages: openaiMessages(images.length ? imageUser(prompt, images) : prompt), images: images.length });
 }
+function stripSvgProlog(src) {
+  let s = String(src || '').replace(/^\uFEFF/, '');
+  for (;;) {
+    const next = s.replace(/^\s*(?:<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE(?:\s+[^[>]*\[[\s\S]*?\]|[^>]*)>)\s*/i, '');
+    if (next === s) break;
+    s = next;
+  }
+  return s.trim();
+}
 // 检查交回来的回答：和学习页一样按大括号切出每个对象（LaTeX 少写的反斜杠照样补），
 // 再照 Antigravity App 模式交答案时的规矩查：每个对象都要解析得了、最后一个要写完、svg 要是完整的 <svg>…</svg>
 function checkAnswer(text) {
   const objs = [];
-  let depth = 0, start = -1, inStr = false, escp = false, n = 0;
+  let depth = 0, start = -1, inStr = false, escp = false, n = 0, repaired = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (inStr) {
@@ -1651,12 +1665,17 @@ function checkAnswer(text) {
       if (depth === 0) {
         n++;
         const seg = text.slice(start, i + 1);
-        let o;
+        let o, err;
         try { o = JSON.parse(fixEscapes(seg)); } catch {
-          try { o = JSON.parse(seg); } catch (e) { return { error: '第 ' + n + ' 个 JSON 对象解析不了（' + String(e.message).slice(0, 80) + '），多半是图里 SVG 的引号没转义' }; }
+          try { o = JSON.parse(seg); } catch (e) { err = e; }
+        }
+        if (!o) {
+          o = repairJson(fixEscapes(seg)) || repairJson(seg);
+          if (o) repaired = true;
+          else return { error: '第 ' + n + ' 个 JSON 对象解析不了（' + String(err?.message || '').slice(0, 80) + '），多半是图里 SVG 的引号没转义' };
         }
         if (!o || typeof o !== 'object' || Array.isArray(o)) return { error: '第 ' + n + ' 项不是 JSON 对象' };
-        if (typeof o.svg === 'string' && !/^\s*<svg[\s>][\s\S]*<\/svg>\s*$/i.test(o.svg)) return { error: '第 ' + n + ' 个对象的 svg 不是完整的 <svg>…</svg>' };
+        if (typeof o.svg === 'string' && !/^<svg[\s>][\s\S]*<\/svg>\s*$/i.test(stripSvgProlog(o.svg))) return { error: '第 ' + n + ' 个对象的 svg 不是完整的 <svg>…</svg>' };
         objs.push(o);
         start = -1;
       }
@@ -1666,7 +1685,7 @@ function checkAnswer(text) {
   if (!objs.length) return { error: '回答里没有一行 JSON（要照回答格式一行一个 JSON 对象）' };
   const usable = objs.filter((o) => (o.t === 'text' && typeof o.md === 'string' && o.md.trim()) || (o.t === 'view' && typeof o.kind === 'string') || (o.t === 'saved' && typeof o.path === 'string'));
   if (!usable.length) return { error: '回答里的 JSON 对象没有一个是 text 或 view' };
-  return { objs };
+  return { objs, repaired };
 }
 async function customSubmit(req, res, dir) {
   const body = await readBody(req, res);
@@ -1681,7 +1700,7 @@ async function customSubmit(req, res, dir) {
     return json(res, 422, { error: 'format', message: r.error });
   }
   // 和后台答完时一样存：原文放 raw，学习页用自己的解析换成 blocks（提问的页面自己也会马上存一份 blocks）
-  const raw = text;
+  const raw = r.repaired ? r.objs.map((o) => JSON.stringify(o)).join('\n') : text;
   writeJson(path.join(dir, 'data', 'qa', qa.id + '.json'), { ...qa, raw });
   console.log(new Date().toISOString(), '自定义 API 答完，已存', path.basename(dir), qa.id, raw.length + ' 字');
   return json(res, 200, { ok: true, id: qa.id, objects: r.objs.length });
@@ -2248,3 +2267,5 @@ function html(res, body) {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   res.end(body);
 }
+
+export { checkAnswer, stripSvgProlog, repairJson };
