@@ -30,7 +30,7 @@ export function renderTopic(dir, serve = (t) => t) {
 // 页面代码最后改动的时间：模板或回答格式改了，开着的页面就刷新
 export function codeRev() {
   const m = (f) => { try { return fs.statSync(path.join(HERE, f)).mtimeMs; } catch { return 0; } };
-  return Math.max(m('template.html'), m('answer-spec.md'), m('home.html'));
+  return Math.max(m('template.html'), m('answer-spec.md'), m('home.html'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js'));
 }
 
 // 首页用：每个学习项目的标题、问了几个问题、最后问的是什么、什么时候

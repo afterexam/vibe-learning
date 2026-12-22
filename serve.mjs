@@ -1230,15 +1230,15 @@ input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; f
 button { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border: 0; border-radius: 50%; padding: 0; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
 .err { margin: 12px 0 0; text-align: center; color: var(--bad); font-size: 14px; }
 </style>
-<div class="box">
+<main class="box">
   <h1>Vibe Learning</h1>
   <form method="post" action="/_login">
     <input type="password" name="password" placeholder="输入密码" aria-label="密码" autocomplete="current-password" required autofocus>
     <input type="hidden" name="next" value="${escHtml(next)}">
     <button type="submit" title="进入" aria-label="进入"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   </form>
-  ${err ? `<p class="err">${escHtml(err)}</p>` : ''}
-</div>
+  ${err ? `<p class="err" role="alert">${escHtml(err)}</p>` : ''}
+</main>
 `);
 }
 
