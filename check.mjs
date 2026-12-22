@@ -13,12 +13,19 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { renderTopic, checkTopic, HERE } from './render.mjs';
+import { checkAnswer } from './serve.mjs';
 
 const dir = path.resolve(process.argv[2] ?? '.');
 const lint = checkTopic(dir);
 for (const w of lint.warnings) console.warn('提醒：' + w);
 if (lint.errors.length) {
   console.error('格式有问题：\n' + lint.errors.map((e) => '- ' + e).join('\n'));
+  process.exit(1);
+}
+// 服务端 checkAnswer 回归：未转义 SVG 引号 + XML 声明都能通过并标记 repaired
+const caRes = checkAnswer('{"t":"view","kind":"draw","svg":"<?xml version="1.0"?><svg viewBox="0 0 200 80"><rect x="10" y="10" width="180" height="60"/></svg>"}');
+if (caRes.error || !caRes.repaired || !caRes.objs?.length) {
+  console.error('checkAnswer 没能修复带未转义引号与 XML 声明的 SVG：', caRes.error || caRes);
   process.exit(1);
 }
 // 页面从本机服务的 /_vendor/ 取开源库；这里用 file:// 打开，换成 vendor/ 的文件地址
@@ -44,6 +51,8 @@ const fixture = {
     { t: 'text', md: '一句话回答，带 **加粗** 和 `代码`。' },
     // 自己画的图：带箭头 marker（id 会被改名）、一段混进来的脚本和外部图片（要被去掉）
     { t: 'view', kind: 'draw', title: '自己画的图', alt: '两个框，一个箭头', svg: '<svg viewBox="0 0 720 200" width="720" height="200"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--accent)"/></marker></defs><rect x="20" y="60" width="200" height="80" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="120" y="106" text-anchor="middle" font-size="16">你的电脑</text><line x1="220" y1="100" x2="480" y2="100" style="stroke:var(--accent);stroke-width:2" marker-end="url(#arrow)"/><rect x="480" y="60" width="220" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/><text x="590" y="106" text-anchor="middle" font-size="16">claude.ai</text><script>window.__BAD = 1</script><image href="http://example.com/x.png" x="0" y="0" width="10" height="10"/><rect onclick="window.__BAD = 2" x="0" y="0" width="5" height="5"/></svg>' },
+    // 带 BOM、XML 声明、注释、DOCTYPE 的 SVG，且包含多行 tspan 公式（em 和无单位 dy）与非法 foreignObject
+    { t: 'view', kind: 'draw', title: 'XML 声明与多行公式', alt: '带 XML 声明和多行公式的图', svg: '\uFEFF<?xml version="1.0" encoding="UTF-8"?>\n<!-- leading comment -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg viewBox="0 0 640 160"><rect x="20" y="20" width="600" height="120" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="320" y="54" text-anchor="middle" font-size="15" data-step="1" opacity="0.95"><tspan x="320" dy="0">质能关系</tspan><tspan x="320" dy="1.7em">$E = mc^2$</tspan><tspan x="320" dy="28">动量 $p = mv$</tspan></text><foreignObject x="0" y="0" width="10" height="10"><div class="bad-fo">x</div></foreignObject></svg>' },
     { t: 'view', kind: 'tree', title: '组成', root: { name: '一个很长很长的根节点名字用来测试换行', note: '一句很长的说明文字，看看会不会把框撑破，再长一点再长一点', children: [{ name: '子一', note: '说明', mark: true }, { name: '子二', children: [{ name: '孙一' }, { name: '孙二' }] }] } },
     { t: 'view', kind: 'web', center: { name: '中心概念', note: '说明' }, links: ['contains', 'partOf', 'isa', 'needs', 'causes', 'contrast', 'extends', 'example'].map((rel, i) => ({ name: '相关概念 ' + (i + 1), rel, note: '一句说明' })) },
     { t: 'view', kind: 'flow', title: '时序图', actors: [{ id: 'a', name: '浏览器' }, { id: 'b', name: '家里的路由器' }, { id: 'c', name: '网站的服务器' }, { id: 'd', name: 'claude.ai' }], steps: [{ title: '交给路由器', body: '目的地不在家里的网络里，浏览器把请求交给路由器', from: 'a', to: 'b' }, { title: '查路由表', body: '按路由表决定下一站交给谁', at: 'b' }, { title: '加密发出', body: '一句比较长的说明文字，用来测试换行会不会把格子撑破，再长一点', from: 'b', to: 'c' }, { title: '再转一站', from: 'c', to: 'd' }, { title: '原路送回', body: '说明', from: 'd', to: 'a' }] },
@@ -151,7 +160,7 @@ const runner = `<script>
       if (!sq.querySelector('.sq-arr')) out.push({ where: '学习流', kind: '时序图没画出箭头', detail: '' });
     }
     for (const svg of document.querySelectorAll('#stream .dw svg')) {
-      if (svg.querySelector('script, image, foreignObject, [onclick]')) out.push({ where, kind: '画的图里脚本或外部资源没去掉', detail: '' });
+      if (svg.querySelector('script, image, foreignObject:not(.vlm-fo), [onclick]')) out.push({ where, kind: '画的图里脚本或外部资源没去掉', detail: '' });
       for (const m of svg.querySelectorAll('[marker-end]')) { const id = (m.getAttribute('marker-end').match(/#([^)]+)/) || [])[1]; if (!id || !svg.querySelector('[id="' + id + '"]')) out.push({ where, kind: '画的图里箭头找不到', detail: id || '' }); }
       if (svg.getBoundingClientRect().width > svg.closest('.view-fig').getBoundingClientRect().width + 2) out.push({ where, kind: '画的图比回答区宽', detail: '' });
     }
@@ -201,6 +210,52 @@ const runner = `<script>
   };
   const steps = [
     () => checkStream(),
+    () => {
+      // XML 声明 SVG + 多行 tspan 公式回归检查
+      const fig = [...sample().querySelectorAll('.view-fig.v-draw')].find((f) => (f.querySelector('.vt')?.textContent || '').trim() === 'XML 声明与多行公式');
+      const svg = fig && fig.querySelector('.dw > svg');
+      if (!svg) { out.push({ where: 'XML 声明 SVG', kind: '带 XML 声明和注释的 SVG 被丢掉了', detail: '' }); return; }
+      if (svg.querySelector('.bad-fo')) out.push({ where: 'XML 声明 SVG', kind: '原始 foreignObject 没有被过滤掉', detail: '' });
+      const fos = [...svg.querySelectorAll('foreignObject.vlm-fo')];
+      if (fos.length !== 2) out.push({ where: '多行 tspan 公式', kind: '多行 tspan 里的公式没有全部渲染', detail: '期望 2 个，实际 ' + fos.length });
+      for (const fo of fos) {
+        if (!fo.querySelector('.katex')) out.push({ where: '多行 tspan 公式', kind: 'foreignObject 里没有 KaTeX 公式', detail: fo.textContent || '' });
+        if (fo.getAttribute('data-step') !== '1' || fo.getAttribute('opacity') !== '0.95') out.push({ where: '多行 tspan 公式', kind: 'data-step 或 opacity 属性丢失', detail: '' });
+      }
+      if (fos.length === 2 && parseFloat(fos[1].getAttribute('y')) <= parseFloat(fos[0].getAttribute('y'))) out.push({ where: '多行 tspan 公式', kind: '两行公式的纵向位置没错开', detail: fos.map((f) => f.getAttribute('y')).join(' / ') });
+      const leftText = [...svg.querySelectorAll('text')].map((t) => t.textContent || '').join('');
+      if (/\\$[^$]+\\$/.test(leftText)) out.push({ where: '多行 tspan 公式', kind: '仍有未渲染的原始 $...$ 公式', detail: leftText });
+      if (!leftText.includes('质能关系')) out.push({ where: '多行 tspan 公式', kind: '非公式的 tspan 行丢失了', detail: leftText });
+    },
+    () => {
+      // liveChanged 增量更新 + 坏 JSON 块提示回归检查
+      const T = window.__VL_TEST;
+      if (!T) { out.push({ where: 'liveChanged', kind: '缺少测试钩子', detail: '' }); return; }
+      T.setLive({ id: 'zz-live', q: '实时图测试', thread: '', elapsed: 1000, text: '{"t":"text","md":"开始"}' });
+      const stepSvg = '<svg viewBox="0 0 400 120"><rect x="10" y="10" width="120" height="50"/><text x="70" y="40" text-anchor="middle">$a^2+b^2=c^2$</text><g data-step="2"><rect x="200" y="10" width="120" height="50"/></g></svg>';
+      const stepObj = JSON.stringify({ t: 'view', kind: 'steps', title: '实时分步图', steps: [{ md: '第一步' }, { md: '第二步' }], svg: stepSvg });
+      // 同一个 id 再次更新，走 liveChanged 的 el.innerHTML = liveInner(L) 快路径
+      T.setLive({ id: 'zz-live', q: '实时图测试', thread: '', elapsed: 2000, text: '{"t":"text","md":"开始"}\\n' + stepObj });
+      const liveEl = document.getElementById('live');
+      const liveSvg = liveEl && liveEl.querySelector('.dw > svg');
+      if (!liveSvg || liveSvg.dataset.fixed !== '1') out.push({ where: 'liveChanged', kind: '增量更新没有执行 fixDrawings', detail: '' });
+      if (!liveEl || !liveEl.querySelector('.vlm-fo .katex')) out.push({ where: 'liveChanged', kind: '增量更新没有渲染 SVG 里的公式', detail: '' });
+      const step2 = liveEl && liveEl.querySelector('.st.layer .st-pic [data-step="2"]');
+      if (!step2 || getComputedStyle(step2).visibility !== 'hidden') out.push({ where: 'liveChanged', kind: '增量更新没有执行 applySteps 隐藏第 2 步图层', detail: '' });
+      // 未转义引号可修复 + 未闭合流式尾巴不应误报 drop-warn
+      const unescapedSvg = '{"t":"view","kind":"draw","svg":"<svg viewBox="0 0 200 60"><text x="10" y="30">OK</text></svg>"}\\n{"t":"text","md":"还在写';
+      T.setLive({ id: 'zz-live', q: '实时图测试', thread: '', elapsed: 3000, text: unescapedSvg });
+      if (!document.querySelector('#live .dw > svg')) out.push({ where: 'scan', kind: '未转义 SVG 引号没有通过 fixQuotes 恢复', detail: '' });
+      if (document.querySelector('#live .drop-warn')) out.push({ where: 'scan', kind: '未闭合流式尾巴误报了丢块提示', detail: '' });
+      // 无法修复的坏 JSON 块应显示提示
+      T.setLive({ id: 'zz-live', q: '实时图测试', thread: '', elapsed: 4000, text: '{not valid json}\\n{"t":"text","md":"正常内容"}' });
+      if (!document.querySelector('#live .drop-warn')) out.push({ where: 'scan', kind: '无法修复的坏 JSON 块没有显示丢块提示', detail: '' });
+      const pHtmlBad = T.pendingInner({ qid: 'zz-p1', text: '{not valid json}\\n{"t":"text","md":"正常"}', started: Date.now() });
+      if (!pHtmlBad.includes('drop-warn')) out.push({ where: 'pendingInner', kind: 'pendingInner 没有显示坏 JSON 块提示', detail: '' });
+      const pHtmlTail = T.pendingInner({ qid: 'zz-p2', text: '{"t":"text","md":"还没写完', started: Date.now() });
+      if (pHtmlTail.includes('drop-warn')) out.push({ where: 'pendingInner', kind: 'pendingInner 对未闭合流式尾巴误报了提示', detail: '' });
+      T.setLive(null);
+    },
     () => {
       // 一张图分几页亮出来：只有一张图；第一页只有底子，翻一页多一样，只在第 2 页的那圈到第 3 页藏起来；最后停在第 2 页，看重画后还在不在
       const st = layer();
@@ -695,7 +750,7 @@ let total = 0;
 for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000'], ['大屏', '2048,1100'], ['手机', '390,844']]) {
   let dom = '';
   try {
-    dom = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, '--virtual-time-budget=20000', '--dump-dom', 'file://' + file],
+    dom = execFileSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, '--virtual-time-budget=25000', '--dump-dom', 'file://' + file],
       { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 120000 });
   } catch (e) {
     console.error(`${label}：Chrome 没跑完（${e.message.split('\n')[0]}）`);

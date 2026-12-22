@@ -1962,11 +1962,20 @@ async function customPrompt(req, res, dir) {
   const envelope = buildPromptEnvelope({ adapter, turns, tools: 'none', cwd: dir, mode: CUSTOM, images: imgState.nativeImages, imageText: imgState.imageText });
   return json(res, 200, { messages: envelope.messages, images: images.length, capabilities: adapter.capabilities });
 }
+function stripSvgProlog(src) {
+  let s = String(src || '').replace(/^\uFEFF/, '');
+  for (;;) {
+    const next = s.replace(/^\s*(?:<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE(?:\s+[^[>]*\[[\s\S]*?\]|[^>]*)>)\s*/i, '');
+    if (next === s) break;
+    s = next;
+  }
+  return s.trim();
+}
 // 检查交回来的回答：和学习页一样按大括号切出每个对象（LaTeX 少写的反斜杠照样补），
 // 再照 Antigravity App 模式交答案时的规矩查：每个对象都要解析得了、最后一个要写完、svg 要是完整的 <svg>…</svg>
 function checkAnswer(text) {
   const objs = [];
-  let depth = 0, start = -1, inStr = false, escp = false, n = 0;
+  let depth = 0, start = -1, inStr = false, escp = false, n = 0, repaired = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (inStr) {
@@ -1982,12 +1991,17 @@ function checkAnswer(text) {
       if (depth === 0) {
         n++;
         const seg = text.slice(start, i + 1);
-        let o;
+        let o, err;
         try { o = JSON.parse(fixEscapes(seg)); } catch {
-          try { o = JSON.parse(seg); } catch (e) { return { error: '第 ' + n + ' 个 JSON 对象解析不了（' + String(e.message).slice(0, 80) + '），多半是图里 SVG 的引号没转义' }; }
+          try { o = JSON.parse(seg); } catch (e) { err = e; }
+        }
+        if (!o) {
+          o = repairJson(fixEscapes(seg)) || repairJson(seg);
+          if (o) repaired = true;
+          else return { error: '第 ' + n + ' 个 JSON 对象解析不了（' + String(err?.message || '').slice(0, 80) + '），多半是图里 SVG 的引号没转义' };
         }
         if (!o || typeof o !== 'object' || Array.isArray(o)) return { error: '第 ' + n + ' 项不是 JSON 对象' };
-        if (typeof o.svg === 'string' && !/^\s*<svg[\s>][\s\S]*<\/svg>\s*$/i.test(o.svg)) return { error: '第 ' + n + ' 个对象的 svg 不是完整的 <svg>…</svg>' };
+        if (typeof o.svg === 'string' && !/^<svg[\s>][\s\S]*<\/svg>\s*$/i.test(stripSvgProlog(o.svg))) return { error: '第 ' + n + ' 个对象的 svg 不是完整的 <svg>…</svg>' };
         objs.push(o);
         start = -1;
       }
@@ -1997,14 +2011,14 @@ function checkAnswer(text) {
   if (!objs.length) return { error: '回答里没有一行 JSON（要照回答格式一行一个 JSON 对象）' };
   const usable = objs.filter((o) => (o.t === 'text' && typeof o.md === 'string' && o.md.trim()) || (o.t === 'view' && typeof o.kind === 'string') || (o.t === 'saved' && typeof o.path === 'string'));
   if (!usable.length) return { error: '回答里的 JSON 对象没有一个是 text 或 view' };
-  return { objs };
+  return { objs, repaired };
 }
 function validateAnswer(text) {
   const raw = String(text ?? '');
   if (!raw.trim()) return { ok: false, error: 'format', message: '模型没有回答任何内容' };
   const r = checkAnswer(raw);
   if (r.error) return { ok: false, error: 'format', message: r.error };
-  return { ok: true, objs: r.objs, text: raw };
+  return { ok: true, objs: r.objs, repaired: Boolean(r.repaired), text: r.repaired ? r.objs.map((o) => JSON.stringify(o)).join('\n') : raw };
 }
 async function customSubmit(req, res, dir) {
   const body = await readBody(req, res);
@@ -2024,7 +2038,7 @@ async function customSubmit(req, res, dir) {
     return json(res, 422, { error: v.error, message: v.message });
   }
   // 和后台答完时一样存：原文放 raw，学习页用自己的解析换成 blocks（提问的页面自己也会马上存一份 blocks）
-  const raw = v.text;
+  const raw = v.repaired ? v.objs.map((o) => JSON.stringify(o)).join('\n') : v.text;
   writeJson(path.join(dir, 'data', 'qa', qa.id + '.json'), { ...qa, raw });
   console.log(new Date().toISOString(), '自定义 API 答完，已存', path.basename(dir), qa.id, raw.length + ' 字');
   return json(res, 200, { ok: true, id: qa.id, objects: v.objs.length });
@@ -3016,6 +3030,8 @@ export {
   negotiateImages,
   checkAnswer,
   validateAnswer,
+  stripSvgProlog,
+  repairJson,
   startAgent,
   runAgent,
   startClaude,
