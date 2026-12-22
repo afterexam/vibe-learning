@@ -182,7 +182,7 @@ async function handle(req, res) {
   const p = url.searchParams;
   switch (`${req.method} ${parts[2]}`) {
     case 'GET rev':
-      return json(res, 200, rev(dir));
+      return json(res, 200, rev(dir, p));
     case 'POST upload':
       return saveUpload(req, res, dir);
     case 'POST cancel':
@@ -1446,12 +1446,57 @@ function sendVideo(req, res, dir) {
   fs.createReadStream(f, { start, end }).pipe(res);
 }
 
+// 解析 liveOffsets 参数：支持紧凑格式「id:offset:reset,id2:offset2」或 JSON 对象
+function parseLiveOffsets(raw) {
+  const out = new Map();
+  if (!raw) return out;
+  const s = String(raw).trim();
+  if (!s) return out;
+  if (s[0] === '{') {
+    try {
+      const obj = JSON.parse(s);
+      if (obj && typeof obj === 'object') {
+        for (const [id, v] of Object.entries(obj)) {
+          if (!ID.test(id)) continue;
+          const off = typeof v === 'number' ? v : Number(v?.offset);
+          const rst = typeof v === 'number' ? 0 : Number(v?.reset ?? 0);
+          if (Number.isInteger(off) && off >= 0 && Number.isInteger(rst) && rst >= 0) out.set(id, { offset: off, reset: rst });
+        }
+      }
+    } catch { /* 忽略格式错误 */ }
+    return out;
+  }
+  for (const part of s.split(',')) {
+    const segs = part.split(':');
+    const id = segs[0];
+    if (!ID.test(id ?? '') || segs.length < 2 || segs.length > 3) continue;
+    const off = Number(segs[1]);
+    const rst = segs.length === 3 ? Number(segs[2]) : 0;
+    if (Number.isInteger(off) && off >= 0 && Number.isInteger(rst) && rst >= 0) out.set(id, { offset: off, reset: rst });
+  }
+  return out;
+}
+
 // 页面每两秒问一次：页面代码、项目本身（topic.json）、每份问答、资料目录各自的变化。变了的才重新取
-function rev(dir) {
+function rev(dir, params) {
   const mtime = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
   const files = listFiles(dir);
   const out = { page: codeRev(), topic: mtime(path.join(dir, 'topic.json')), files: files.length + ':' + (files[0]?.mtime ?? 0), docs: {}, modes: availableModes() };
-  const Ls = [...(LIVE_BY_DIR.get(dir)?.values() || [])].map((L) => ({ id: L.id, q: L.q, thread: L.thread, elapsed: Date.now() - L.started, text: L.text, status: L.status, done: L.done }));
+  const exclude = new Set(String(params?.get('excludeLive') || '').split(',').filter(Boolean));
+  const offsets = parseLiveOffsets(params?.get('liveOffsets'));
+  const Ls = [...(LIVE_BY_DIR.get(dir)?.values() || [])].map((L) => {
+    const reset = L.reset || 0;
+    const base = { id: L.id, q: L.q, thread: L.thread, elapsed: Date.now() - L.started, status: L.status, done: L.done, reset };
+    if (exclude.has(L.id)) return base;
+    const cur = offsets.get(L.id);
+    if (cur && cur.reset === reset && cur.offset >= 0 && cur.offset <= L.text.length) {
+      base.offset = cur.offset;
+      base.delta = L.text.slice(cur.offset);
+      return base;
+    }
+    base.text = L.text;
+    return base;
+  });
   if (Ls.length) { out.lives = Ls; out.live = Ls[0]; }
   for (const col of COLS) {
     let names = [];
@@ -1466,7 +1511,7 @@ function rev(dir) {
 const LIVE_ASKS = new Map(); // 项目目录\0问答 id -> run
 // 每个项目里各条分支正在答的问题：别的页面（别的人）靠 api/rev 看到它答到哪、想了几秒；
 // 同一条分支（开头那一页，或某条备注）一次只答一个，后一问要看前一问的回答；不同分支各答各的
-const LIVE_BY_DIR = new Map(); // 项目目录 -> Map(分支 -> { id, q, thread, started, text, status, done })
+const LIVE_BY_DIR = new Map(); // 项目目录 -> Map(分支 -> { id, q, thread, started, text, status, done, reset })
 const CANCELLED = new Set();
 function qaMeta(v) {
   if (!v || typeof v !== 'object' || !ID.test(String(v.id ?? ''))) return null;
@@ -1658,7 +1703,7 @@ async function ask(req, res, dir) {
   if (qa0 && !LIVE_BY_DIR.has(dir)) LIVE_BY_DIR.set(dir, new Map());
   const cur = qa0 ? LIVE_BY_DIR.get(dir).get(th) : null;
   if (qa0 && cur && !cur.done && cur.id !== qa0.id) return json(res, 409, { error: 'busy', q: cur.q });
-  const live = qa0 ? { id: qa0.id, q: qa0.q.slice(0, 2000), thread: th, started: Date.now(), text: '', status: '', done: false } : null;
+  const live = qa0 ? { id: qa0.id, q: qa0.q.slice(0, 2000), thread: th, started: Date.now(), text: '', status: '', done: false, reset: 0 } : null;
   if (live) LIVE_BY_DIR.get(dir).set(th, live);
   // 把这次实际发给模型的提示词存一份：data/prompts/<问答 id>.txt，查答非所问时拿来比对
   if (qa0) {
@@ -1679,7 +1724,7 @@ async function ask(req, res, dir) {
     mode,
     onDelta: (d) => { if (live) live.text += d; send({ delta: d }); },
     // 它去查资料了：告诉页面在查什么；之前说的话作废，回答以查完之后的为准
-    onStatus: (s) => { if (live) { live.status = s; live.text = ''; } send({ status: s, reset: true }); },
+    onStatus: (s) => { if (live) { live.status = s; live.text = ''; live.reset++; } send({ status: s, reset: true }); },
   });
   // 学习者点了「停止」：页面先发 api/cancel 再断开，停掉。
   // 关了页面（或手机切后台断了线）：页面带了这条问答的 id 的，就不停，接着答完，答好写进 data/qa/<id>.json，

@@ -2014,6 +2014,37 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     renderCrumbs();
     markPart();
   }
+  // 单条问答就地更新：只换这一条 <article>，不重写整个 #stream，不跳滚动条
+  function patchQA(qa) {
+    if (!qa || S.page === RT || pageOf(qa) !== S.page) return false;
+    const old = document.querySelector('#main .qa[data-qa="' + CSS.escape(qa.id) + '"]');
+    if (!old) return false;
+    const box = $('stream-scroll');
+    const top = box.scrollTop;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = qaHTML(qa);
+    const fresh = tpl.content.firstElementChild;
+    if (!fresh) return false;
+    old.replaceWith(fresh);
+    fixDrawings(fresh);
+    linkTimes(fresh);
+    applySteps(fresh);
+    applyMarks(qa);
+    applyAnchors(qa);
+    layoutRail();
+    box.scrollTop = top;
+    return true;
+  }
+  function patchColor(t) {
+    const c = colorOf(t);
+    const setTag = (el) => { if (!el) return; if (c) el.dataset.tag = c; else delete el.dataset.tag; };
+    const escT = CSS.escape(t);
+    document.querySelectorAll('#stream .card[data-t="' + escT + '"], #main .cm[data-t="' + escT + '"], #stream [data-cpick="' + escT + '"], #stream .toc-i[data-go="' + escT + '"], #main .rt-card[data-go="' + escT + '"]').forEach(setTag);
+    if (t === S.page) setTag(document.querySelector('#main .thread-head'));
+    const inl = document.querySelector('#stream .trail.inline');
+    if (inl && S.page) inl.innerHTML = trailHTML();
+    renderCrumbs();
+  }
   function renderPending(p) {
     const el = pendEl(p);
     if (pendOf(p.t) !== p) { renderStream(); return; }
@@ -2460,7 +2491,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const head = headOf(t);
     if (!head) return;
     if (c) head.color = c; else delete head.color;
-    renderStream();
+    patchColor(t);
     // 开着地图时就地重画，停在原来看的位置
     if (!$('mapview').hidden) { const sc = $('map-scroll'); const l = sc.scrollLeft; const tp = sc.scrollTop; openMap(); sc.scrollLeft = l; sc.scrollTop = tp; }
     saveQA(head);
@@ -2652,7 +2683,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       else { a = Math.min(a, m.start); b = Math.max(b, m.end); } // 和已有的标记连上了，合成一个
     }
     qa[key] = keep.concat([{ start: a, end: b, text: info.full.slice(a, b) }]).sort((x, y) => x.start - y.start);
-    renderStream();
+    if (!patchQA(qa)) renderStream();
     saveQA(qa);
   }
   function barAction(act) {
@@ -2666,7 +2697,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const key = marksKey(info.in);
       info.qa[key].splice(info.mark, 1);
       if (!info.qa[key].length) delete info.qa[key];
-      renderStream();
+      if (!patchQA(info.qa)) renderStream();
       saveQA(info.qa);
     }
   }
@@ -2720,7 +2751,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const b = qa && arr(qa.blocks)[i];
     if (!b) return;
     if (b.kept) delete b.kept; else b.kept = now();
-    renderStream();
+    if (!patchQA(qa)) renderStream();
     saveQA(qa);
   }
 
@@ -3232,8 +3263,16 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     S.files = svc ? svc.files : null;
     if (svc) {
       let first = true;
+      let missedDuringPend = false;
+      const sameStruct = (a, b) => pageOf(a) === pageOf(b) &&
+        String(a.at || '') === String(b.at || '') &&
+        (a.near || '') === (b.near || '') &&
+        JSON.stringify(a.anchor || null) === JSON.stringify(b.anchor || null) &&
+        JSON.stringify(a.retell || null) === JSON.stringify(b.retell || null) &&
+        JSON.stringify(a.lesson || null) === JSON.stringify(b.lesson || null);
       svc.db.collection('qa').orderBy('at').onSnapshot((s) => {
-        if (S.pends.size) return;
+        if (S.pends.size) { missedDuringPend = true; return; }
+        const prevById = new Map(S.qas.map((q) => [q.id, q]));
         S.qas = s.docs.map((d) => d.data()).filter((q) => q && q.id).map((q) => {
           if (typeof q.raw !== 'string') return q;
           const objs = parseObjects(q.raw);
@@ -3242,8 +3281,42 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           saveQA(fixed);
           return fixed;
         });
-        if (S.draft && S.draft.retell && pageQAs(S.draft.t).length) S.draft = null;
-        if (first) { first = false; show({ qa: hashParam('q') || undefined, fig: hashParam('i') || undefined }); resumeCheck(); askFromHome(); pollTidy(); askLeaf(S.page); } else renderStream();
+        const draftCleared = !!(S.draft && S.draft.retell && pageQAs(S.draft.t).length);
+        if (draftCleared) S.draft = null;
+        if (first) {
+          first = false;
+          missedDuringPend = false;
+          show({ qa: hashParam('q') || undefined, fig: hashParam('i') || undefined });
+          resumeCheck(); askFromHome(); pollTidy(); askLeaf(S.page);
+          return;
+        }
+        const ch = s.changes;
+        const canPatch = !missedDuringPend && !draftCleared && ch && !ch.full && !ch.deleted.length && ch.changed.length === 1;
+        missedDuringPend = false;
+        if (canPatch) {
+          const id = ch.changed[0];
+          const prev = prevById.get(id);
+          const next = qaById(id);
+          if (prev && next && sameStruct(prev, next)) {
+            if (JSON.stringify(prev) === JSON.stringify(next)) return;
+            const pg = pageOf(next);
+            const colorDiff = (prev.color || '') !== (next.color || '');
+            const qDiff = (prev.q || '') !== (next.q || '');
+            if (pg !== S.page) {
+              const cardOnPage = pg && document.querySelector('#rail .card[data-t="' + CSS.escape(pg) + '"], #main > .card[data-t="' + CSS.escape(pg) + '"]');
+              if (S.page !== RT && !cardOnPage) {
+                if (colorDiff) patchColor(pg);
+                if (qDiff) renderToc();
+                return;
+              }
+            } else if (S.page !== RT && patchQA(next)) {
+              if (colorDiff) patchColor(pg);
+              if (qDiff) { renderToc(); renderCrumbs(); }
+              return;
+            }
+          }
+        }
+        renderStream();
       });
     }
     renderComposer();
@@ -3268,28 +3341,148 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       return r.json();
     }
     // 每两秒问一次服务哪些文件变了，变了的重新取。Claude Code 改了文件，页面也能看到
-    let revs = first.docs;
+    let revs = first.docs || {};
     let page = first.page;
     let topicRev = first.topic;
     const subs = new Set();
-    const sigOf = (s) => Object.keys(revs).filter((k) => k.startsWith(s.key + '/')).sort().map((k) => k + ':' + revs[k]).join(',');
+    const BULK_THRESHOLD = 10;
+    const liveBuf = new Map(); // 正在回答的文字缓冲：id -> { text, reset }
+    const seedLives = Array.isArray(first.lives) ? first.lives : first.live ? [first.live] : [];
+    for (const L of seedLives) if (L && L.id && typeof L.text === 'string') liveBuf.set(L.id, { text: L.text, reset: L.reset || 0 });
+    const colRevsOf = (col) => {
+      const pre = col + '/';
+      const out = {};
+      for (const k of Object.keys(revs)) if (k.startsWith(pre)) out[k] = revs[k];
+      return out;
+    };
+    const sigOf = (s) => {
+      const cr = colRevsOf(s.key);
+      return Object.keys(cr).sort().map((k) => k + ':' + cr[k]).join(',');
+    };
+    const emitSnap = (s, changes) => {
+      const list = [...s.cache.values()];
+      if (s.order) list.sort((a, b) => String((a.data && a.data[s.order]) ?? '').localeCompare(String((b.data && b.data[s.order]) ?? '')));
+      s.cb({ docs: list.map((d) => ({ id: d.id, data: () => d.data })), changes });
+    };
+    const canHydrate = (s, target) => {
+      if (!window.__VL_DATA || !Array.isArray(window.__VL_DATA[s.key]) || !window.__VL_DATA.revs) return false;
+      const pre = s.key + '/';
+      const tKeys = Object.keys(target);
+      const dRevs = window.__VL_DATA.revs;
+      if (tKeys.length !== window.__VL_DATA[s.key].length) return false;
+      return tKeys.every((k) => k.startsWith(pre) && dRevs[k] === target[k]);
+    };
     async function fire(s) {
-      s.sig = sigOf(s);
+      const target = colRevsOf(s.key);
+      const targetSig = Object.keys(target).sort().map((k) => k + ':' + target[k]).join(',');
+      s.sig = targetSig;
       const n = ++s.seq;
+      const pre = s.key + '/';
       try {
-        const r = await call('api/col?col=' + q(s.key) + '&orderBy=' + q(s.order || ''));
-        if (n === s.seq) s.cb({ docs: r.docs.map((d) => ({ id: d.id, data: () => d.data })) });
+        if (!s.loaded) {
+          if (canHydrate(s, target)) {
+            s.cache.clear();
+            for (const d of window.__VL_DATA[s.key]) if (d && d.id) s.cache.set(pre + d.id, { id: d.id, data: d, rev: target[pre + d.id] });
+            s.loaded = true;
+            if (n === s.seq) emitSnap(s, { full: true, changed: [], deleted: [] });
+            return;
+          }
+          const r = await call('api/col?col=' + q(s.key) + '&orderBy=' + q(s.order || ''));
+          if (n !== s.seq) return;
+          s.cache.clear();
+          for (const d of r.docs) {
+            const k = pre + d.id;
+            s.cache.set(k, { id: d.id, data: d.data, rev: target[k] ?? revs[k] ?? 0 });
+          }
+          s.loaded = true;
+          emitSnap(s, { full: true, changed: [], deleted: [] });
+          return;
+        }
+        const deleted = [];
+        for (const k of s.cache.keys()) if (!(k in target)) deleted.push(k);
+        const changed = [];
+        for (const k of Object.keys(target)) {
+          const entry = s.cache.get(k);
+          if (!entry || entry.rev !== target[k]) changed.push(k);
+        }
+        if (!deleted.length && !changed.length) return;
+        const deletedIds = deleted.map((k) => k.slice(pre.length));
+        const changedIds = changed.map((k) => k.slice(pre.length));
+        if (changed.length > BULK_THRESHOLD) {
+          const r = await call('api/col?col=' + q(s.key) + '&orderBy=' + q(s.order || ''));
+          if (n !== s.seq) return;
+          s.cache.clear();
+          for (const d of r.docs) {
+            const k = pre + d.id;
+            s.cache.set(k, { id: d.id, data: d.data, rev: target[k] ?? revs[k] ?? 0 });
+          }
+          emitSnap(s, { full: true, changed: changedIds, deleted: deletedIds });
+          return;
+        }
+        if (!changed.length) {
+          for (const k of deleted) s.cache.delete(k);
+          if (n === s.seq) emitSnap(s, { full: false, changed: [], deleted: deletedIds });
+          return;
+        }
+        const fetched = await Promise.all(changed.map((k) => call('api/doc?path=' + q(k)).then((r) => ({ k, data: r && r.data }))));
+        if (n !== s.seq) return;
+        for (const k of deleted) s.cache.delete(k);
+        const finalChanged = [];
+        const finalDeleted = deletedIds.slice();
+        for (const { k, data } of fetched) {
+          const id = k.slice(pre.length);
+          if (data && typeof data === 'object') {
+            s.cache.set(k, { id, data, rev: target[k] });
+            finalChanged.push(id);
+          } else {
+            s.cache.delete(k);
+            if (!finalDeleted.includes(id)) finalDeleted.push(id);
+          }
+        }
+        emitSnap(s, { full: false, changed: finalChanged, deleted: finalDeleted });
       } catch { s.sig = null; }
     }
     let polling = false;
+    let pollAgain = false;
     async function poll() {
-      if (polling) return;
+      if (polling) { pollAgain = true; return; }
       polling = true;
       try {
-        const r = await call('api/rev');
+        const ex = [...S.pends.values()].map((p) => p.qid).filter(Boolean);
+        const exSet = new Set(ex);
+        const qs = [];
+        if (ex.length) qs.push('excludeLive=' + q(ex.join(',')));
+        const offs = [];
+        for (const [id, b] of liveBuf) if (!exSet.has(id)) offs.push(id + ':' + b.text.length + ':' + b.reset);
+        if (offs.length) qs.push('liveOffsets=' + q(offs.join(',')));
+        const r = await call(qs.length ? 'api/rev?' + qs.join('&') : 'api/rev');
         revs = r.docs || {};
-        const lv = Array.isArray(r.lives) ? r.lives : r.live ? [r.live] : [];
-        const sig = (xs) => xs.map((x) => x.id + ':' + (x.text || '').length + ':' + x.status + ':' + x.done).join('|');
+        const rawLv = Array.isArray(r.lives) ? r.lives : r.live ? [r.live] : [];
+        const seenLive = new Set();
+        const lv = rawLv.map((L) => {
+          if (!L || !L.id) return L;
+          seenLive.add(L.id);
+          const rst = L.reset || 0;
+          if (exSet.has(L.id)) {
+            liveBuf.delete(L.id);
+            return Object.assign({}, L, { text: '' });
+          }
+          if (typeof L.text === 'string') {
+            liveBuf.set(L.id, { text: L.text, reset: rst });
+            return Object.assign({}, L, { reset: rst });
+          }
+          if (typeof L.delta === 'string') {
+            const buf = liveBuf.get(L.id);
+            if (buf && buf.reset === rst && buf.text.length === L.offset) {
+              buf.text += L.delta;
+              return Object.assign({}, L, { text: buf.text, reset: rst });
+            }
+            liveBuf.delete(L.id);
+          }
+          return Object.assign({}, L, { text: (liveBuf.get(L.id) || {}).text || '', reset: rst });
+        });
+        for (const id of [...liveBuf.keys()]) if (!seenLive.has(id)) liveBuf.delete(id);
+        const sig = (xs) => xs.map((x) => x.id + ':' + (x.text || '').length + ':' + (x.reset || 0) + ':' + x.status + ':' + x.done).join('|');
         const changed = sig(lv) !== sig(S.lives);
         S.lives = lv;
         S.liveAt = Date.now();
@@ -3298,7 +3491,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         if (r.page !== page) { page = r.page; pageChanged(); }
         if (r.topic !== topicRev) { topicRev = r.topic; topicChanged(); }
         for (const s of subs) if (sigOf(s) !== s.sig) fire(s);
-      } catch { /* 服务暂时连不上，下一轮再试 */ } finally { polling = false; }
+      } catch { /* 服务暂时连不上，下一轮再试 */ } finally {
+        polling = false;
+        if (pollAgain) { pollAgain = false; poll(); }
+      }
     }
     setInterval(() => { if (document.visibilityState !== 'hidden') poll(); }, 2000);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') poll(); });
@@ -3307,7 +3503,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         set: (data) => call('api/doc?path=' + q(key), body('PUT', data)).then((x) => { poll(); return x; }),
         delete: () => call('api/doc?path=' + q(key), { method: 'DELETE' }).then((x) => { poll(); return x; }),
       }),
-      collection: (col) => ({ orderBy: (order) => ({ onSnapshot: (cb) => { const s = { key: col, order, cb, sig: null, seq: 0 }; subs.add(s); fire(s); } }) }),
+      collection: (col) => ({ orderBy: (order) => ({ onSnapshot: (cb) => { const s = { key: col, order, cb, sig: null, seq: 0, loaded: false, cache: new Map() }; subs.add(s); fire(s); } }) }),
     };
     const files = { read: (name) => call('api/file?name=' + q(name)) };
     // 问 Claude：服务转给本机的 claude -p，一行一行流回来
