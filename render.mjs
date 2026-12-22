@@ -45,7 +45,7 @@ export function renderTopic(dir, serve = (t) => t) {
 // 页面代码最后改动的时间：模板或回答格式改了，开着的页面就刷新
 export function codeRev() {
   const m = (f) => { try { return fs.statSync(path.join(HERE, f)).mtimeMs; } catch { return 0; } };
-  return Math.max(m('template.html'), m('answer-spec.md'), m('home.html'));
+  return Math.max(m('template.html'), m('answer-spec.md'), m('home.html'), m('vendor/vl-theme.css'));
 }
 export async function codeRevAsync() {
   const m = async (f) => { try { return (await fsp.stat(path.join(HERE, f))).mtimeMs; } catch { return 0; } };
