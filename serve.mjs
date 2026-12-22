@@ -1422,28 +1422,65 @@ function sendMedia(req, res, dir, raw) {
   fs.createReadStream(real).pipe(res);
 }
 const IMG_EXT_OK = /\.(jpe?g|png|webp|gif)$/i;
+const VIDEO_EXT_OK = /\.(mp4|webm|mov|m4v)$/i;
+const VIDEO_TYPES = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/mp4' };
 const rfc5987 = (s) => encodeURIComponent(s).replace(/['()*!]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+function isPathInsideDir(filePath, dirPath) {
+  const normFile = normPath(filePath);
+  const normDir = normPath(dirPath);
+  const prefix = normDir.endsWith(path.sep) ? normDir : normDir + path.sep;
+  return normFile.startsWith(prefix);
+}
+function allowedVideoRoots(realDir) {
+  const roots = [realDir];
+  const cfg = settings();
+  const envRaw = String(process.env.VIBE_LEARNING_VIDEO_DIRS || '').trim();
+  const configured = [
+    ...(Array.isArray(cfg.videoDirs) ? cfg.videoDirs : []),
+    ...(envRaw ? envRaw.split(path.delimiter) : []),
+  ];
+  for (const raw of configured) {
+    if (typeof raw !== 'string') continue;
+    const p = raw.trim().replace(/^~(?=[\\/]|$)/, os.homedir());
+    if (!p || !path.isAbsolute(p)) continue;
+    try {
+      const realRoot = fs.realpathSync(p);
+      if (fs.statSync(realRoot).isDirectory() && !roots.includes(realRoot)) roots.push(realRoot);
+    } catch { /* 不在了 */ }
+  }
+  return roots;
+}
 // 视频要能拖进度条：浏览器按段（Range）来要，就只给那一段
 function sendVideo(req, res, dir) {
   const topic = readJson(path.join(dir, 'topic.json'));
   const f = typeof topic?.course?.video === 'string' ? topic.course.video : '';
-  let st;
-  try { st = fs.statSync(f); } catch { return json(res, 404, { error: 'not_found' }); }
+  if (!f) return json(res, 404, { error: 'not_found' });
+  const candidate = path.isAbsolute(f) ? f : path.resolve(dir, f);
+  let real, st;
+  try {
+    const realDir = fs.realpathSync(dir);
+    real = fs.realpathSync(candidate);
+    if (!VIDEO_EXT_OK.test(real)) return json(res, 404, { error: 'not_found' });
+    const roots = allowedVideoRoots(realDir);
+    if (!roots.some((root) => isPathInsideDir(real, root))) return json(res, 404, { error: 'not_found' });
+    st = fs.statSync(real);
+  } catch { return json(res, 404, { error: 'not_found' }); }
   if (!st.isFile()) return json(res, 404, { error: 'not_found' });
-  const type = /\.webm$/i.test(f) ? 'video/webm' : 'video/mp4';
+  const type = VIDEO_TYPES[path.extname(real).toLowerCase()];
+  if (!type) return json(res, 404, { error: 'not_found' });
   const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? '').trim());
   if (!m || (!m[1] && !m[2])) {
-    res.writeHead(200, { 'Content-Type': type, 'Content-Length': st.size, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' });
-    return fs.createReadStream(f).pipe(res);
+    res.writeHead(200, { 'Content-Type': type, 'Content-Length': st.size, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    return fs.createReadStream(real).pipe(res);
   }
   const start = m[1] ? Number(m[1]) : Math.max(0, st.size - Number(m[2]));
   const end = m[1] && m[2] ? Math.min(Number(m[2]), st.size - 1) : st.size - 1;
   if (start >= st.size || start > end) {
-    res.writeHead(416, { 'Content-Range': `bytes */${st.size}` });
+    res.writeHead(416, { 'Content-Range': `bytes */${st.size}`, 'X-Content-Type-Options': 'nosniff' });
     return res.end();
   }
-  res.writeHead(206, { 'Content-Type': type, 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' });
-  fs.createReadStream(f, { start, end }).pipe(res);
+  res.writeHead(206, { 'Content-Type': type, 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+  fs.createReadStream(real, { start, end }).pipe(res);
 }
 
 // 解析 liveOffsets 参数：支持紧凑格式「id:offset:reset,id2:offset2」或 JSON 对象
