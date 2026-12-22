@@ -49,8 +49,8 @@ export function codeRev() {
 }
 export async function codeRevAsync() {
   const m = async (f) => { try { return (await fsp.stat(path.join(HERE, f))).mtimeMs; } catch { return 0; } };
-  const [a, b, c, d, e, f] = await Promise.all([m('template.html'), m('answer-spec.md'), m('home.html'), m('vendor/vl-theme.css'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js')]);
-  return Math.max(a, b, c, d, e, f);
+  const rs = await Promise.all([m('template.html'), m('answer-spec.md'), m('home.html'), m('vendor/vl-theme.css'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js')]);
+  return Math.max(...rs);
 }
 
 // 首页用：每个学习项目的标题、问了几个问题、最后问的是什么、什么时候
