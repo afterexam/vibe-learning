@@ -9,3 +9,6 @@ wajo-key
 password-hash
 session-secret
 .deployed-commit
+# CI / 评测的输出
+eval-out/
+eval-dry/
