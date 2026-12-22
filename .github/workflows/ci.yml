@@ -56,9 +56,10 @@ jobs:
             node --check "$f"
           done
 
-      # node --test 会跑 test-home-index.mjs、test-incremental-sync.mjs 和 test/*.test.mjs
+      # node --test 会跑 test-home-index.mjs、test-incremental-sync.mjs 和 test/*.test.mjs。
+      # 前两个都把服务固定在 4291 端口，并行跑会抢端口（CI 上 test-incremental-sync 拿到 0 KB），所以一个一个跑
       - name: Tests (node --test)
-        run: node --test
+        run: node --test --test-concurrency=1
 
       - name: Live visual eval pipeline (dry-run, mock model)
         run: node eval/visual-eval.mjs --dry-run --limit 2 --out eval-out
