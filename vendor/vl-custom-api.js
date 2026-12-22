@@ -190,19 +190,25 @@
 .vlc-act button.main { background: var(--accent, #3b6fd8); border-color: var(--accent, #3b6fd8); color: #fff; }
 .vlc-act .grow { flex: 1; }
 `;
-  function openSettings(onChange) {
+  function openSettings(onChange, opts) {
     if (!document.getElementById('vlc-style')) {
       const st = document.createElement('style');
       st.id = 'vlc-style';
       st.textContent = CSS;
       document.head.appendChild(st);
     }
+    const O = window.VLOverlay || null;
     const old = document.querySelector('.vlc-back');
-    if (old) old.remove();
+    if (old) {
+      if (O) O.closeDialog(old, { restoreFocus: false });
+      old.remove();
+    }
+    const trigger = opts && opts.trigger !== undefined ? opts.trigger : document.activeElement;
+    const fallback = (opts && opts.fallback) || (() => document.getElementById('modes-btn') || document.getElementById('ask-modes-btn'));
     const cur = get() || { base: '', key: '', model: '' };
     const back = document.createElement('div');
     back.className = 'vlc-back';
-    back.innerHTML = '<form class="vlc-box" role="dialog" aria-modal="true" aria-labelledby="vlc-h" autocomplete="off">' +
+    back.innerHTML = '<div class="vlc-box" role="dialog" aria-modal="true" aria-labelledby="vlc-h"><form autocomplete="off">' +
       '<h2 id="vlc-h">自定义 API</h2>' +
       '<p class="vlc-note">任何 OpenAI 兼容的接口（/v1/chat/completions）。只存在这个浏览器里；回答时浏览器直接连这个地址，key 不经过 Vibe Learning 的服务器。</p>' +
       '<label for="vlc-base">接口地址</label><input id="vlc-base" type="url" placeholder="https://api.openai.com/v1" spellcheck="false">' +
@@ -210,7 +216,7 @@
       '<label for="vlc-model">模型名</label><input id="vlc-model" type="text" placeholder="gpt-4o-mini" spellcheck="false">' +
       '<p class="vlc-msg" id="vlc-msg" role="status"></p>' +
       '<div class="vlc-act"><button type="button" id="vlc-test">测试连接</button><button type="button" id="vlc-clear"' + (get() ? '' : ' hidden') + '>清除</button><span class="grow"></span>' +
-      '<button type="button" id="vlc-cancel">取消</button><button type="submit" class="main">保存</button></div></form>';
+      '<button type="button" id="vlc-cancel">取消</button><button type="submit" class="main">保存</button></div></form></div>';
     document.body.appendChild(back);
     const $ = (id) => back.querySelector('#' + id);
     $('vlc-base').value = cur.base;
@@ -218,9 +224,31 @@
     $('vlc-model').value = cur.model;
     const val = () => ({ base: $('vlc-base').value, key: $('vlc-key').value.trim(), model: $('vlc-model').value.trim() });
     const msg = (t, cls) => { const el = $('vlc-msg'); el.textContent = t; el.className = 'vlc-msg' + (cls ? ' ' + cls : ''); };
-    const close = () => { back.remove(); document.removeEventListener('keydown', onKey, true); };
+    let closed = false;
     const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
-    document.addEventListener('keydown', onKey, true);
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      if (O) {
+        O.closeDialog(back);
+      } else {
+        document.removeEventListener('keydown', onKey, true);
+      }
+      back.remove();
+    };
+    if (O) {
+      O.openDialog(back, {
+        dialogEl: back.querySelector('.vlc-box'),
+        labelledBy: 'vlc-h',
+        trigger,
+        fallback,
+        initialFocus: () => $(cur.base ? 'vlc-model' : 'vlc-base'),
+        onClose: close,
+      });
+    } else {
+      document.addEventListener('keydown', onKey, true);
+      setTimeout(() => $(cur.base ? 'vlc-model' : 'vlc-base').focus(), 0);
+    }
     back.addEventListener('mousedown', (e) => { if (e.target === back) close(); });
     $('vlc-cancel').addEventListener('click', close);
     $('vlc-clear').addEventListener('click', () => { clear(); close(); if (onChange) onChange(null); });
@@ -241,7 +269,6 @@
       close();
       if (onChange) onChange(saved);
     });
-    setTimeout(() => $(cur.base ? 'vlc-model' : 'vlc-base').focus(), 0);
   }
 
   window.VLCustom = { get, save, clear, normBase, complete, test, openSettings, CustomError };
