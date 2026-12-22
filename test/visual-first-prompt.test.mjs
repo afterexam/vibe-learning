@@ -7,36 +7,48 @@ import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkTopic } from '../render.mjs';
+import { parseViewBox, validateViewBlock } from '../visual-validator.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SPEC_PATH = path.join(REPO, 'answer-spec.md');
 const SERVE_PATH = path.join(REPO, 'serve.mjs');
 
-function getFreePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.listen(0, '127.0.0.1', () => {
-      const { port } = srv.address();
-      srv.close(() => resolve(port));
-    });
-    srv.on('error', reject);
-  });
-}
-
-test('answer-spec.md is under 20 KB, visual-first, and embeds 3 valid canonical SVG examples', () => {
-  const spec = fs.readFileSync(SPEC_PATH, 'utf8');
+function assertSpecConsistency(spec) {
   const bytes = Buffer.byteLength(spec, 'utf8');
-  assert.ok(bytes < 20480, `Expected answer-spec.md < 20 KB, got ${bytes} bytes`);
+  assert.ok(bytes < 10240, `Expected answer-spec.md < 10 KB (10240 bytes), got ${bytes} bytes`);
 
-  // No full-sentence diagram rules or permission for dense prose in SVGs
-  for (const banned of ['写成完整的句子', '字多一点没关系', '写完整的话', '画在图里，就在这一页新出来的东西']) {
-    assert.ok(!spec.includes(banned), `answer-spec.md must not include legacy rule: ${banned}`);
+  // Structured prohibition: no legacy in-SVG narration or data-say authoring instructions
+  const bannedPatterns = [
+    { name: 'legacy full-sentence rule', re: /写成完整的句子|字多一点没关系|写完整的话/ },
+    { name: 'in-SVG narration rule', re: /图上面不另放说明|话写在图里|画在图里/ },
+    { name: 'data-say authoring instruction', re: /<g\b[^>]*\bdata-say\b|\bdata-say\s*=\s*['"]\d|包在[^。\n]*data-say|steps\s*里的\s*say/i },
+    { name: 'conflicting 600px viewBox width', re: /viewBox\s*=\s*['"]0\s+0\s+600\b/i },
+  ];
+  for (const { name, re } of bannedPatterns) {
+    assert.ok(!re.test(spec), `answer-spec.md must not include ${name} (matched ${re})`);
   }
 
-  // Required rules: concise label budget, steps[].md narration, security restrictions
+  // Narrow 300px canvas exception may only appear inside the 备注卡片 section
+  const sections = spec.split(/(?=^## )/m);
+  for (const sec of sections) {
+    const heading = sec.split('\n')[0];
+    if (!heading.includes('备注卡片')) {
+      assert.ok(!/viewBox[^。\n]*300|宽\s*300/.test(sec), `300px narrow canvas exception must only appear in 备注卡片, found in: ${heading}`);
+    }
+  }
+
+  // No duplicated technical spec / palette / security clauses in prose
+  const proseLines = spec.split('\n').filter((l) => !l.trim().startsWith('{"t":"view"')).join('\n');
+  assert.equal((proseLines.match(/12KB/g) || []).length, 1, '12KB size limit should appear once (no duplicate tech spec)');
+  assert.equal((proseLines.match(/--accent-soft/g) || []).length, 1, 'Color palette should appear once (no duplicate palette)');
+  assert.equal((proseLines.match(/<foreignObject>/g) || []).length, 1, 'Security restriction clause should appear once');
+
+  // Required rules: concise label budget, steps[].md narration, declarative motion, security restrictions
   assert.match(spec, /2–5 个词/);
   assert.match(spec, /steps\[\]\.md/);
   assert.match(spec, /\.st-frame/);
+  assert.match(spec, /data-anim/);
+  assert.match(spec, /data-focus/);
   for (const tag of ['<script>', '<style>', '<image>', '<foreignObject>', '<a>', '外部链接']) {
     assert.ok(spec.includes(tag), `answer-spec.md must preserve security restriction for ${tag}`);
   }
@@ -59,9 +71,15 @@ test('answer-spec.md is under 20 KB, visual-first, and embeds 3 valid canonical 
     assert.ok(v.title && v.alt, 'Each canonical example must include title and alt');
     assert.match(v.svg, /^<svg\s+viewBox=['"][^'"]+['"][\s\S]*<\/svg>$/);
     assert.ok(!/\bwidth=|\bheight=/i.test(v.svg.slice(0, v.svg.indexOf('>'))), 'Root <svg> must not specify width/height');
+    const vb = parseViewBox(v.svg);
+    assert.ok(vb, 'Canonical SVG must have a valid viewBox');
+    assert.equal(vb.width, 720, `Canonical SVG viewBox width must be 720, got ${vb.width} for ${v.title}`);
+    assert.ok(vb.height >= 220 && vb.height <= 460, `Canonical SVG viewBox height must be 220–460, got ${vb.height} for ${v.title}`);
     assert.ok(v.svg.includes('var(--'), 'Canonical SVG must use CSS color variables');
     assert.ok(!/<(script|style|image|foreignObject|a)\b/i.test(v.svg), 'Canonical SVG must obey security restrictions');
     assert.ok(!/data-say=/i.test(v.svg), 'Canonical SVG must not stack data-say prose paragraphs');
+    const vr = validateViewBlock(v, { where: v.title });
+    assert.equal(vr.ok, true, `validateViewBlock failed for ${v.title}: ${vr.errors.join('; ')}`);
   }
 
   for (const s of steps) {
@@ -71,7 +89,27 @@ test('answer-spec.md is under 20 KB, visual-first, and embeds 3 valid canonical 
       assert.equal(st.say, undefined, 'steps example should not use steps[].say');
     }
     assert.match(s.svg, /data-step=/, 'steps SVG must use data-step attributes');
+    assert.match(s.svg, /\bdata-(?:anim|motion)=/, 'canonical steps SVG must demonstrate declarative motion (data-anim/data-motion)');
+    assert.match(s.svg, /\bdata-focus=/, 'canonical steps SVG must demonstrate data-focus');
   }
+
+  return views;
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+    srv.on('error', reject);
+  });
+}
+
+test('answer-spec.md is under 10 KB, contradiction-free, and embeds 3 valid 720px canonical SVG examples with motion', () => {
+  const spec = fs.readFileSync(SPEC_PATH, 'utf8');
+  const views = assertSpecConsistency(spec);
 
   // Validate all 3 canonical examples through render.mjs checkTopic()
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-spec-check-'));
@@ -102,6 +140,14 @@ test('answer-spec.md is under 20 KB, visual-first, and embeds 3 valid canonical 
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('answer-spec.md consistency guard rejects legacy data-say, 600px viewBox, duplicate tech spec, and >10KB bloat', () => {
+  const spec = fs.readFileSync(SPEC_PATH, 'utf8');
+  assert.throws(() => assertSpecConsistency(spec + '\n包在 <g data-say="3"> 里。\n'), /data-say/);
+  assert.throws(() => assertSpecConsistency(spec + '\n图上面不另放说明。\n'), /in-SVG narration/);
+  assert.throws(() => assertSpecConsistency(spec + '\n宽 600（viewBox="0 0 600 300"）。\n'), /600px viewBox/);
+  assert.throws(() => assertSpecConsistency(spec + '\n' + 'x'.repeat(2048)), /10 KB/);
 });
 
 test('serve.mjs DEFAULT_LEARNER and GLOBAL_DREAM_PROMPT remove full-sentence and diagram opt-out rules', () => {

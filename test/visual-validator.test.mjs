@@ -201,6 +201,91 @@ test('Gate 8 (svg_text_density): rejects text-only slides and overly long <text>
   assert.equal(r3.gates.svg_text_density, false);
 });
 
+test('Gate 9 (svg_motion_attrs): accepts valid declarative motion attributes and rejects invalid values', () => {
+  const steps3 = [{ md: '第一步' }, { md: '第二步' }, { md: '第三步' }];
+
+  // Valid declarative motion attributes covering draw, slide, scale, rotate, pulse, data-motion alias, data-from, data-delay, data-dur, data-focus
+  const validMotionSvg =
+    '<svg viewBox="0 0 720 230">' +
+    '<g data-focus="1"><rect x="20" y="40" width="120" height="50" rx="8"/></g>' +
+    '<path data-step="2" data-anim="draw" data-dur="0.4s" d="M140 65 L220 65"/>' +
+    '<g data-step="2" data-anim="slide" data-from="left" data-delay="120ms" data-focus="dim"><rect x="220" y="40" width="120" height="50" rx="8"/></g>' +
+    '<g data-step="2" data-motion="slide" data-from="-24,10" data-delay="0ms" data-focus="glow"><rect x="360" y="40" width="100" height="50" rx="8"/></g>' +
+    '<g data-step="3" data-anim="scale" data-from="0.8" data-dur="350ms" data-focus="2-3"><rect x="480" y="40" width="100" height="50" rx="8"/></g>' +
+    '<g data-step="3" data-anim="rotate" data-from="-15deg" data-delay="1.5s"><rect x="600" y="40" width="80" height="50" rx="8"/></g>' +
+    '<circle data-step="3" data-anim="pulse" cx="640" cy="120" r="8"/>' +
+    '</svg>';
+  const rOk = validateSvgMarkup(validMotionSvg, { steps: steps3 });
+  assert.equal(rOk.ok, true, `Expected valid motion SVG to pass, got: ${rOk.errors.join('; ')}`);
+  assert.equal(rOk.gates.svg_motion_attrs, true);
+
+  // Invalid animation type
+  for (const attr of ['data-anim="bounce"', 'data-motion="wiggle"', 'data-anim=""', 'data-anim="slide" data-motion="scale"']) {
+    const svg = `<svg viewBox="0 0 720 220"><g data-step="2" ${attr}><rect x="20" y="20" width="100" height="50"/></g></svg>`;
+    const r = validateSvgMarkup(svg, { steps: steps3 });
+    assert.equal(r.ok, false, `Expected invalid motion kind to fail: ${attr}`);
+    assert.equal(r.gates.svg_motion_attrs, false);
+  }
+
+  // Invalid data-from
+  for (const attr of [
+    'data-anim="slide" data-from="diagonal"',
+    'data-anim="slide" data-from="500,0"',
+    'data-anim="scale" data-from="5"',
+    'data-anim="rotate" data-from="abc"',
+  ]) {
+    const svg = `<svg viewBox="0 0 720 220"><g data-step="2" ${attr}><rect x="20" y="20" width="100" height="50"/></g></svg>`;
+    const r = validateSvgMarkup(svg, { steps: steps3 });
+    assert.equal(r.ok, false, `Expected invalid data-from to fail: ${attr}`);
+    assert.equal(r.gates.svg_motion_attrs, false);
+  }
+
+  // Invalid data-delay / data-dur format or out-of-bounds
+  for (const attr of [
+    'data-delay="-100ms"',
+    'data-delay="100px"',
+    'data-delay="6000ms"',
+    'data-delay="120"',
+    'data-dur="10ms"',
+    'data-dur="6s"',
+    'data-dur="fast"',
+  ]) {
+    const svg = `<svg viewBox="0 0 720 220"><g data-step="2" data-anim="slide" ${attr}><rect x="20" y="20" width="100" height="50"/></g></svg>`;
+    const r = validateSvgMarkup(svg, { steps: steps3 });
+    assert.equal(r.ok, false, `Expected invalid timing attr to fail: ${attr}`);
+    assert.equal(r.gates.svg_motion_attrs, false);
+  }
+
+  // Out-of-range or invalid data-focus
+  for (const attr of ['data-focus="5"', 'data-focus="2-4"', 'data-focus="3-2"', 'data-focus="0"', 'data-focus="blink"']) {
+    const svg = `<svg viewBox="0 0 720 220"><g data-step="2" ${attr}><rect x="20" y="20" width="100" height="50"/></g></svg>`;
+    const r = validateSvgMarkup(svg, { steps: steps3 });
+    assert.equal(r.ok, false, `Expected invalid data-focus to fail: ${attr}`);
+    assert.equal(r.gates.svg_motion_attrs, false);
+  }
+
+  // buildRepairPrompt includes svg_motion_attrs and targeted motion repair guidance
+  const badAnswer = [
+    JSON.stringify({ t: 'text', md: '分步看。' }),
+    JSON.stringify({
+      t: 'view',
+      kind: 'steps',
+      title: '非法动效',
+      alt: '测试',
+      steps: steps3,
+      svg: '<svg viewBox="0 0 720 220"><g data-step="2" data-anim="bounce" data-delay="9s" data-focus="9"><rect x="20" y="20" width="100" height="50"/></g></svg>',
+    }),
+  ].join('\n');
+  const vBad = validateAnswer(badAnswer);
+  assert.equal(vBad.ok, false);
+  assert.equal(vBad.gates.svg_motion_attrs, false);
+  const repairPrompt = buildRepairPrompt('BASE_PROMPT', badAnswer, vBad, 1);
+  assert.ok(repairPrompt.includes('svg_motion_attrs'), 'Repair prompt must list svg_motion_attrs gate');
+  assert.ok(repairPrompt.includes('data-anim'), 'Repair prompt must include data-anim guidance');
+  assert.ok(repairPrompt.includes('data-focus'), 'Repair prompt must include data-focus guidance');
+  assert.ok(repairPrompt.includes('bounce'), 'Repair prompt must cite the specific invalid animation value');
+});
+
 test('render.mjs checkTopic uses shared validator for SVG warnings without breaking existing checks', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-render-check-'));
   try {

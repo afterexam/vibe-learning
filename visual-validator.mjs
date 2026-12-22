@@ -1,5 +1,5 @@
 // 共享的确定性可视化校验器：被 serve.mjs、render.mjs、check.mjs 共用。
-// 零外部依赖，负责 JSON 行解析、8 项视觉质量门禁校验、定向修复提示词生成与质量遥测记录。
+// 零外部依赖，负责 JSON 行解析、9 项视觉质量门禁校验、定向修复提示词生成与质量遥测记录。
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -10,6 +10,15 @@ export const FORBIDDEN_SVG_TAGS = Object.freeze(['style', 'image', 'foreignObjec
 export const FORBIDDEN_SVG_TAG_SET = new Set(FORBIDDEN_SVG_TAGS.map((t) => t.toLowerCase()));
 export const GEOMETRIC_PRIMITIVE_TAGS = new Set(['rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'path']);
 
+export const VALID_MOTION_KINDS = Object.freeze(['draw', 'slide', 'scale', 'rotate', 'pulse']);
+export const VALID_MOTION_KIND_SET = new Set(VALID_MOTION_KINDS);
+export const VALID_FROM_DIRECTIONS = Object.freeze(['left', 'right', 'up', 'down', 'top', 'bottom']);
+export const VALID_FROM_DIRECTION_SET = new Set(VALID_FROM_DIRECTIONS);
+export const MOTION_DELAY_MIN_MS = 0;
+export const MOTION_DELAY_MAX_MS = 5000;
+export const MOTION_DUR_MIN_MS = 50;
+export const MOTION_DUR_MAX_MS = 5000;
+
 export const QUALITY_GATES = Object.freeze([
   'json_format',
   'view_required',
@@ -19,6 +28,7 @@ export const QUALITY_GATES = Object.freeze([
   'svg_forbidden_tags',
   'svg_step_parity',
   'svg_text_density',
+  'svg_motion_attrs',
 ]);
 
 export const VIEW_KINDS = Object.freeze([
@@ -216,7 +226,57 @@ function stripSvgProlog(src) {
   return s.trim();
 }
 
-// 校验单张 SVG 的结构、大小、标签平衡、禁用标签、步骤一致性和文字密度
+// 解析单个标签上的属性键值对（支持双引号与单引号，零外部依赖）
+function extractTagAttrs(attrStr) {
+  const map = new Map();
+  const re = /([A-Za-z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m;
+  while ((m = re.exec(String(attrStr || ''))) !== null) {
+    map.set(m[1].toLowerCase(), m[2] ?? m[3] ?? '');
+  }
+  return map;
+}
+
+// 解析声明式动效时间属性（要求毫秒 ms 或秒 s 单位，返回毫秒值或 null）
+function parseMotionTimeMs(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  const m = /^(\d+(?:\.\d+)?)\s*(ms|s)$/.exec(s);
+  if (!m) return null;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n)) return null;
+  return m[2] === 's' ? n * 1000 : n;
+}
+
+// 校验 data-from 取值（按动画类型校验方向关键词、坐标偏移或数值范围）
+function validateMotionFrom(raw, kind) {
+  const v = String(raw ?? '').trim().toLowerCase();
+  if (!v) return false;
+  if (kind === 'slide') {
+    if (VALID_FROM_DIRECTION_SET.has(v)) return true;
+    const coord = /^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/.exec(v);
+    if (!coord) return false;
+    const dx = Number(coord[1]);
+    const dy = Number(coord[2]);
+    return Number.isFinite(dx) && Number.isFinite(dy) && Math.abs(dx) <= 160 && Math.abs(dy) <= 160;
+  }
+  if (kind === 'scale') {
+    if (!/^\d+(?:\.\d+)?$/.test(v)) return false;
+    const sc = Number(v);
+    return Number.isFinite(sc) && sc >= 0.1 && sc <= 2;
+  }
+  if (kind === 'rotate') {
+    const rm = /^(-?\d+(?:\.\d+)?)(?:deg)?$/.exec(v);
+    if (!rm) return false;
+    const deg = Number(rm[1]);
+    return Number.isFinite(deg) && deg >= -360 && deg <= 360;
+  }
+  // 未指定 anim 类型或其他类型时，允许合法方向词、坐标对或有限数值/角度
+  if (VALID_FROM_DIRECTION_SET.has(v)) return true;
+  if (/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/.test(v)) return true;
+  return /^(-?\d+(?:\.\d+)?)(?:deg)?$/.test(v);
+}
+
+// 校验单张 SVG 的结构、大小、标签平衡、禁用标签、步骤一致性、文字密度与声明式动效属性
 export function validateSvgMarkup(svg, opts = {}) {
   const {
     where = '',
@@ -235,6 +295,7 @@ export function validateSvgMarkup(svg, opts = {}) {
     svg_forbidden_tags: true,
     svg_step_parity: true,
     svg_text_density: true,
+    svg_motion_attrs: true,
   };
   const metrics = {
     bytes: 0,
@@ -450,6 +511,79 @@ export function validateSvgMarkup(svg, opts = {}) {
     }
   }
 
+  // Gate: svg_motion_attrs（校验声明式动效属性：data-anim / data-motion / data-from / data-delay / data-dur / data-focus）
+  const stepCount = Array.isArray(steps) ? steps.length : null;
+  for (const tok of tokens) {
+    if (tok.type !== 'open' && tok.type !== 'self') continue;
+    if (!/\bdata-(?:anim|motion|from|delay|dur|focus)\s*=/i.test(tok.attrs)) continue;
+    const attrs = extractTagAttrs(tok.attrs);
+    let kind = '';
+
+    for (const attrName of ['data-anim', 'data-motion']) {
+      if (!attrs.has(attrName)) continue;
+      const raw = attrs.get(attrName);
+      const val = raw.trim().toLowerCase();
+      if (!VALID_MOTION_KIND_SET.has(val)) {
+        gates.svg_motion_attrs = false;
+        errors.push(`${prefix}${attrName}「${raw}」不合法，只能是 ${VALID_MOTION_KINDS.join(' / ')}`);
+      } else if (kind && kind !== val) {
+        gates.svg_motion_attrs = false;
+        errors.push(`${prefix}同一元素上的 data-anim「${kind}」与 data-motion「${val}」冲突`);
+      } else {
+        kind = val;
+      }
+    }
+
+    if (attrs.has('data-from')) {
+      const raw = attrs.get('data-from');
+      if (!validateMotionFrom(raw, kind)) {
+        gates.svg_motion_attrs = false;
+        errors.push(`${prefix}data-from「${raw}」格式或范围不合法（slide 支持 left/right/up/down 或 dx,dy，scale 支持 0.1–2，rotate 支持 -360–360）`);
+      }
+    }
+
+    if (attrs.has('data-delay')) {
+      const raw = attrs.get('data-delay');
+      const ms = parseMotionTimeMs(raw);
+      if (ms == null || ms < MOTION_DELAY_MIN_MS || ms > MOTION_DELAY_MAX_MS) {
+        gates.svg_motion_attrs = false;
+        errors.push(`${prefix}data-delay「${raw}」不合法，须为 ${MOTION_DELAY_MIN_MS}–${MOTION_DELAY_MAX_MS}ms（带 ms 或 s 单位）`);
+      }
+    }
+
+    if (attrs.has('data-dur')) {
+      const raw = attrs.get('data-dur');
+      const ms = parseMotionTimeMs(raw);
+      if (ms == null || ms < MOTION_DUR_MIN_MS || ms > MOTION_DUR_MAX_MS) {
+        gates.svg_motion_attrs = false;
+        errors.push(`${prefix}data-dur「${raw}」不合法，须为 ${MOTION_DUR_MIN_MS}–${MOTION_DUR_MAX_MS}ms（带 ms 或 s 单位）`);
+      }
+    }
+
+    if (attrs.has('data-focus')) {
+      const raw = attrs.get('data-focus');
+      const val = raw.trim().toLowerCase();
+      if (val !== 'dim' && val !== 'glow' && val !== 'fade') {
+        const fm = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(val);
+        if (!fm) {
+          gates.svg_motion_attrs = false;
+          errors.push(`${prefix}data-focus「${raw}」不合法，只能写成 dim、glow 或页码范围（如 2 或 2-3）`);
+        } else {
+          const a = Number(fm[1]);
+          const b = fm[2] != null ? Number(fm[2]) : a;
+          if (a < 1 || b < a || (stepCount != null && stepCount >= 2 && (a > stepCount || b > stepCount))) {
+            gates.svg_motion_attrs = false;
+            errors.push(
+              stepCount != null && stepCount >= 2
+                ? `${prefix}data-focus「${raw}」超出了 1 到 ${stepCount} 页`
+                : `${prefix}data-focus「${raw}」页码范围不合法`
+            );
+          }
+        }
+      }
+    }
+  }
+
   return {
     ok: errors.length === 0,
     errors,
@@ -469,6 +603,7 @@ export function validateViewBlock(b, opts = {}) {
     svg_forbidden_tags: true,
     svg_step_parity: true,
     svg_text_density: true,
+    svg_motion_attrs: true,
   };
   const mergeSvg = (r) => {
     for (const k of Object.keys(gates)) if (r.gates[k] === false) gates[k] = false;
@@ -523,6 +658,7 @@ export function validateBlocks(blocks, opts = {}) {
     svg_forbidden_tags: true,
     svg_step_parity: true,
     svg_text_density: true,
+    svg_motion_attrs: true,
   };
 
   const usable = list.filter(
@@ -554,7 +690,7 @@ export function validateBlocks(blocks, opts = {}) {
   return { ok: errors.length === 0, errors, gates, viewCount: views.length };
 }
 
-// 校验完整的模型原始文本输出（覆盖全部 8 项视觉质量门禁）
+// 校验完整的模型原始文本输出（覆盖全部 9 项视觉质量门禁）
 export function validateAnswer(text, opts = {}) {
   const parsed = parseAnswerObjects(text);
   if (!parsed.ok) {
@@ -572,6 +708,7 @@ export function validateAnswer(text, opts = {}) {
         svg_forbidden_tags: false,
         svg_step_parity: false,
         svg_text_density: false,
+        svg_motion_attrs: false,
       },
       viewCount: 0,
     };
@@ -604,6 +741,7 @@ export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt 
     '- 必须包含至少一个合法的 view 块（如 draw 或 steps），严禁退回纯文字回答。\n' +
     '- SVG 必须有完整 <svg viewBox="...">…</svg>、体积小于 30KB、标签严格闭合、不使用 <style>/<image>/<foreignObject>/<a>/<script> 或事件属性。\n' +
     '- steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应。\n' +
+    '- 声明式动效属性必须合法：data-anim / data-motion 仅限 draw/slide/scale/rotate/pulse；data-from 仅限方向词（left/right/up/down）或合法数值；data-delay（0–5000ms）与 data-dur（50–5000ms）须带 ms 或 s 单位；data-focus 仅限 dim、glow 或 1..n 页码范围。\n' +
     '- 图内用清晰的几何图形与短标签表达结构，不要写成大段纯文字幻灯片。\n' +
     (snippet ? `\n【你上一次的无效输出（供参考定位问题）】\n${snippet}` : '')
   );
