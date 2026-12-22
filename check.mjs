@@ -13,6 +13,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { renderTopic, checkTopic, HERE } from './render.mjs';
+import { validateBlocks } from './visual-validator.mjs';
 
 const dir = path.resolve(process.argv[2] ?? '.');
 const lint = checkTopic(dir);
@@ -20,6 +21,12 @@ for (const w of lint.warnings) console.warn('提醒：' + w);
 if (lint.errors.length) {
   console.error('格式有问题：\n' + lint.errors.map((e) => '- ' + e).join('\n'));
   process.exit(1);
+}
+// 使用共享视觉校验器汇总项目内已保存问答的 SVG 质量门禁状态
+for (const qa of (() => { try { return fs.readdirSync(path.join(dir, 'data', 'qa')).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(fs.readFileSync(path.join(dir, 'data', 'qa', n), 'utf8'))).filter(Boolean); } catch { return []; } })()) {
+  if (!Array.isArray(qa.blocks) || qa.lesson) continue;
+  const vr = validateBlocks(qa.blocks, { requireView: false });
+  if (!vr.ok) for (const err of vr.errors) console.warn(`视觉校验提醒（${qa.id}）：${err}`);
 }
 // 页面从本机服务的 /_vendor/ 取开源库；这里用 file:// 打开，换成 vendor/ 的文件地址
 const pageHtml = renderTopic(dir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
@@ -125,11 +132,75 @@ const runner = `<script>
     const box = document.getElementById('stream-scroll');
     if (box.scrollWidth > box.clientWidth + 2) out.push({ where: '学习流', kind: '横向溢出', detail: '内容宽 ' + box.scrollWidth + '，可见宽 ' + box.clientWidth });
     if (where === '学习流') for (const k of ${JSON.stringify(KINDS)}) if (!document.querySelector('#stream .v-' + k)) out.push({ where, kind: '图没画出来', detail: k });
+    function checkSvgGeometry(svg, fig, whereLabel) {
+      const svgRect = svg.getBoundingClientRect();
+      if (svgRect.width <= 0 || svgRect.height <= 0) return;
+      const figRect = fig.getBoundingClientRect();
+      const vbRaw = (svg.getAttribute('viewBox') || '').trim().split(/[\\s,]+/).map(Number);
+      const hasVb = vbRaw.length === 4 && vbRaw.every((n) => Number.isFinite(n)) && vbRaw[2] > 0 && vbRaw[3] > 0;
+      if (!hasVb) {
+        out.push({ where: whereLabel, kind: 'SVG 缺少合法 viewBox', detail: text(fig) });
+        return;
+      }
+      const [minX, minY, vbW, vbH] = vbRaw;
+      const svgCTM = svg.getScreenCTM && svg.getScreenCTM();
+      const invSvgCTM = svgCTM ? svgCTM.inverse() : null;
+      const boxes = [];
+      for (const t of svg.querySelectorAll('text')) {
+        const tcs = getComputedStyle(t);
+        if (tcs.display === 'none' || tcs.visibility === 'hidden' || parseFloat(tcs.opacity) === 0) continue;
+        const label = text(t);
+        if (!label) continue;
+        let bb;
+        try { bb = t.getBBox(); } catch { continue; }
+        if (!bb || bb.width <= 0 || bb.height <= 0) continue;
+        let left = bb.x, top = bb.y, right = bb.x + bb.width, bottom = bb.y + bb.height;
+        const tCTM = t.getScreenCTM && t.getScreenCTM();
+        if (invSvgCTM && tCTM) {
+          const m = invSvgCTM.multiply(tCTM);
+          const pts = [
+            [bb.x, bb.y],
+            [bb.x + bb.width, bb.y],
+            [bb.x, bb.y + bb.height],
+            [bb.x + bb.width, bb.y + bb.height],
+          ].map(([px, py]) => ({ x: m.a * px + m.c * py + m.e, y: m.b * px + m.d * py + m.f }));
+          left = Math.min(...pts.map((p) => p.x));
+          right = Math.max(...pts.map((p) => p.x));
+          top = Math.min(...pts.map((p) => p.y));
+          bottom = Math.max(...pts.map((p) => p.y));
+        }
+        if (left < minX - 2 || top < minY - 2 || right > minX + vbW + 2 || bottom > minY + vbH + 2) {
+          out.push({ where: whereLabel, kind: 'SVG 文字超出 viewBox', detail: '「' + label + '」超出 viewBox(' + minX + ',' + minY + ',' + vbW + ',' + vbH + ')' });
+        }
+        const tr = t.getBoundingClientRect();
+        if (tr.width > 0 && tr.height > 0 && (tr.left < figRect.left - 2 || tr.right > figRect.right + 2 || tr.top < figRect.top - 2 || tr.bottom > figRect.bottom + 2)) {
+          out.push({ where: whereLabel, kind: 'SVG 文字超出图框', detail: '「' + label + '」超出 .view-fig' });
+        }
+        boxes.push({ label, left, top, right, bottom });
+      }
+      for (let ai = 0; ai < boxes.length; ai++) {
+        const a = boxes[ai];
+        const areaA = (a.right - a.left) * (a.bottom - a.top);
+        for (let bi = ai + 1; bi < boxes.length; bi++) {
+          const b = boxes[bi];
+          const ovW = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const ovH = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (ovW > 2 && ovH > 2) {
+            const areaB = (b.right - b.left) * (b.bottom - b.top);
+            const minArea = Math.min(areaA, areaB);
+            if (minArea > 0 && (ovW * ovH) / minArea > 0.12) {
+              out.push({ where: whereLabel, kind: 'SVG 文字重叠', detail: '「' + a.label + '」与「' + b.label + '」重叠' });
+            }
+          }
+        }
+      }
+    }
     for (const fig of document.querySelectorAll('#stream .view-fig')) {
       if (fig.scrollWidth > fig.clientWidth + 2) out.push({ where: '学习流', kind: '图比回答区宽', detail: name(fig) + '「' + text(fig) + '」' });
+      for (const svg of fig.querySelectorAll('svg')) checkSvgGeometry(svg, fig, where);
       for (const el of fig.querySelectorAll('*')) {
         const cs = getComputedStyle(el);
-        // SVG 里的文字没有 CSS 的框，浏览器报的 scrollWidth 不可靠（同样的图，页面别处一改它就变）；这里只查 HTML 的字
+        // SVG 节点已由上面的 checkSvgGeometry 通过 getBBox / getBoundingClientRect 检查；这里只查 HTML 节点的 scrollWidth
         if (el instanceof SVGElement || cs.display === 'none' || cs.overflowX !== 'visible' || el.closest('pre') || el.closest('.katex')) continue;
         if (el.scrollWidth > el.clientWidth + 2 && el.clientWidth > 0 && /\\S/.test(el.textContent || '')) out.push({ where: '学习流', kind: '文字撑出了框', detail: name(el) + '「' + text(el) + '」' });
       }
