@@ -26,7 +26,7 @@
 - **字数预算**：节点标签 **2–5 个词**（简短真术语，不写整句）；标注最多 **1 句简短短语**（≤10 字）。
 - 重点用 `--marker`（黄）或 `--accent`（蓝）突出；一图一模型，最多两张。
 - `title` 点题；`alt` 一句话记画面与比喻，供后续回答和总结延续。
-- 技术规范：完整 `<svg viewBox='0 0 720 高'>`（无 `width`/`height`，高 220–460，≤12KB）；主标签 15–16px，短注 13–14px，标题 18px，不压字、不压线、不出界；换行用 `<text>`/`<tspan>`；含 `$…$` 的 `<text>` 单行留宽；箭头用 `<marker>`。
+- 技术规范：完整 `<svg viewBox='0 0 720 高'>`（无 `width`/`height`，高 220–460，四周留≥12边距，≤12KB）；主标签 15–16px，短注≥13px（窄屏≥11px），标题 18px，不压字线、不出界；换行用 `<text>`/`<tspan>`；含 `$…$` 单行留宽；箭头用 `<marker>`。
 - 配色（写 `style`）：`--ink` 正文 · `--ink-2` 次要 · `--ink-3` 淡色 · `--rule` 浅线 · `--sheet` 白底 · `--paper` 浅灰 · `--code-bg` 灰块 · `--accent` 主蓝 · `--accent-soft` 浅蓝 · `--marker` 黄 · `--ok` 绿 · `--r-causes` 橙 · `--r-contrast` 红。
 - 安全限制：禁用 `<script>`、`<style>`、`<image>`、`<foreignObject>`、`<a>`、外部链接、事件属性。
 
@@ -48,7 +48,7 @@
 {"t":"view","kind":"steps","title":"调用栈压栈与弹栈","alt":"竖向栈帧：调用向上压栈，返回后弹出释放","steps":[{"md":"程序启动，将 **main 栈帧** 压入栈底。"},{"md":"调用 `double(5)`，压入 **double 栈帧** 并填入 `x=5`。"},{"md":"算出 `10` 并返回，栈帧弹出释放，结果回传 `main`。"}],"svg":"<svg viewBox='0 0 720 230'><defs><marker id='b' viewBox='0 0 10 10' refX='8' refY='5' markerWidth='6' markerHeight='6' orient='auto'><path d='M0 1L8 5L0 9z' style='fill:var(--accent)'/></marker></defs><rect x='220' y='20' width='220' height='190' rx='10' style='fill:var(--paper);stroke:var(--rule);stroke-width:2'/><text x='330' y='44' text-anchor='middle' font-size='14' style='fill:var(--ink-2)'>调用栈（后进先出）</text><rect x='244' y='148' width='172' height='44' rx='8' style='fill:var(--sheet);stroke:var(--ink-3);stroke-width:1.5'/><text x='330' y='175' text-anchor='middle' font-size='15' font-weight='bold' style='fill:var(--ink)'>main 栈帧</text><g data-step='2-2'><rect x='238' y='78' width='184' height='56' rx='10' style='fill:none;stroke:var(--marker);stroke-width:4'/><rect x='244' y='84' width='172' height='44' rx='8' style='fill:var(--accent-soft);stroke:var(--accent);stroke-width:2'/><text x='330' y='111' text-anchor='middle' font-size='15' font-weight='bold' style='fill:var(--ink)'>double(x=5)</text></g><g data-step='3'><rect x='244' y='84' width='172' height='44' rx='8' stroke-dasharray='5 4' style='fill:none;stroke:var(--ink-3)'/><text x='330' y='111' text-anchor='middle' font-size='14' style='fill:var(--ink-3)'>已弹出释放</text><path d='M422 106Q480 136 422 170' fill='none' stroke-width='2' marker-end='url(#b)' style='stroke:var(--accent)'/><text x='492' y='144' font-size='15' font-weight='bold' style='fill:var(--ok)'>返回 10</text></g></svg>"}
 
 ## 备注卡片与复述
-- **备注卡片**（300px 宽）：1–2 句答完；配图 `viewBox='0 0 300 高'`，字号 13，≤4 元素，不用 `steps`，保持 2–5 词短标签。展开整页后照常答。
+- **备注卡片**（300px 宽）：1–2 句答完；配图 `viewBox='0 0 300 高'`（高≤200，留≥10边距），字号≥13（窄屏≥11px），≤4 元素，不用 `steps`，保持 2–5 词短标签。展开整页后照常答。
 - **复述**（「这是一页复述」）：1–2 句评对错；先画他讲的模型（`title:"你讲的模型"`，错处 `--r-contrast` 标简短正解，漏项虚线框标「缺少：…」），再在其布局上画正确模型（改动处用 `--marker`/`--accent`）。全对只画第一张。
 
 ## 现成格式（少用，其余用 draw）
