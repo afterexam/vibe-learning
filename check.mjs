@@ -73,6 +73,8 @@ const fixture = {
     { t: 'view', kind: 'steps', title: '一张图分几页亮', alt: '三页', steps: [{ md: '第一页只有底子' }, { md: '第二页多出一个框，外面亮一圈' }, { md: '第三页再多一个框，亮的那圈没了' }], svg: '<svg viewBox="0 0 720 120"><rect x="20" y="20" width="200" height="80" rx="10" style="fill:var(--accent-soft)"/><g data-step="2"><rect x="260" y="20" width="200" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/></g><rect data-step="2-2" x="255" y="15" width="210" height="90" rx="12" style="fill:none;stroke:var(--marker);stroke-width:4"/><g data-step="3"><rect x="500" y="20" width="200" height="80" rx="10" style="fill:var(--marker)"/></g></svg>' },
     // 边讲边画：每页的话画在图里（data-say），上面不放说明；翻过去以后变淡
     { t: 'view', kind: 'steps', title: '边讲边画', alt: '三页，话在图里', steps: [{ say: '第一页的话' }, { say: '第二页的话' }, { say: '第三页的话' }], svg: '<svg viewBox="0 0 600 120"><g data-say="1"><text x="20" y="30">第一页的话</text></g><g data-step="2"><rect x="300" y="40" width="120" height="30" rx="6" style="fill:var(--accent-soft)"/></g><g data-say="2"><text x="20" y="60">第二页的话</text></g><g data-say="3"><text x="20" y="90">第三页的话</text></g></svg>' },
+    // 动效编排：路径绘制（draw）、滑入（slide）、缩放（scale）、旋转（rotate）、脉动（pulse）、延迟（data-delay）、聚焦/淡化（data-focus）
+    { t: 'view', kind: 'steps', title: '动效编排', alt: '三页动效演示', steps: [{ md: '第一步：起点框' }, { md: '第二步：连线绘制，目标框滑入' }, { md: '第三步：结果放大并脉动，旧步骤变淡' }], svg: '<svg viewBox="0 0 600 140"><g data-focus="1"><rect x="20" y="40" width="120" height="60" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="80" y="75" text-anchor="middle">起点</text></g><path data-step="2" data-anim="draw" data-dur="400ms" d="M140 70 L240 70" style="fill:none;stroke:var(--accent);stroke-width:3"/><g data-step="2" data-anim="slide" data-from="left" data-delay="120ms" data-focus="dim"><rect x="240" y="40" width="120" height="60" rx="10" style="fill:var(--sheet);stroke:var(--accent)"/><text x="300" y="75" text-anchor="middle">处理</text></g><path data-step="3" data-anim="draw" d="M360 70 L450 70" style="fill:none;stroke:var(--ok);stroke-width:3"/><g data-step="3" data-anim="scale" data-delay="150ms"><rect x="450" y="40" width="120" height="60" rx="10" style="fill:var(--marker);stroke:var(--r-causes)"/><text x="510" y="75" text-anchor="middle">结果</text></g><circle data-step="3" data-anim="pulse" cx="560" cy="48" r="7" style="fill:var(--accent)"/></svg>' },
     { t: 'img', items: [{ src: 'media/样例.jpg', caption: '一张截图的说明，长一点看看换行' }, { src: 'media/样例二.jpg', caption: '第二张' }] },
     { t: 'fold', kind: 'quiz', title: 'Q1　一道自测题，题目比较长，看看折起来的时候怎么换行', md: '答案。' },
   ],
@@ -199,7 +201,7 @@ const runner = `<script>
   const lessonStep = () => document.querySelector('#main .qa.lesson .st[data-key]');
   // 一张图分几页亮出来：标着 2、2-2、3 的三样东西各亮没亮
   const layer = () => sample().querySelector('.st.layer');
-  const layerShown = (st) => ['2', '2-2', '3'].map((v) => { const el = st.querySelector('.st-pic [data-step="' + v + '"]'); return el && getComputedStyle(el).visibility !== 'hidden' ? '亮' : '暗'; }).join('');
+  const layerShown = (st) => ['2', '2-2', '3'].map((v) => { const el = st.querySelector('.st-pic [data-step="' + v + '"]'); return el && !el.classList.contains('st-off') && getComputedStyle(el).visibility !== 'hidden' ? '亮' : '暗'; }).join('');
   // 边讲边画的图（正文里的、侧栏卡片里的）翻到第几页
   const cardSays = () => document.querySelector('#rail .card[data-t="zz-t1"] .st.says');
   const pageOf = (st) => (st ? [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on')) : -1);
@@ -287,6 +289,35 @@ const runner = `<script>
       const cst = cardSays();
       if (!cst) out.push({ where: '边讲边画', kind: '侧栏卡片里的一步步的图没画出来', detail: '' });
       else cst.querySelector('[data-stgo="1"]').click();
+    },
+    () => {
+      // 动效编排：data-anim="draw" 量路径长度、data-from/data-delay 写进 CSS 变量、data-focus 切换高亮和淡化、播放/暂停/重播按钮可用
+      const fig = [...sample().querySelectorAll('.v-steps')].find((f) => (f.querySelector('.vt')?.textContent || '').trim() === '动效编排');
+      const st = fig && fig.querySelector('.st.layer');
+      if (!st) { out.push({ where: '动效编排', kind: '没画出来', detail: '' }); return; }
+      const p2 = st.querySelector('path[data-step="2"][data-anim="draw"]');
+      const g2 = st.querySelector('g[data-step="2"][data-anim="slide"]');
+      const f1 = st.querySelector('g[data-focus="1"]');
+      const pulse = st.querySelector('[data-anim="pulse"]');
+      if (!p2 || !p2.classList.contains('st-draw') || !(parseFloat(p2.style.getPropertyValue('--st-len')) > 0)) out.push({ where: '动效编排', kind: 'draw 路径没量出长度', detail: p2 ? p2.style.getPropertyValue('--st-len') : '缺元素' });
+      if (!g2 || g2.style.getPropertyValue('--st-dx') !== '-24px' || g2.style.getPropertyValue('--st-delay') !== '120ms') out.push({ where: '动效编排', kind: 'slide/delay 参数没生效', detail: g2 ? g2.style.getPropertyValue('--st-dx') + '/' + g2.style.getPropertyValue('--st-delay') : '缺元素' });
+      if (!f1 || !f1.classList.contains('st-focus')) out.push({ where: '动效编排', kind: '第 1 页聚焦没高亮', detail: '' });
+      st.querySelector('[data-stmove="1"]').click();
+      if (p2 && p2.classList.contains('st-off')) out.push({ where: '动效编排', kind: '翻到第 2 页后 draw 路径还藏着', detail: '' });
+      if (f1 && !f1.classList.contains('st-dim')) out.push({ where: '动效编排', kind: '翻到第 2 页后旧聚焦没变淡', detail: '' });
+      st.querySelector('[data-stmove="1"]').click();
+      if (g2 && !g2.classList.contains('st-dim')) out.push({ where: '动效编排', kind: '翻到第 3 页后 data-focus="dim" 没变淡', detail: '' });
+      if (pulse && !pulse.classList.contains('st-pulse-on')) out.push({ where: '动效编排', kind: '第 3 页 pulse 没激活', detail: '' });
+      const playBtn = st.querySelector('[data-stplay]');
+      const replayBtn = st.querySelector('[data-streplay]');
+      if (!playBtn || !replayBtn) { out.push({ where: '动效编排', kind: '缺少播放或重播按钮', detail: '' }); return; }
+      replayBtn.click();
+      playBtn.click();
+      if (!st.classList.contains('playing') || playBtn.getAttribute('aria-pressed') !== 'true') out.push({ where: '动效编排', kind: '点播放没进入播放状态', detail: '' });
+      playBtn.click();
+      if (st.classList.contains('playing') || playBtn.getAttribute('aria-pressed') !== 'false') out.push({ where: '动效编排', kind: '点暂停没停下', detail: '' });
+      st.querySelector('[data-stgo="0"]').click();
+      if (p2 && !p2.classList.contains('st-off')) out.push({ where: '动效编排', kind: '退回第 1 页后 draw 路径没重置', detail: '' });
     },
     () => {
       // 一步步的图：「下一步」翻到第二张，「上一步」在第一张时藏着
