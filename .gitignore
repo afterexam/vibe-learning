@@ -8,3 +8,4 @@ wajo-key
 .env
 password-hash
 session-secret
+.deployed-commit
