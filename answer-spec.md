@@ -33,7 +33,8 @@
 ## 一步步翻（steps）
 只画一张完整图，每页揭示一个视觉变化（3–7 页，`steps` 写在 `svg` 前）。
 - **解说放图外 `steps[].md`**：每步 1–2 句，首次真术语**加粗**，渲染在图上方 `.st-frame`。**不要**在 SVG 内堆 `data-say` 段落。
-- **SVG 纯图形+短标签**：用 `data-step='2'`（第 2 页起常驻）或 `data-step='2-3'`（仅第 2–3 页）控制显现；可用仅当页可见的黄色高亮框（`data-step='2-2'`）；不写「第 1 步」编号。
+- **SVG 纯图形+短标签**：用 `data-step='2'`（第 2 页起常驻）或 `data-step='2-3'`（仅第 2–3 页）控制显现；可用仅当页可见的黄色高亮框（`data-step='2-2'`）或 `data-focus='dim'`/`'2'` 平滑变淡与聚焦；不写「第 1 步」编号。
+- **动效编排（可选）**：在 `<g>`/`<path>`/`<line>` 上声明 `data-anim='draw|slide|scale|rotate|pulse'`（`slide` 配 `data-from='left|right|up|down'`）、`data-delay='120ms'`、`data-dur='450ms'`；不写 `<style>`/`<animate>`，不与自带 `transform` 冲突。
 
 ## 标准示例
 
