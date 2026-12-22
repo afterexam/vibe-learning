@@ -255,7 +255,7 @@ tspan.cm.on { fill: var(--accent); }
 .card .cdel { visibility: hidden; }
 .card:hover .cdel, .card.on .cdel, .card .cdel.arm, .card .cdel:focus-visible { visibility: visible; }
 .thread-head { margin: 0 0 28px; }
-.q-quote { border-left: 3px solid var(--marker); padding: 2px 0 2px 12px; color: var(--ink); font-size: 15px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 6px; }
+.q-quote { border-left: 3px solid var(--marker); padding: 2px 0 2px 12px; color: var(--ink); font-size: 15px; font-weight: 400; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 6px; }
 /* ---------- 复述：白框右上角的图标，复述页，复述合集页，收进思维模型 ---------- */
 /* 图标里没有字（字在 data-tip 里，鼠标移上去才显示），不然会混进回答的文字，标记和备注的位置就错了 */
 .a { position: relative; }
@@ -428,9 +428,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 }
 
 /* compare：对比 */
-.cv-grid { display: grid; border: 1px solid var(--rule); border-radius: var(--r); overflow: hidden; }
-.cv-grid > div { padding: 9px 12px; border-top: 1px solid var(--rule); font-size: 14px; line-height: 1.55; min-width: 0; overflow-wrap: anywhere; }
-.cv-grid > .cv-h { border-top: 0; background: var(--code-bg); font-weight: 650; }
+.cv-grid { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; border: 1px solid var(--rule); border-radius: var(--r); overflow: hidden; }
+.cv-grid th, .cv-grid td { padding: 9px 12px; border-top: 1px solid var(--rule); font-size: 14px; font-weight: 400; line-height: 1.55; text-align: left; vertical-align: top; min-width: 0; overflow-wrap: anywhere; }
+.cv-grid thead th { border-top: 0; background: var(--code-bg); font-weight: 650; }
 .cv-a { color: var(--ink-3); font-size: 13px !important; }
 .cv-cards { display: none; flex-direction: column; gap: 10px; }
 .cv-card { border: 1px solid var(--rule); border-radius: var(--r); padding: 10px 12px; }
@@ -584,16 +584,18 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
 </style>
+<link rel="stylesheet" href="/_vendor/vl-a11y.css">
 
+<a class="skip-link" href="#main">跳到主要内容</a>
 <div class="app" id="app">
   <header class="top">
     <a class="btn home" href="/" title="首页" aria-label="首页"><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></a>
     <button type="button" class="btn" id="btn-back">← 返回</button>
     <nav class="crumbs" id="crumbs" aria-label="在哪一页"></nav>
     <nav class="parts-nav" id="parts-nav" aria-label="这一集分几段" hidden><button type="button" data-part="pre">预习</button><button type="button" data-part="learn">学</button><button type="button" data-part="review">复习</button></nav>
-    <button type="button" class="btn" id="btn-video" hidden>视频</button>
+    <button type="button" class="btn" id="btn-video" aria-pressed="false" hidden>视频</button>
     <button type="button" class="btn" id="btn-retells" data-go="~r" hidden>复述</button>
-    <button type="button" class="btn" id="btn-map" title="所有页和问题画成一张地图">地图</button>
+    <button type="button" class="btn" id="btn-map" aria-pressed="false" title="所有页和问题画成一张地图">地图</button>
     <button type="button" class="btn" id="btn-tour">教程</button>
   </header>
 
@@ -623,7 +625,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           <button type="button" class="send stop" id="btn-stop" title="停止回答" aria-label="停止回答" hidden><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor"/></svg></button>
           <button type="submit" class="send" id="btn-send" title="问（Enter）" aria-label="问"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         </div>
-        <p class="hint" id="ask-status"></p>
+        <div class="ask-status-bar" id="ask-status-bar" hidden><p class="hint" id="ask-status" role="status" aria-live="polite" aria-atomic="true"></p><span class="hint" id="ask-status-tick" aria-hidden="true"></span></div>
       </div></div>
     </form>
     <div class="mapview" id="mapview" role="dialog" aria-modal="true" aria-labelledby="map-title" hidden><div class="map-head"><b id="map-title">地图</b><button type="button" class="btn sm" id="map-close">关闭</button></div><div class="map-scroll" id="map-scroll"></div></div>
@@ -640,6 +642,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 <script src="/_vendor/katex/katex.min.js"></script>
 <script src="/_vendor/vl-overlay.js"></script>
 <script src="/_vendor/vl-custom-api.js"></script>
+<script src="/_vendor/vl-a11y.js"></script>
 <script type="application/json" id="topic-data">__TOPIC_JSON__</script>
 <script type="application/json" id="spec-data">__SPEC_JSON__</script>
 <script>
@@ -857,9 +860,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const items = arr(v.items).slice(0, 4);
       const rows = arr(v.rows).slice(0, 8);
       const val = (r, j) => esc(arr(r.values)[j] == null ? '' : arr(r.values)[j]);
-      const grid = '<div class="cv-grid" style="grid-template-columns:minmax(84px,.8fr) repeat(' + items.length + ',minmax(0,1fr))"><div class="cv-h"></div>' +
-        items.map((it) => '<div class="cv-h">' + esc(it.name) + '</div>').join('') +
-        rows.map((r) => '<div class="cv-a">' + esc(r.aspect) + '</div>' + items.map((_, j) => '<div>' + val(r, j) + '</div>').join('')).join('') + '</div>';
+      const colW = items.length ? Math.round((80 / (items.length + 0.8)) * 10) / 10 : 25;
+      const grid = '<table class="cv-grid"><colgroup><col style="width:' + Math.max(18, Math.min(30, colW)) + '%">' +
+        items.map(() => '<col>').join('') + '</colgroup><thead><tr><th scope="col" class="cv-h"><span class="sr-only">对比项</span></th>' +
+        items.map((it) => '<th scope="col" class="cv-h">' + esc(it.name) + '</th>').join('') +
+        '</tr></thead><tbody>' +
+        rows.map((r) => '<tr><th scope="row" class="cv-a">' + esc(r.aspect) + '</th>' + items.map((_, j) => '<td>' + val(r, j) + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
       const cards = '<div class="cv-cards">' + items.map((it, j) => '<div class="cv-card"><b>' + esc(it.name) + '</b><dl>' + rows.map((r) => '<div><dt>' + esc(r.aspect) + '</dt><dd>' + val(r, j) + '</dd></div>').join('') + '</dl></div>').join('') + '</div>';
       return grid + cards + (v.bottom ? '<p class="v-bottom">' + esc(v.bottom) + '</p>' : '');
     },
@@ -925,7 +931,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (layer && !ss.length) return RENDER.draw(v); // 还在写，说明还没到
       // 像幻灯片：先一两句话，下面是这一步的图
       const frames = ss.map((x, i) => '<div class="st-frame' + (i ? '' : ' on') + '">' + (x.md ? '<div class="md st-cap">' + md(x.md) + '</div>' : '') + (layer ? '' : RENDER.draw(x)) + '</div>').join('');
-      const dots = ss.map((_, i) => '<button type="button" class="st-dot' + (i ? '' : ' on') + '" data-stgo="' + i + '" aria-label="第 ' + (i + 1) + ' 步"></button>').join('');
+      const dots = ss.map((_, i) => '<button type="button" class="st-dot' + (i ? '' : ' on') + '" data-stgo="' + i + '" aria-label="第 ' + (i + 1) + ' 步"' + (i ? '' : ' aria-current="step"') + '></button>').join('');
       return '<div class="st' + (layer ? ' layer' : '') + (says ? ' says' : '') + '">' + frames + (layer ? '<div class="st-pic">' + RENDER.draw(v) + '</div>' : '') + '<div class="st-bar"><button type="button" class="btn sm" data-stmove="-1" disabled>上一步</button><span class="st-dots">' + dots + '</span><button type="button" class="btn sm" data-stmove="1"' + (ss.length > 1 ? '' : ' disabled') + '>下一步</button></div></div>';
     },
     // 自己画的图：清理掉脚本、外部资源，只留 SVG 本身
@@ -1027,7 +1033,20 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       svg.removeAttribute('width');
       svg.removeAttribute('height');
       svgMath(svg);
-      const pre = 'd' + (++idSeq) + '-';
+      const fig = svg.closest('.view-fig');
+      const cap = fig && fig.querySelector('.vt');
+      const label = (fig && fig.getAttribute('aria-label')) || (cap && cap.textContent) || '示意图';
+      const seq = ++idSeq;
+      if (window.VLA11y) window.VLA11y.labelSvg(svg, label, 'd' + seq + '-title-');
+      else {
+        svg.setAttribute('role', 'img');
+        const t = document.createElementNS(SVG_NS, 'title');
+        t.id = 'd' + seq + '-title';
+        t.textContent = label;
+        svg.insertBefore(t, svg.firstChild);
+        svg.setAttribute('aria-labelledby', t.id);
+      }
+      const pre = 'd' + seq + '-';
       const map = {};
       svg.querySelectorAll('[id]').forEach((el) => { map[el.id] = pre + el.id; el.id = pre + el.id; });
       if (!Object.keys(map).length) return;
@@ -1045,7 +1064,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     // 截图：一排小图，点了看大图
     if (b.t === 'img') {
       const items = arr(b.items).filter((it) => it && mediaSrc(it.src));
-      return items.length ? '<div class="shots">' + items.map((it) => '<figure class="shot"><img src="' + esc(mediaSrc(it.src)) + '" alt="' + esc(it.caption || '') + '" loading="lazy" data-zoom>' + (it.caption ? '<figcaption>' + esc(it.caption) + '</figcaption>' : '') + '</figure>').join('') + '</div>' : '';
+      return items.length ? '<div class="shots">' + items.map((it, idx) => '<figure class="shot"><img src="' + esc(mediaSrc(it.src)) + '" alt="' + esc(it.caption || ('课程截图 ' + (idx + 1))) + '" loading="lazy" data-zoom>' + (it.caption ? '<figcaption>' + esc(it.caption) + '</figcaption>' : '') + '</figure>').join('') + '</div>' : '';
     }
     // 折叠块：老师原话（raw）、自测题（quiz，标题是题目，点开是答案）
     if (b.t === 'fold') {
@@ -1396,6 +1415,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     // 课程里在某一块旁边问的：回答接在那一块后面，滚过去看它
     if (p.near) { const el = pendEl(p); if (el) el.closest('.qa').scrollIntoView({ block: 'start' }); }
     renderComposer();
+    if (window.VLA11y) window.VLA11y.announce('开始回答', { key: 'ask:' + p.qid, force: true });
     const tick = setInterval(() => renderPendingStatus(p), 1000);
     try {
       const r = await S.sample([{ role: 'user', content: buildPrompt(question, t, p.card, p.near) }], {
@@ -1410,6 +1430,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         },
         onStatus: (st, reset) => {
           p.status = st;
+          if (st && window.VLA11y) window.VLA11y.announce(st, { key: 'ask:' + p.qid });
           if (reset) { p.text = ''; renderPending(p); } else renderPendingStatus(p);
         },
       });
@@ -1426,7 +1447,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         if (!p.card && imgs.length && !S.imgs.length) { S.imgs = imgs; renderImgs(); }
         renderStream();
       }
-      if (code !== 'cancelled') toast((e && e.userMsg) || ERR[code] || ERR.upstream_error, e && e.userMsg ? 9000 : undefined);
+      if (code !== 'cancelled') {
+        const errMsg = (e && e.userMsg) || ERR[code] || ERR.upstream_error;
+        toast(errMsg, e && e.userMsg ? 9000 : undefined);
+        if (window.VLA11y) window.VLA11y.announce(errMsg, { politeness: 'assertive', key: 'ask:' + p.qid, force: true });
+      } else if (window.VLA11y) {
+        window.VLA11y.announce('已停止回答', { key: 'ask:' + p.qid, force: true });
+      }
     } finally {
       clearInterval(tick);
       dropP();
@@ -1441,6 +1468,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     S.qas.push(qa);
     if (S.draft && S.draft.t === p.t) S.draft = null;
     renderStream();
+    if (window.VLA11y) window.VLA11y.announce(interrupted ? '回答中断，已显示收到的部分' : '回答完成', { key: 'ask:' + p.qid, force: true });
     if (await saveQA(qa)) autoTitle(qa);
   }
 
@@ -1522,9 +1550,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const keySteps = (h, key) => h.replace(/<div class="st(?: [^"]*)?">/, (m) => m.slice(0, -1) + ' data-key="' + esc(key) + '">');
   const keyedBlockHTML = (b, key) => (b && b.t === 'view' && b.kind === 'steps' ? keySteps(blockHTML(b, key), key) : blockHTML(b, key));
   // 附图是小图；附的文件（均衡模式）是带原文件名的下载链接
-  const qImgs = (ns, fn) => (Array.isArray(ns) && ns.length ? '<div class="q-imgs">' + ns.filter((n) => UP_RE.test(n)).map((n) => IMG_RE.test(n)
-    ? '<a href="media/' + n + '" target="_blank" rel="noopener"><img src="media/' + n + '" alt="附图" loading="lazy"></a>'
-    : '<a class="q-file" href="media/' + n + '" download="' + esc((fn && fn[n]) || n) + '" title="下载附件">📎 ' + esc((fn && fn[n]) || n) + '</a>').join('') + '</div>' : '');
+  const qImgs = (ns, fn) => (Array.isArray(ns) && ns.length ? '<div class="q-imgs">' + ns.filter((n) => UP_RE.test(n)).map((n, idx) => IMG_RE.test(n)
+    ? '<a href="media/' + n + '" target="_blank" rel="noopener"><img src="media/' + n + '" alt="' + esc((fn && fn[n]) ? '附图：' + fn[n] : '提问附图 ' + (idx + 1)) + '" loading="lazy"></a>'
+    : '<a class="q-file" href="media/' + n + '" download="' + esc((fn && fn[n]) || n) + '" title="下载附件"><span aria-hidden="true">📎</span> ' + esc((fn && fn[n]) || n) + '</a>').join('') + '</div>' : '');
   function qaHTML(qa) {
     // 旧数据里「换个角度」加上的图，接在原回答后面
     const blocks = arr(qa.blocks).concat(...arr(qa.extra).map((ex) => arr(ex.blocks)));
@@ -1536,7 +1564,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (b.t === 'view' && b.kind === 'steps') h = keySteps(h, qa.id + ':' + i);
       if (!inRetell || i >= arr(qa.blocks).length || b.t !== 'view' || b.kind !== 'draw' || !h) return h;
       const on = !!b.kept;
-      return h.replace(/^<figure class="view-fig/, '<figure class="view-fig keepable').replace(/<\/figure>$/, '<button type="button" class="ico keep' + (on ? ' on' : '') + '" data-keep="' + esc(qa.id) + '" data-i="' + i + '" aria-label="' + (on ? '已收进思维模型' : '收进思维模型') + '" data-tip="' + (on ? '已收进思维模型' : '收进思维模型') + '">' + iconKeep(on) + '</button></figure>');
+      return h.replace(/^<figure class="view-fig/, '<figure class="view-fig keepable').replace(/<\/figure>$/, '<button type="button" class="ico keep' + (on ? ' on' : '') + '" data-keep="' + esc(qa.id) + '" data-i="' + i + '" aria-pressed="' + (on ? 'true' : 'false') + '" aria-label="' + (on ? '已收进思维模型' : '收进思维模型') + '" data-tip="' + (on ? '已收进思维模型' : '收进思维模型') + '">' + iconKeep(on) + '</button></figure>');
     }).join('');
     const undo = isLesson(qa) ? '' : '<button type="button" class="ico undo' + (inRetell ? ' solo' : '') + '" data-undo="' + esc(qa.id) + '" aria-label="撤销" data-tip="撤销">' + ICON_UNDO + '</button>';
     const rt = inRetell ? '' : '<button type="button" class="ico rt' + (retellsOf(qa.id).length ? ' on' : '') + '" data-retell="' + esc(qa.id) + '" aria-label="复述" data-tip="复述">' + ICON_RETELL + '</button>';
@@ -1562,13 +1590,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const o = tail >= 0 ? repair(L.text.slice(tail)) : null;
     if (o && o.t === 'text' && str(o.md)) h += '<div class="md a-text typing">' + md(o.md) + '</div>';
     else if (o && o.t === 'view' && RENDER[o.kind]) h += viewHTML(o, true);
-    return h + '<div class="status" id="live-status">' + esc(liveStatus(L)) + '</div>';
+    return h + '<div class="status" id="live-status" aria-hidden="true">' + esc(liveStatus(L)) + '</div>';
   }
   function liveHTML(L) {
-    return '<article class="qa live-qa"><div class="q">' + esc(L.q) + '</div><div class="a" id="live" data-id="' + esc(L.id) + '">' + liveInner(L) + '</div></article>';
+    return '<article class="qa live-qa"><div class="q">' + esc(L.q) + '</div><div class="a" id="live" data-id="' + esc(L.id) + '" aria-busy="true">' + liveInner(L) + '</div></article>';
   }
   function liveChanged() {
     const L = liveOn(S.page);
+    if (L && window.VLA11y) window.VLA11y.announce('正在回答：' + (L.status || (L.text ? '在写' : '在想')), { key: 'live:' + L.id });
     const el = $('live');
     if (L && el && el.dataset.id === L.id) { el.innerHTML = liveInner(L); return; }
     if (!L && !el) return;
@@ -1580,9 +1609,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const L = liveOn(t);
     if (L) qs = qs.filter((q) => !(q.pending && q.id === L.id));
     const tail = L ? liveHTML(L) : '';
-    const pend = () => '<article class="qa' + (p.near ? ' asked' : '') + '"><div class="q">' + esc(p.q) + '</div>' + qImgs(p.images, p.fnames) + '<div class="a" data-pend="' + esc(p.qid) + '">' + pendingInner(p) + '</div></article>';
+    const pend = () => '<article class="qa' + (p.near ? ' asked' : '') + '"><div class="q">' + esc(p.q) + '</div>' + qImgs(p.images, p.fnames) + '<div class="a" data-pend="' + esc(p.qid) + '" aria-busy="true">' + pendingInner(p) + '</div></article>';
     const lessons = !t && COURSE() ? qs.filter(isLesson) : [];
-    if (!lessons.length) return qs.map(qaHTML).join('') + (p ? pend() : '') + tail;
+    const body = qs.map(qaHTML).join('') + (p ? pend() : '') + tail;
+    if (!lessons.length) return (!t && body ? '<h1 class="sr-only">' + esc(TOPIC.title || 'Vibe Learning') + '</h1>' : '') + body;
     const ids = new Set(lessons.map((q) => q.id));
     const after = {};
     const loose = [];
@@ -1623,10 +1653,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   function tocBtn(t, onPath, tip) {
     const label = tocLabel(t);
-    return '<button type="button" class="toc-i' + (t && t !== RT ? '' : ' toc-root') + (t === S.page ? ' now' : onPath.has(t) ? ' on-path' : '') + '" data-go="' + esc(t) + '"' + tagAttr(t) + ' title="' + esc(labelPlain(label) + (tip ? '\n' + tip : '')) + '"><span>' + labelHTML(label) + '</span></button>';
+    return '<button type="button" class="toc-i' + (t && t !== RT ? '' : ' toc-root') + (t === S.page ? ' now' : onPath.has(t) ? ' on-path' : '') + '"' + (t === S.page ? ' aria-current="page"' : '') + ' data-go="' + esc(t) + '"' + tagAttr(t) + ' title="' + esc(labelPlain(label) + (tip ? '\n' + tip : '')) + '"><span>' + labelHTML(label) + '</span></button>';
   }
   function tocHeadHTML() {
-    const acts = '<button type="button" data-tidy="time" title="' + (S.tocTime ? '回到按从哪段选出来挂的树' : '每页按最后一次提问排，最新的在前') + '">' + (S.tocTime ? '按结构' : '按时间') + '</button>' + (S.tidying ? '<span class="toc-busy">整理中' + (S.tidySec ? ' ' + S.tidySec + ' 秒' : '…') + '</span><button type="button" data-tidy="stop">停止</button>'
+    const acts = '<button type="button" data-tidy="time" aria-pressed="' + (S.tocTime ? 'true' : 'false') + '" title="' + (S.tocTime ? '回到按从哪段选出来挂的树' : '每页按最后一次提问排，最新的在前') + '">' + (S.tocTime ? '按结构' : '按时间') + '</button>' + (S.tidying ? '<span class="toc-busy" role="status" aria-live="polite" aria-atomic="true">整理中</span>' + (S.tidySec ? '<span class="toc-busy" aria-hidden="true">' + S.tidySec + ' 秒</span>' : '<span class="toc-busy" aria-hidden="true">…</span>') + '<button type="button" data-tidy="stop">停止</button>'
       : '<button type="button" data-tidy="run" title="用' + esc(MODE_LABEL[askMode] || '') + '模式按知识点把目录重新分章、给每页起标题；问答本身不动">整理</button>' +
         (TOPIC.tidy ? '<button type="button" data-tidy="undo" title="回到这次整理之前">撤销</button>' : ''));
     return '<div class="toc-head"><p class="toc-title">目录</p><span class="toc-acts">' + acts + '</span></div>';
@@ -1748,11 +1778,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     S.tidying = true;
     S.tidySec = 0;
     renderToc();
+    if (window.VLA11y) window.VLA11y.announce('开始整理目录', { key: 'tidy', force: true });
     try {
       const { ok, j } = await jpost('api/tidy', { mode: askMode, skeleton: tidySkeleton(fresh) });
-      if (!ok || !j || !j.job) { S.tidying = false; renderToc(); toast('整理没开始成，再点一次试试。'); return; }
+      if (!ok || !j || !j.job) { S.tidying = false; renderToc(); toast('整理没开始成，再点一次试试。'); if (window.VLA11y) window.VLA11y.announce('目录整理没开始成', { politeness: 'assertive', key: 'tidy', force: true }); return; }
       pollTidy();
-    } catch { S.tidying = false; renderToc(); toast('整理没开始成，再点一次试试。'); }
+    } catch { S.tidying = false; renderToc(); toast('整理没开始成，再点一次试试。'); if (window.VLA11y) window.VLA11y.announce('目录整理没开始成', { politeness: 'assertive', key: 'tidy', force: true }); }
   }
   let tidyTimer = 0;
   async function pollTidy() {
@@ -1769,8 +1800,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const was = S.tidying;
     S.tidying = false;
     S.tidySec = 0;
-    if (job && job.state === 'done' && !job.applied) await applyTidy(job);
-    else if (was && job && job.state === 'failed' && job.error !== 'cancelled') toast('整理没成功：' + short(job.message || job.error, 60));
+    if (job && job.state === 'done' && !job.applied) { await applyTidy(job); if (window.VLA11y) window.VLA11y.announce('目录整理完成', { key: 'tidy', force: true }); }
+    else if (was && job && job.state === 'failed' && job.error !== 'cancelled') { const msg = '整理没成功：' + short(job.message || job.error, 60); toast(msg); if (window.VLA11y) window.VLA11y.announce(msg, { politeness: 'assertive', key: 'tidy', force: true }); }
     renderToc();
   }
   async function stopTidy() {
@@ -1779,6 +1810,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     S.tidying = false;
     S.tidySec = 0;
     renderToc();
+    if (window.VLA11y) window.VLA11y.announce('已停止整理目录', { key: 'tidy', force: true });
   }
   // 模型排好的：只认目录里真有的页，每页一次；标题收进 titles；存好后标上这次已用过，别的页面不再用一遍
   async function applyTidy(job) {
@@ -1888,7 +1920,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const lf = leafOf(t);
     if (lf) {
       const i = LEAVES().indexOf(lf);
-      return '<section class="thread-head"><div class="q-quote">' + esc(lf.q) + '</div><p class="hint">「' + esc(short(TOPIC.title, 40)) + '」拆出来的第 ' + (i + 1) + ' 个问题，共 ' + LEAVES().length + ' 个 · <button type="button" class="linkish" data-go="">看全部</button></p></section>';
+      return '<section class="thread-head"><h1 class="q-quote">' + esc(lf.q) + '</h1><p class="hint">「' + esc(short(TOPIC.title, 40)) + '」拆出来的第 ' + (i + 1) + ' 个问题，共 ' + LEAVES().length + ' 个 · <button type="button" class="linkish" data-go="">看全部</button></p></section>';
     }
     const r = retellOf(t);
     if (r) {
@@ -1897,9 +1929,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         (src ? '<button type="button" class="linkish" data-goqa="' + esc(src.id) + '">看原回答</button>' : '原来的回答找不到了') + (headOf(t) ? ' · ' + cpickHTML(t, 'cpick') : '') + '</p></section>';
     }
     const an = anchorOf(t);
-    if (!an) return '<p class="hint">找不到这一页。<button type="button" class="linkish" data-go="">回到开头</button></p>';
+    if (!an) return '<h1 class="sr-only">找不到这一页</h1><p class="hint">找不到这一页。<button type="button" class="linkish" data-go="">回到开头</button></p>';
     const src = qaById(an.qa);
-    return '<section class="thread-head"' + tagAttr(t) + '><div class="q-quote">' + esc(an.text) + '</div><p class="hint">' + (src ? '出自「' + esc(short(src.q, 40)) + '」的回答 · ' : '') +
+    return '<section class="thread-head"' + tagAttr(t) + '><h1 class="q-quote">' + esc(an.text) + '</h1><p class="hint">' + (src ? '出自「' + esc(short(src.q, 40)) + '」的回答 · ' : '') +
       '<button type="button" class="linkish" data-back="' + esc(t) + '">回到原文</button>' + (headOf(t) ? ' · ' + cpickHTML(t, 'cpick') + delHTML(t, ' · ') : '') + '</p></section>';
   }
   // 删掉一条备注的按钮。正在回答的那条不给删
@@ -1912,13 +1944,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const count = qs.length + (pend ? 1 : 0);
     // 卡片里的一步步的图也记着翻到哪一页，和整页里同一个回答用同一个记号
     let body = qs.map((q) => '<div class="cq">' + esc(q.q) + '</div><div class="ca">' + arr(q.blocks).map((b, i) => keyedBlockHTML(b, q.id + ':' + i)).join('') + '</div>').join('');
-    if (pend) body += '<div class="cq">' + esc(pend.q) + '</div><div class="ca" data-pend="' + esc(pend.qid) + '">' + pendingInner(pend) + '</div>';
+    if (pend) body += '<div class="cq">' + esc(pend.q) + '</div><div class="ca" data-pend="' + esc(pend.qid) + '" aria-busy="true">' + pendingInner(pend) + '</div>';
     const btns = (count > 1 ? '<span>' + count + ' 条问答</span>' : '<span></span>') +
       (draft && !pend ? '<button type="button" class="linkish" data-cancel>取消</button>' : qs.length ? '<span class="card-acts">' + cpickHTML(n.t, 'cpick') + delHTML(n.t) + '</span>' : '');
     return '<div class="card' + (S.active === n.t ? ' on' : '') + '" data-t="' + esc(n.t) + '" data-qa="' + esc(n.anchor.qa) + '"' + tagAttr(n.t) + (qs.length ? ' title="点一下展开成整页"' : '') + '>' +
       '<div class="card-quote">' + esc(n.anchor.text) + '</div>' +
       (body ? '<div class="card-body">' + body + '</div>' : '') +
-      '<div class="card-foot"><textarea class="card-input" rows="1" data-t="' + esc(n.t) + '" placeholder="' + (count ? '追问…' : '想问这段什么？') + '">' + esc(S.inputs[n.t] || '') + '</textarea>' +
+      '<div class="card-foot"><textarea class="card-input" rows="1" data-t="' + esc(n.t) + '" aria-label="' + (count ? '追问这条备注' : '针对选中内容提问') + '" placeholder="' + (count ? '追问…' : '想问这段什么？') + '">' + esc(S.inputs[n.t] || '') + '</textarea>' +
       '<div class="card-btns">' + btns + '</div></div></div>';
   }
   // 正在回答：写完的块照常画，最后一块边收边画；文字后面跟一个闪烁的光标
@@ -1931,7 +1963,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (o && o.t === 'text' && str(o.md)) h += '<div class="md a-text typing">' + md(o.md) + '</div>';
     else if (o && o.t === 'view' && RENDER[o.kind]) h += o.kind === 'steps' ? keySteps(viewHTML(o, true), 'pending:' + p.qid + ':' + done.length) : viewHTML(o, true);
     p.phase = o && o.t === 'view' ? '在画图' : '';
-    return h + '<div class="status pend-status">' + esc(statusText(p)) + '</div>';
+    if (p.phase && p.phase !== p._announcedPhase) { p._announcedPhase = p.phase; if (window.VLA11y) window.VLA11y.announce(p.phase, { key: 'ask:' + p.qid }); }
+    return h + '<div class="status pend-status" aria-hidden="true">' + esc(statusText(p)) + '</div>';
   }
   function statusText(p) {
     if (!p) return '';
@@ -1953,7 +1986,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const oldToc = document.querySelector('#stream .toc');
     const tocTop = oldToc ? oldToc.scrollTop : 0;
     $('stream').innerHTML = (S.qas.length ? '<nav class="toc" aria-label="目录">' + tocHTML() + '</nav>' : '') +
-      '<div class="main" id="main">' + (trail ? '<nav class="trail inline" aria-label="这一页是怎么来的">' + trail + '</nav>' : '') + main + '</div><aside class="rail" id="rail" aria-label="备注">' + notes.map(cardHTML).join('') + '</aside>';
+      '<main class="main" id="main" tabindex="-1">' + (trail ? '<nav class="trail inline" aria-label="这一页是怎么来的">' + trail + '</nav>' : '') + main + '</main><aside class="rail" id="rail" aria-label="备注">' + notes.map(cardHTML).join('') + '</aside>';
     // 目录重画后停在原来滚到的地方；换了页才把这一页滚进视野
     const toc = document.querySelector('#stream .toc');
     if (toc) {
@@ -2387,7 +2420,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       html += '<div class="mblock' + (t ? '' : ' mb-root') + (t === S.page ? ' cur' : '') + '" data-t="' + esc(t) + '"' + tagAttr(t) + ' style="left:' + x + 'px;top:' + top + 'px;width:' + BW + 'px">' +
         '<button type="button" class="mb-h" data-go="' + esc(t) + '" title="' + esc(leafOf(t) ? leafOf(t).q : t ? (an ? an.text : '') : TOPIC.title) + '" style="height:' + HH + 'px"><span>' + esc(leafOf(t) ? (LEAVES().indexOf(leafOf(t)) + 1) + '. ' + plain(leafOf(t).q) : t ? '「' + plain(an ? an.text : '') + '」' : TOPIC.title) + '</span></button>' +
         qs.map((q) => '<button type="button" class="mb-q" data-go="' + esc(t) + '" data-qa="' + esc(q.id) + '" title="' + esc(q.q) + '" style="height:' + RH + 'px"><span>' + esc(q.q) + '</span></button>').join('') + '</div>';
-      if (t && headOf(t)) html += cpickHTML(t, 'mcpick').replace('<button ', '<button style="left:' + (x + BW - 26) + 'px;top:' + (top + (HH - 18) / 2) + 'px" ');
+      if (t && headOf(t)) html += cpickHTML(t, 'mcpick').replace('<button ', '<button style="left:' + (x + BW - 29) + 'px;top:' + (top + (HH - 24) / 2) + 'px" ');
       let cursor = top;
       qs.forEach((q, i) => {
         // 这一行分出去的：问题里的标记，然后回答里的标记和备注按在文中的先后
@@ -2434,6 +2467,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       : '<p class="hint">还没有问题。</p>';
     const wasHidden = $('mapview').hidden;
     $('mapview').hidden = false;
+    if (window.VLA11y) window.VLA11y.setPressed($('btn-map'), true); else $('btn-map').setAttribute('aria-pressed', 'true');
     renderBack();
     const cur = $('map-scroll').querySelector('.mblock.cur');
     if (cur) cur.scrollIntoView({ block: 'center', inline: 'center' });
@@ -2453,6 +2487,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if ($('mapview').hidden) return;
     if (!$('cpop').hidden) closeColorPop({ restoreFocus: false });
     $('mapview').hidden = true;
+    if (window.VLA11y) window.VLA11y.setPressed($('btn-map'), false); else $('btn-map').setAttribute('aria-pressed', 'false');
     renderBack();
     if (window.VLOverlay) window.VLOverlay.closeDialog($('mapview'), opts);
   }
@@ -2531,12 +2566,15 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     $('btn-send').hidden = busy;
     $('btn-stop').hidden = !busy;
     $('ask-input').disabled = off;
-    // 这里只放状态（连接中、连不上、正在回答），不放操作说明
-    $('ask-status').textContent = S.sample === undefined ? '正在连接本机服务…'
+    // 这里只放状态（连接中、连不上、正在回答），不放操作说明；每秒计时放进 aria-hidden 的旁支，避免刷屏播报
+    const baseMsg = S.sample === undefined ? '正在连接本机服务…'
       : off ? '没连上本机服务，只能看，不能问。在终端里对 Claude Code 说「打开学习页」。'
-      : busy ? '回答中 · ' + statusText(mp)
+      : busy ? '回答中 · ' + (mp.status || mp.phase || (mp.text ? '在写' : '在想'))
       : '';
-    $('ask-status').hidden = !$('ask-status').textContent;
+    const tickMsg = busy ? ' · ' + Math.round((Date.now() - mp.started) / 1000) + ' 秒' : '';
+    if ($('ask-status').textContent !== baseMsg) $('ask-status').textContent = baseMsg;
+    $('ask-status-tick').textContent = tickMsg;
+    $('ask-status-bar').hidden = !baseMsg;
   }
   function fit(el, max) {
     el.style.height = 'auto';
@@ -2814,7 +2852,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const frames = st.querySelectorAll('.st-frame');
     k = Math.max(0, Math.min(frames.length - 1, k));
     frames.forEach((f, i) => f.classList.toggle('on', i === k));
-    st.querySelectorAll('.st-dot').forEach((d, i) => d.classList.toggle('on', i === k));
+    st.querySelectorAll('.st-dot').forEach((d, i) => {
+      d.classList.toggle('on', i === k);
+      if (window.VLA11y) window.VLA11y.setCurrent(d, i === k ? 'step' : null);
+      else if (i === k) d.setAttribute('aria-current', 'step'); else d.removeAttribute('aria-current');
+    });
     st.querySelector('[data-stmove="-1"]').disabled = k === 0;
     st.querySelector('[data-stmove="1"]').disabled = k === frames.length - 1;
     // 图里标着 data-step 的：「2」第 2 页起出来，「2-3」只在第 2 到 3 页
@@ -2915,7 +2957,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       for (const h of document.querySelectorAll('#main .part')) if (h.getBoundingClientRect().top <= line) on = h.id.slice(5);
       if (!on && document.querySelector('#main .part')) on = 'pre';
     }
-    nav.querySelectorAll('[data-part]').forEach((b) => b.classList.toggle('on', b.dataset.part === on));
+    nav.querySelectorAll('[data-part]').forEach((b) => {
+      const cur = b.dataset.part === on;
+      b.classList.toggle('on', cur);
+      if (window.VLA11y) window.VLA11y.setCurrent(b, cur ? 'location' : null);
+      else if (cur) b.setAttribute('aria-current', 'location'); else b.removeAttribute('aria-current');
+    });
   }
   let partFrame = 0;
   $('stream-scroll').addEventListener('scroll', () => { if (!partFrame) partFrame = requestAnimationFrame(() => { partFrame = 0; markPart(); }); }, { passive: true });
@@ -2963,7 +3010,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function renderVideoBtn() {
     const c = COURSE();
     $('btn-video').hidden = !(c && c.video);
-    $('btn-video').classList.toggle('on', !$('vid').hidden);
+    const on = !$('vid').hidden;
+    $('btn-video').classList.toggle('on', on);
+    if (window.VLA11y) window.VLA11y.setPressed($('btn-video'), on); else $('btn-video').setAttribute('aria-pressed', on ? 'true' : 'false');
   }
   let vtSaved = 0;
   video.addEventListener('timeupdate', () => { if (Date.now() - vtSaved > 3000) { vtSaved = Date.now(); local.set('vt', video.currentTime); } });
@@ -3166,9 +3215,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const IMG_MAX = 10;
   function renderImgs() {
     const box = $('ask-imgs');
-    box.innerHTML = S.imgs.map((x) => x.file
-      ? '<div class="ask-img file' + (x.name ? '' : ' up') + '" title="' + esc(x.fname) + '"><span>📎 ' + esc(x.fname) + '</span><button type="button" data-unimg="' + esc(x.id) + '" aria-label="去掉这个">×</button></div>'
-      : '<div class="ask-img' + (x.name ? '' : ' up') + '"><img src="' + esc(x.src) + '" alt="附图"><button type="button" data-unimg="' + esc(x.id) + '" aria-label="去掉这张">×</button></div>').join('');
+    box.innerHTML = S.imgs.map((x, idx) => x.file
+      ? '<div class="ask-img file' + (x.name ? '' : ' up') + '" title="' + esc(x.fname) + '"><span><span aria-hidden="true">📎</span> ' + esc(x.fname) + '</span><button type="button" data-unimg="' + esc(x.id) + '" aria-label="去掉这个">×</button></div>'
+      : '<div class="ask-img' + (x.name ? '' : ' up') + '"><img src="' + esc(x.src) + '" alt="' + esc(x.fname ? '附图：' + x.fname : '附图 ' + (idx + 1)) + '"><button type="button" data-unimg="' + esc(x.id) + '" aria-label="去掉这张">×</button></div>').join('');
     box.hidden = !S.imgs.length;
     document.querySelector('.ask-row').classList.toggle('has-img', S.imgs.length > 0);
   }
@@ -3231,7 +3280,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         renderImgs();
         continue;
       }
-      const x = { id: newId(), src: '', name: '' };
+      const x = { id: newId(), src: '', name: '', fname: f.name || '' };
       try { x.src = await shrink(f); } catch { toast('有一张图读不了，跳过了。'); continue; }
       S.imgs.push(x);
       renderImgs();
