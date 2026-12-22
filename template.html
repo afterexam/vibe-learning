@@ -238,6 +238,8 @@ tspan.cm.on { fill: var(--accent); }
 .card-body { max-height: 240px; overflow: hidden; }
 .card-body.clip { -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
 .card.on .card-body { max-height: none; -webkit-mask-image: none; mask-image: none; }
+.card:not(.on) .dw { overflow-x: hidden; }
+.card:not(.on) .dw > svg { width: auto; max-width: 100%; max-height: 140px; min-width: 0 !important; }
 .cq { font-weight: 650; margin: 8px 0 4px; overflow-wrap: anywhere; }
 .ca { display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
 .ca .vt { font-size: 13px; }
@@ -350,12 +352,13 @@ tspan.cm.on { fill: var(--accent); }
 small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5; font-weight: 400; }
 
 /* draw：Claude 自己画的图（SVG）。颜色、字体从页面继承，图里写 style="fill:var(--accent)" 这样的颜色变量 */
+.dw { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
 .dw > svg foreignObject.vlm-fo { overflow: visible; pointer-events: none; }
 .dw > svg .vlm-box { white-space: nowrap; overflow: visible; }
 .dw > svg .vlm .katex { font-size: 1.08em; }
 .dw > svg .vlm { pointer-events: auto; line-height: normal; display: inline-block; vertical-align: baseline; }
 /* 只管画的那张图：KaTeX 根号自带的小 svg 不能被撑成整宽 */
-.dw > svg { display: block; width: 100%; height: auto; margin: 0 auto; overflow: visible; fill: var(--ink); font-family: var(--f-body); font-size: 14px; }
+.dw > svg { display: block; width: 100%; height: auto; margin: 0 auto; overflow: hidden; fill: var(--ink); font-family: var(--f-body); font-size: 14px; }
 .card .dw { cursor: zoom-in; }
 
 /* tree：组成 */
@@ -534,11 +537,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .fold-quiz > .md { font-size: 14.5px; }
 /* steps：一步一张图，「上一步」「下一步」翻，带声明式动效（data-anim / data-motion / data-focus）与播放控制 */
 /* 每一步叠在同一格里：整块的高度是最高那一步的高度，翻页时「下一步」不跟着跳 */
-.st { display: grid; row-gap: 12px; }
-.st-frame { grid-area: 1 / 1; display: flex; flex-direction: column; gap: 10px; opacity: 1; visibility: visible; transition: opacity .28s ease, visibility 0s linear 0s; }
+.st { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 12px; min-width: 0; }
+.st-frame { grid-area: 1 / 1; display: flex; flex-direction: column; gap: 10px; min-width: 0; opacity: 1; visibility: visible; transition: opacity .28s ease, visibility 0s linear 0s; }
+.st-pic { min-width: 0; }
 .st-frame:not(.on) { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .22s ease, visibility 0s linear .22s; }
-.st-bar { grid-area: 2 / 1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
-.st-cap { font-size: 15.5px; color: var(--ink); }
+.st-bar { grid-area: 2 / 1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }.st-cap { font-size: 15.5px; color: var(--ink); }
 .st-dots { display: flex; gap: 6px; flex: 1; min-width: 36px; justify-content: center; }
 .st-dot { width: 9px; height: 9px; padding: 0; border: 0; border-radius: 50%; background: var(--rule-ui); cursor: pointer; transition: background-color .2s ease, transform .2s ease; }
 .st-dot.on { background: var(--accent); transform: scale(1.15); }
@@ -660,6 +663,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   .grid { padding-left: 14px; padding-right: 14px; }
   .a { padding: 16px; }
   .q { font-size: 18px; }
+  .dw { overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
@@ -1166,23 +1170,175 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   // 图里一个东西占的地方：公式外框画得很宽，量里面那行字
   const shapeRect = (el) => (el.tagName.toLowerCase() === 'foreignobject' ? (el.querySelector('.vlm') || el).getBoundingClientRect() : el.getBoundingClientRect());
+  const SVG_DEFS_SEL = 'defs, clipPath, mask, pattern, marker, symbol, linearGradient, radialGradient, filter';
+  const SVG_SHAPE_SEL = 'path, rect, circle, ellipse, line, polyline, polygon, text, foreignObject.vlm-fo';
+  const SVG_MIN_FONT_PX = 11;
+  function parseViewBox(svg) {
+    const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+    return vb.length === 4 && vb.every(Number.isFinite) && vb[2] > 0 && vb[3] > 0 ? vb : null;
+  }
+  function svgVisible(svg) {
+    if (!svg || !svg.isConnected) return false;
+    const r = svg.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  function svgElHidden(el) {
+    if (el.closest(SVG_DEFS_SEL) || el.closest('.st-off')) return true;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none') return true;
+    if (el.getAttribute('visibility') === 'hidden' || el.style.visibility === 'hidden') return true;
+    return false;
+  }
+  function makeSvgMapper(svg, vb) {
+    const sr = svg.getBoundingClientRect();
+    const scale = Math.min(sr.width / vb[2], sr.height / vb[3]);
+    if (!(scale > 0)) return null;
+    const ox = sr.left + (sr.width - vb[2] * scale) / 2 - vb[0] * scale;
+    const oy = sr.top + (sr.height - vb[3] * scale) / 2 - vb[1] * scale;
+    return (r) => ({
+      left: (r.left - ox) / scale,
+      top: (r.top - oy) / scale,
+      right: (r.right - ox) / scale,
+      bottom: (r.bottom - oy) / scale,
+      width: r.width / scale,
+      height: r.height / scale,
+    });
+  }
+  function resetTextNudges(svg) {
+    svg.querySelectorAll('[data-orig-transform]').forEach((el) => {
+      const orig = el.dataset.origTransform;
+      if (orig) el.setAttribute('transform', orig);
+      else el.removeAttribute('transform');
+    });
+  }
+  // 同一页或静态图里文字重叠时，把下面的字沿 y 轴往下挪开
+  function resolveTextCollisions(svg) {
+    if (!svgVisible(svg)) return false;
+    const vb = parseViewBox(svg);
+    if (!vb) return false;
+    const toSvg = makeSvgMapper(svg, vb);
+    if (!toSvg) return false;
+    const items = [];
+    svg.querySelectorAll('text, foreignObject.vlm-fo').forEach((el, idx) => {
+      if (svgElHidden(el)) return;
+      if (el.tagName.toLowerCase() === 'text' && !(el.textContent || '').trim()) return;
+      const sr = shapeRect(el);
+      if (sr.width < 1 || sr.height < 1) return;
+      const b = toSvg(sr);
+      items.push({ el, idx, left: b.left, top: b.top, right: b.right, bottom: b.bottom, dy: 0 });
+    });
+    if (items.length < 2) return false;
+    items.sort((a, b) => (Math.abs(a.top - b.top) > 1 ? a.top - b.top : a.left - b.left) || a.idx - b.idx);
+    const GAP = 4;
+    let moved = false;
+    for (let i = 1; i < items.length; i++) {
+      const cur = items[i];
+      for (let pass = 0; pass < 10; pass++) {
+        let shift = 0;
+        for (let j = 0; j < i; j++) {
+          const prev = items[j];
+          const ox = Math.min(prev.right, cur.right) - Math.max(prev.left, cur.left);
+          const oy = Math.min(prev.bottom, cur.bottom) - Math.max(prev.top, cur.top);
+          if (ox > 2 && oy > 2) shift = Math.max(shift, prev.bottom - cur.top + GAP);
+        }
+        if (!(shift > 0)) break;
+        cur.top += shift;
+        cur.bottom += shift;
+        cur.dy += shift;
+        moved = true;
+      }
+    }
+    if (moved) {
+      for (const it of items) {
+        if (!(it.dy > 0)) continue;
+        if (it.el.dataset.origTransform === undefined) it.el.dataset.origTransform = it.el.getAttribute('transform') || '';
+        const orig = it.el.dataset.origTransform;
+        it.el.setAttribute('transform', ('translate(0,' + (+it.dy.toFixed(2)) + ') ' + orig).trim());
+      }
+    }
+    return moved;
+  }
+  // 图形或公式超出声明的 viewBox 时，自动加一点留白扩开 viewBox，不让边界把图切掉
+  function fitSvgViewBox(svg) {
+    if (!svgVisible(svg)) return;
+    const vb = parseViewBox(svg);
+    if (!vb) return;
+    const toSvg = makeSvgMapper(svg, vb);
+    if (!toSvg) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    svg.querySelectorAll(SVG_SHAPE_SEL).forEach((el) => {
+      if (svgElHidden(el)) return;
+      if (el.tagName.toLowerCase() === 'text' && !(el.textContent || '').trim()) return;
+      const sr = shapeRect(el);
+      if (sr.width === 0 && sr.height === 0) return;
+      const b = toSvg(sr);
+      if (!Number.isFinite(b.left) || !Number.isFinite(b.top)) return;
+      if (b.left < minX) minX = b.left;
+      if (b.top < minY) minY = b.top;
+      if (b.right > maxX) maxX = b.right;
+      if (b.bottom > maxY) maxY = b.bottom;
+    });
+    if (!Number.isFinite(minX)) return;
+    const vx = vb[0], vy = vb[1], vx2 = vb[0] + vb[2], vy2 = vb[1] + vb[3];
+    if (minX >= vx - 0.5 && minY >= vy - 0.5 && maxX <= vx2 + 0.5 && maxY <= vy2 + 0.5) return;
+    const PAD = 8;
+    const nx1 = minX < vx - 0.5 ? Math.floor(minX - PAD) : vx;
+    const ny1 = minY < vy - 0.5 ? Math.floor(minY - PAD) : vy;
+    const nx2 = maxX > vx2 + 0.5 ? Math.ceil(maxX + PAD) : vx2;
+    const ny2 = maxY > vy2 + 0.5 ? Math.ceil(maxY + PAD) : vy2;
+    const nw = nx2 - nx1;
+    const nh = ny2 - ny1;
+    if (nw > 0 && nh > 0) {
+      svg.setAttribute('viewBox', nx1 + ' ' + ny1 + ' ' + nw + ' ' + nh);
+      svg.style.maxWidth = nw + 'px';
+    }
+  }
+  // 按图里最小的字算一个最小显示宽度，窄屏上至少保持 11px 可读，超宽时在 .dw 里横向滚动
+  function enforceSvgMinWidth(svg) {
+    const vb = parseViewBox(svg);
+    if (!vb) return;
+    let minFs = Infinity;
+    svg.querySelectorAll('text, tspan, .vlm-box').forEach((el) => {
+      if (el.closest(SVG_DEFS_SEL)) return;
+      if (!(el.textContent || '').trim()) return;
+      const fs = parseFloat(el.getAttribute('font-size')) || parseFloat(el.style.fontSize) || parseFloat(getComputedStyle(el).fontSize);
+      if (fs > 0 && fs < minFs) minFs = fs;
+    });
+    if (!Number.isFinite(minFs)) {
+      svg.style.maxWidth = vb[2] + 'px';
+      return;
+    }
+    const safeFs = Math.max(minFs, 6);
+    const minW = Math.ceil(vb[2] * (SVG_MIN_FONT_PX / safeFs));
+    svg.style.minWidth = minW + 'px';
+    svg.style.maxWidth = Math.max(vb[2], minW) + 'px';
+  }
+  function fitSvgLayout(svg) {
+    resetTextNudges(svg);
+    resolveTextCollisions(svg);
+    fitSvgViewBox(svg);
+    enforceSvgMinWidth(svg);
+  }
   // 画进页面以后：每张图里的 id 加上前缀（几张图都叫 arrow 也不会串）；宽度不超过它画的宽度
   let idSeq = 0;
   function fixDrawings(root) {
     root.querySelectorAll('.dw > svg').forEach((svg) => {
       if (svg.dataset.fixed) return;
       svg.dataset.fixed = '1';
-      const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
-      if (vb.length === 4 && vb[2] > 0) svg.style.maxWidth = vb[2] + 'px';
+      const vb = parseViewBox(svg);
+      if (vb) svg.style.maxWidth = vb[2] + 'px';
       svg.removeAttribute('width');
       svg.removeAttribute('height');
       svgMath(svg);
       const pre = 'd' + (++idSeq) + '-';
       const map = {};
       svg.querySelectorAll('[id]').forEach((el) => { map[el.id] = pre + el.id; el.id = pre + el.id; });
-      if (!Object.keys(map).length) return;
-      const fix = (v) => v.replace(/url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/g, (m, id) => (map[id] ? 'url(#' + map[id] + ')' : m)).replace(/^#(.+)$/, (m, id) => (map[id] ? '#' + map[id] : m));
-      svg.querySelectorAll('*').forEach((el) => { for (const a of [...el.attributes]) { const v = fix(a.value); if (v !== a.value) el.setAttribute(a.name, v); } });
+      if (Object.keys(map).length) {
+        const fix = (v) => v.replace(/url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/g, (m, id) => (map[id] ? 'url(#' + map[id] + ')' : m)).replace(/^#(.+)$/, (m, id) => (map[id] ? '#' + map[id] : m));
+        svg.querySelectorAll('*').forEach((el) => { for (const a of [...el.attributes]) { const v = fix(a.value); if (v !== a.value) el.setAttribute(a.name, v); } });
+      }
+      if (svg.closest('.st.layer')) enforceSvgMinWidth(svg);
+      else fitSvgLayout(svg);
     });
   }
   // 课程的截图在项目的 media/ 里，只认这个目录里的相对地址
@@ -3173,11 +3329,20 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const active = !off && (!sm || k + 1 === +sm[1]);
       el.classList.toggle('st-pulse-on', active);
     });
-    hideCoveredSteps(st, k);
-    hideCoveredSays(st, k);
+    const stepSvgs = [...st.querySelectorAll('.st-pic .dw > svg, .st-frame.on .dw > svg')];
+    const settleStepSvgs = () => {
+      stepSvgs.forEach(resetTextNudges);
+      hideCoveredSteps(st, k);
+      hideCoveredSays(st, k);
+      stepSvgs.forEach((svg) => {
+        resolveTextCollisions(svg);
+        fitSvgViewBox(svg);
+        enforceSvgMinWidth(svg);
+      });
+    };
+    settleStepSvgs();
     if (quiet) { void st.offsetWidth; st.classList.remove('st-instant'); }
-    requestAnimationFrame(() => { if (stepOf(st) === k) { prepMotion(st); hideCoveredSteps(st, k); hideCoveredSays(st, k); } }); // 刚画进页面时量不到位置，下一帧再量一次
-    if (st.dataset.key) S.stepAt[st.dataset.key] = k;
+    requestAnimationFrame(() => { if (stepOf(st) === k) { prepMotion(st); settleStepSvgs(); } }); // 刚画进页面时量不到位置，下一帧再量一次    if (st.dataset.key) S.stepAt[st.dataset.key] = k;
     if (!quiet) layoutRail();
   }
   const stepOf = (st) => [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on'));
