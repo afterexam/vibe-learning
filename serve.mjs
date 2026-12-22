@@ -1232,13 +1232,19 @@ function sessionSecret() {
   }
   return SESSION_SECRET;
 }
-function checkPassword(pw, h) {
+async function checkPassword(pw, h) {
   const m = /^scrypt\$(\d+)\$(\d+)\$(\d+)\$([A-Za-z0-9+/=]+)\$([A-Za-z0-9+/=]+)$/.exec(h);
   if (!m || typeof pw !== 'string' || !pw || pw.length > 1024) return false;
   const [N, r, p] = [Number(m[1]), Number(m[2]), Number(m[3])];
   const want = Buffer.from(m[5], 'base64');
+  if (!want.length) return false;
   try {
-    const got = crypto.scryptSync(pw, Buffer.from(m[4], 'base64'), want.length, { N, r, p, maxmem: 256 * N * r + (1 << 20) });
+    const got = await new Promise((resolve, reject) => {
+      crypto.scrypt(pw, Buffer.from(m[4], 'base64'), want.length, { N, r, p, maxmem: 256 * N * r + (1 << 20) }, (err, derivedKey) => {
+        if (err) reject(err);
+        else resolve(derivedKey);
+      });
+    });
     return got.length === want.length && crypto.timingSafeEqual(got, want);
   } catch { return false; }
 }
@@ -1293,12 +1299,14 @@ async function gate(req, res) {
     }
     next = safeNext(next);
     if (tooManyFails(ip)) return loginPage(res, 429, '试得太多了，请一分钟后再试', next), true;
-    if (!checkPassword(pw, h)) {
+    if (!(await checkPassword(pw, h))) {
       LOGIN_FAILS.set(ip, [...(LOGIN_FAILS.get(ip) || []), Date.now()]);
       console.log(new Date().toISOString(), 'login fail', ip);
-      return loginPage(res, 401, '密码不对', next), true;
+      if (!res.writableEnded && !res.destroyed) loginPage(res, 401, '密码不对', next);
+      return true;
     }
     LOGIN_FAILS.delete(ip);
+    if (res.writableEnded || res.destroyed) return true;
     res.writeHead(303, {
       Location: next,
       'Set-Cookie': `${COOKIE}=${makeSession(h)}; Path=/; Max-Age=${SESSION_MS / 1000}; HttpOnly; SameSite=Lax${isHttps(req) ? '; Secure' : ''}`,
