@@ -555,8 +555,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .st.says .st-frame { display: none; }
 .st.says .st-pic { grid-area: 1 / 1; }
 .st.says .st-bar { grid-area: 2 / 1; }
-.st-pic [data-say] { transition: opacity .35s, color .35s, fill .35s; }
-.st-pic .st-said { color: var(--ink-3); fill: var(--ink-3); }
+.st-pic [data-say] { transition: opacity .35s; }
+.st-pic .st-said { opacity: .5; }
 /* 顶栏：预习、学、复习，和视频 */
 .parts-nav { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 9px; background: var(--paper); }
 .parts-nav button { border: 0; background: none; padding: 4px 12px; border-radius: 7px; font-size: 13.5px; color: var(--ink-2); cursor: pointer; }
@@ -2470,6 +2470,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         trigger: document.activeElement,
         fallback: '#btn-map',
         initialFocus: () => $('map-scroll').querySelector('.mblock.cur .mb-h') || $('map-close'),
+        // 顶栏的「← 返回」开着地图时就是关地图，不能跟着背景一起变成 inert
+        keepActive: () => [$('btn-back')],
         onClose: () => closeMap(),
       });
     }
@@ -3357,6 +3359,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const t = e.target;
     if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
     if (!$('modal').hidden || !$('mapview').hidden || document.querySelector('.vt-tip')) return;
+    // 别的弹窗、菜单（比如自定义 API 的设置框）开着，焦点在按钮上时也不翻后面的图
+    if (window.VLOverlay && window.VLOverlay.top()) return;
     const vh = innerHeight, seen = (st) => { const r = st.getBoundingClientRect(); return r.bottom > 40 && r.top < vh - 40 && r.width > 0; };
     let st = stLast && stLast.isConnected && seen(stLast) ? stLast : null;
     if (!st) {
