@@ -178,16 +178,36 @@ function scopeFor(scope, o = {}) {
   for (const [k, v] of Object.entries(o.contexts || {})) scope.setContext(k, v);
   if (Array.isArray(o.fingerprint)) scope.setFingerprint(o.fingerprint.map((x) => String(x ?? '-')));
 }
+// 同一类（同一个 fingerprint）每小时最多报 FP_MAX 条，多的只计数，下一条带上 suppressed_before（比如做梦失败每 10 分钟重试一次）
+const FP_MAX = 10;
+const FP_WIN = 3600000;
+const fpSeen = new Map();
+function throttled(o) {
+  const k = Array.isArray(o.fingerprint) ? o.fingerprint.join('|') : '';
+  if (!k) return false;
+  const now = Date.now();
+  let r = fpSeen.get(k);
+  if (!r || now - r.t > FP_WIN) {
+    if (fpSeen.size > 500) fpSeen.clear();
+    const dropped = r ? r.dropped : 0;
+    r = { t: now, n: 0, dropped: 0 };
+    fpSeen.set(k, r);
+    if (dropped) o.extra = { ...(o.extra || {}), suppressed_before: dropped };
+  }
+  if (++r.n > FP_MAX) { r.dropped++; counters.suppressed = (counters.suppressed || 0) + 1; return true; }
+  return false;
+}
 export function capture(err, o = {}) {
   if (!S) return;
   try {
+    if (throttled(o)) return;
     const e = err instanceof Error ? err : new Error(String(err && err.message || err));
     S.withScope((scope) => { scopeFor(scope, o); S.captureException(e); });
   } catch { /* 上报失败不影响服务 */ }
 }
 export function report(message, o = {}) {
   if (!S) return;
-  try { S.withScope((scope) => { scopeFor(scope, { level: 'error', ...o }); S.captureMessage(String(message).slice(0, 300)); }); } catch { /* 同上 */ }
+  try { if (throttled(o)) return; S.withScope((scope) => { scopeFor(scope, { level: 'error', ...o }); S.captureMessage(String(message).slice(0, 300)); }); } catch { /* 同上 */ }
 }
 export function crumb(category, message, data, level = 'info') {
   if (!S) return;
