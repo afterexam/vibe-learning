@@ -227,10 +227,12 @@ test('3. Image capability negotiation prevents silent drops across claude, agy, 
 test('4. checkAnswer & validateAnswer enforce valid JSON and complete <svg> blocks', () => {
   assert.equal(validateAnswer(VALID_ANSWER).ok, true);
   assert.equal(validateAnswer('').ok, false);
-  assert.equal(validateAnswer(MALFORMED_JSON_ANSWER).ok, false);
-  assert.equal(validateAnswer(MALFORMED_JSON_ANSWER).error, 'format');
-  assert.equal(validateAnswer(INCOMPLETE_SVG_ANSWER).ok, false);
-  assert.equal(validateAnswer(INCOMPLETE_SVG_ANSWER).error, 'format');
+  const badJson = validateAnswer(MALFORMED_JSON_ANSWER);
+  assert.equal(badJson.ok, false);
+  assert.equal(badJson.gates.json_format, false);
+  const badSvg = validateAnswer(INCOMPLETE_SVG_ANSWER);
+  assert.equal(badSvg.ok, false);
+  assert.equal(badSvg.gates.svg_root_and_viewbox, false);
   assert.ok(checkAnswer(INCOMPLETE_SVG_ANSWER).error.includes('<svg>'));
 });
 
@@ -409,18 +411,20 @@ test('6. api/ask enforces checkAnswer and preserves multi-turn messages against 
     assert.equal(capturedBodies[0].messages[0].role, 'system');
     assert.equal(capturedBodies[0].messages[2].role, 'assistant');
 
-    // Incomplete SVG is rejected by checkAnswer in api/ask
+    // Incomplete SVG is rejected by validateAnswer (after bounded repair attempts) in api/ask
     responsePayload = INCOMPLETE_SVG_ANSWER;
     const badSvgEvents = await postAsk([{ role: 'user', content: '画残缺图' }], 'qa-bad-svg');
     const lastBadSvg = badSvgEvents.at(-1);
-    assert.equal(lastBadSvg.error, 'format');
+    assert.equal(lastBadSvg.error, 'visual_validation_failed');
+    assert.equal(lastBadSvg.repairAttempts, 2);
     assert.ok(lastBadSvg.message.includes('<svg>'));
 
-    // Malformed JSON is rejected by checkAnswer in api/ask
+    // Malformed JSON is rejected by validateAnswer (after bounded repair attempts) in api/ask
     responsePayload = MALFORMED_JSON_ANSWER;
     const badJsonEvents = await postAsk([{ role: 'user', content: '坏格式' }], 'qa-bad-json');
     const lastBadJson = badJsonEvents.at(-1);
-    assert.equal(lastBadJson.error, 'format');
+    assert.equal(lastBadJson.error, 'visual_validation_failed');
+    assert.equal(lastBadJson.repairAttempts, 2);
   } finally {
     child.kill('SIGTERM');
     await new Promise((ok) => mockApi.close(ok));
