@@ -179,16 +179,17 @@
 .vlc-back { position: fixed; inset: 0; z-index: 80; background: rgba(16, 22, 30, .45); display: flex; align-items: center; justify-content: center; padding: 20px; }
 .vlc-box { width: min(460px, 100%); background: var(--sheet, #fff); color: var(--ink, #1b2430); border-radius: 14px; box-shadow: 0 12px 40px rgba(0,0,0,.22); padding: 18px 20px 16px; font: inherit; font-size: 14px; }
 .vlc-box h2 { margin: 0 0 4px; font-size: 16px; }
-.vlc-note { margin: 0 0 12px; color: var(--ink-3, #6b7380); font-size: 12.5px; line-height: 1.55; }
-.vlc-box label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--ink-2, #3a4350); }
-.vlc-box input { box-sizing: border-box; width: 100%; padding: 8px 10px; border: 1px solid var(--rule, #d8dce2); border-radius: 8px; background: var(--paper, #fff); color: inherit; font: inherit; font-size: 14px; }
-.vlc-box input:focus { border-color: var(--accent, #3b6fd8); }
-.vlc-box input:focus-visible { outline: 2px solid var(--accent, #3b6fd8); outline-offset: 2px; }
-.vlc-msg { min-height: 1.5em; margin: 10px 0 0; font-size: 13px; line-height: 1.5; color: var(--ink-2, #3a4350); }
-.vlc-msg.bad { color: #b3261e; } .vlc-msg.good { color: #1e7b3a; }
+.vlc-note { margin: 0 0 12px; color: var(--ink-3, #606A78); font-size: 12.5px; line-height: 1.55; }
+.vlc-box label { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--ink-2, #465363); }
+.vlc-box input { box-sizing: border-box; width: 100%; padding: 8px 10px; border: 1px solid var(--rule-ui, #7C8796); border-radius: 8px; background: var(--paper, #fff); color: inherit; font: inherit; font-size: 14px; }
+.vlc-box input:focus { outline: 2px solid var(--accent, #2E44C6); outline-offset: 1px; border-color: var(--accent, #2E44C6); }
+.vlc-box input:focus-visible { outline: 2px solid var(--accent, #2E44C6); outline-offset: 2px; }
+.vlc-msg { min-height: 1.5em; margin: 10px 0 0; font-size: 13px; line-height: 1.5; color: var(--ink-2, #465363); }
+.vlc-msg.bad { color: var(--err, #B3261E); } .vlc-msg.good { color: var(--ok, #1C7A51); }
 .vlc-act { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.vlc-act button { padding: 7px 14px; border: 1px solid var(--rule, #d8dce2); border-radius: 999px; background: var(--sheet, #fff); color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
-.vlc-act button.main { background: var(--accent, #3b6fd8); border-color: var(--accent, #3b6fd8); color: #fff; }
+.vlc-act button { padding: 7px 14px; border: 1px solid var(--rule-ui, #7C8796); border-radius: 999px; background: var(--sheet, #fff); color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+.vlc-act button:focus-visible { outline: 2px solid var(--accent, #2E44C6); outline-offset: 2px; }
+.vlc-act button.main { background: var(--accent, #2E44C6); border-color: var(--accent, #2E44C6); color: var(--accent-ink, #FFFFFF); }
 .vlc-act .grow { flex: 1; }
 `;
   function openSettings(onChange) {

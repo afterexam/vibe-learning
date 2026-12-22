@@ -7,17 +7,18 @@
 // 每个学习项目在数据目录下的 <项目>/ 里：topic.json 是项目本身，data/qa/ 是问答（一问一个 JSON 文件），
 // files/ 是页面上的 AI 存下的资料。
 // 页面里提问，走这台电脑上 Claude Code 的登录（claude -p），花的是它的额度。
-// 它能上网查；只读得到这个项目的文件夹和 topic.json 里 sources 写的路径（数据目录的 settings.json 里
+// 它能上网查；默认只读得到这个项目的文件夹和用户明确批准的目录（approvedSourceDirs，数据目录的 settings.json 里
 // readAnywhere 为 true 时，整台电脑都读得到）；只能往这个项目的 files/ 里写，不能运行命令。
 import http from 'node:http';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import readline from 'node:readline';
 import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { HERE, SLUG, embed, renderTopic, codeRev, listTopics, listModels } from './render.mjs';
+import { HERE, SLUG, embed, renderTopic, codeRev, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
 
 // 数据目录和端口：环境变量 VIBE_LEARNING_HOME、VIBE_LEARNING_PORT 可以换（VISUAL_LEARNING_* 是旧名字，也认）
 const ROOT = process.env.VIBE_LEARNING_HOME || process.env.VISUAL_LEARNING_HOME || path.join(os.homedir(), '.vibe-learning');
@@ -144,16 +145,16 @@ async function handle(req, res) {
   const parts = url.pathname.split('/').filter(Boolean);
 
   // 首页：学过的项目，和开新项目的输入框
-  if (!parts.length) return html(res, homePage());
+  if (!parts.length) return html(res, await homePage());
   // 一门课的页：这门课的每一集。项目名里没有下划线，不会撞上
   if (parts[0] === '_course' && parts.length === 2 && req.method === 'GET') {
     if (!url.pathname.endsWith('/')) { res.writeHead(302, { Location: url.pathname + '/' }); return res.end(); }
     let id;
     try { id = decodeURIComponent(parts[1]); } catch { return json(res, 400, { error: 'path' }); }
-    return html(res, homePage(id));
+    return html(res, await homePage(id));
   }
   if (parts[0] === 'api') {
-    if (req.method === 'GET' && parts[1] === 'home') return json(res, 200, homeData());
+    if (req.method === 'GET' && parts[1] === 'home') return sendHome(req, res);
     if (req.method === 'POST' && parts[1] === 'new') return newTopic(req, res);
     // 首页附的图：项目还没建，先放数据目录的 _uploads/media/，开项目时挪进项目
     if (req.method === 'POST' && parts[1] === 'upload') { sweepUploads(); return saveUpload(req, res, UPLOADS); }
@@ -181,7 +182,7 @@ async function handle(req, res) {
   const p = url.searchParams;
   switch (`${req.method} ${parts[2]}`) {
     case 'GET rev':
-      return json(res, 200, rev(dir));
+      return json(res, 200, rev(dir, p));
     case 'POST upload':
       return saveUpload(req, res, dir);
     case 'POST cancel':
@@ -226,6 +227,7 @@ async function handle(req, res) {
         const to = path.join(ROOT, '_deleted', slug + '-备注', path.relative(data, f));
         fs.mkdirSync(path.dirname(to), { recursive: true });
         fs.renameSync(f, to);
+        markTopicDirty(slug);
       }
       return json(res, 200, { ok: true });
     }
@@ -263,11 +265,134 @@ async function handle(req, res) {
   return json(res, 404, { error: 'not_found' });
 }
 
-// 首页：学过的项目、收进来的思维模型
-const homeData = () => ({ topics: listTopics(ROOT), models: listModels(ROOT), page: codeRev(), modes: availableModes() });
+// 首页：按项目缓存摘要、思维模型和文件指纹；改动时标脏，并发请求合用一次异步刷新，返回 ETag 支持 304
+const HOME_CACHE = new Map(); // slug -> { slug, topic, models, fp }
+const HOME_DIRTY = new Set();
+let homeMutationGen = 0;
+let homeInflight = null;
+let homeSnap = null;
+
+function markTopicDirty(slug) {
+  if (!slug || !SLUG.test(slug)) return;
+  HOME_DIRTY.add(slug);
+  homeMutationGen++;
+}
+function markTopicDirtyForPath(filePath) {
+  const rel = path.relative(ROOT, filePath);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return;
+  const segs = rel.split(path.sep);
+  if (!SLUG.test(segs[0])) return;
+  if (segs[1] === 'topic.json' || (segs[1] === 'data' && segs[2] === 'qa')) markTopicDirty(segs[0]);
+}
+async function homeMapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (i < items.length) {
+      const idx = i++;
+      out[idx] = await fn(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+function etagMatches(header, etag) {
+  if (!header) return false;
+  const s = String(header).trim();
+  if (s === '*') return true;
+  return s.split(',').some((t) => t.trim().replace(/^W\//, '') === etag);
+}
+async function refreshHomeSnapshot() {
+  const gen = homeMutationGen;
+  const dirty = new Set(HOME_DIRTY);
+  HOME_DIRTY.clear();
+  const [slugs, page, modes] = await Promise.all([
+    listTopicSlugsAsync(ROOT),
+    codeRevAsync(),
+    availableModesAsync(),
+  ]);
+  const present = new Set(slugs);
+  let changed = !homeSnap;
+  for (const slug of [...HOME_CACHE.keys()]) {
+    if (!present.has(slug)) {
+      HOME_CACHE.delete(slug);
+      changed = true;
+    }
+  }
+  await homeMapLimit(slugs, 4, async (slug) => {
+    const cached = HOME_CACHE.get(slug);
+    if (!cached || dirty.has(slug)) {
+      const entry = await loadTopicAsync(ROOT, slug);
+      if (entry) { HOME_CACHE.set(slug, entry); changed = true; }
+      else if (cached) { HOME_CACHE.delete(slug); changed = true; }
+      return;
+    }
+    const fp = await statTopicFingerprint(ROOT, slug);
+    if (!fp) {
+      HOME_CACHE.delete(slug);
+      changed = true;
+      return;
+    }
+    if (!sameFingerprint(cached.fp, fp)) {
+      const entry = await loadTopicAsync(ROOT, slug, { fp });
+      if (entry) HOME_CACHE.set(slug, entry);
+      else HOME_CACHE.delete(slug);
+      changed = true;
+    }
+  });
+  const modesKey = modes.join(',');
+  if (!changed && homeSnap && homeSnap.page === page && homeSnap.modesKey === modesKey) {
+    homeSnap.gen = gen;
+    return homeSnap;
+  }
+  const ordered = [];
+  for (const slug of slugs) {
+    const e = HOME_CACHE.get(slug);
+    if (e) ordered.push(e);
+  }
+  const topics = ordered.map((e) => e.topic).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const models = ordered.flatMap((e) => e.models).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const data = { topics, models, page, modes };
+  const body = JSON.stringify(data);
+  const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
+  homeSnap = { data, body, etag, page, modesKey, gen };
+  return homeSnap;
+}
+async function getHomeSnapshot() {
+  const wantGen = homeMutationGen;
+  if (!homeInflight) {
+    homeInflight = refreshHomeSnapshot().finally(() => { homeInflight = null; });
+  }
+  let snap = await homeInflight;
+  if (snap.gen < wantGen) {
+    if (!homeInflight) {
+      homeInflight = refreshHomeSnapshot().finally(() => { homeInflight = null; });
+    }
+    snap = await homeInflight;
+  }
+  return snap;
+}
+async function sendHome(req, res) {
+  const snap = await getHomeSnapshot();
+  if (etagMatches(req.headers['if-none-match'], snap.etag)) {
+    res.writeHead(304, { ETag: snap.etag, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+    return res.end();
+  }
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    ETag: snap.etag,
+    'X-Content-Type-Options': 'nosniff',
+  });
+  return res.end(snap.body);
+}
 // course：打开的是哪门课的页（没有就是首页）
-function homePage(course) {
-  return fs.readFileSync(path.join(HERE, 'home.html'), 'utf8').replace('__HOME_JSON__', () => embed({ ...homeData(), ...(course ? { course } : {}) }));
+async function homePage(course) {
+  const [tpl, snap] = await Promise.all([
+    fsp.readFile(path.join(HERE, 'home.html'), 'utf8'),
+    getHomeSnapshot(),
+  ]);
+  return tpl.replace('__HOME_JSON__', () => embed({ ...snap.data, ...(course ? { course } : {}) }));
 }
 
 // ---------- 开新项目 ----------
@@ -336,6 +461,7 @@ function deleteTopic(res, slug) {
   const to = path.join(ROOT, '_deleted', stamp + '-' + slug);
   fs.mkdirSync(path.dirname(to), { recursive: true });
   fs.renameSync(dir, to);
+  markTopicDirty(slug);
   console.log(new Date().toISOString(), '删了项目', slug, '→', path.relative(ROOT, to));
   return json(res, 200, { ok: true });
 }
@@ -1042,6 +1168,7 @@ function writeJson(f, v) {
   const tmp = `${f}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(v, null, 2) + '\n');
   fs.renameSync(tmp, f);
+  markTopicDirtyForPath(f);
 }
 
 function listCol(data, col, orderBy) {
@@ -1089,10 +1216,10 @@ const SECRET_FILE = path.join(ROOT, 'session-secret');
 const COOKIE = 'vl_session';
 const SESSION_MS = 30 * 24 * 3600 * 1000;
 const LOGIN_FAILS = new Map(); // ip -> 最近一分钟内登录失败的时间
-function pwHash() {
+async function pwHashAsync() {
   const e = String(process.env.VIBE_LEARNING_PASSWORD_HASH || '').trim();
   if (e) return e;
-  try { return fs.readFileSync(PW_FILE, 'utf8').trim(); } catch { return ''; }
+  try { return (await fsp.readFile(PW_FILE, 'utf8')).trim(); } catch { return ''; }
 }
 let SESSION_SECRET = '';
 function sessionSecret() {
@@ -1148,7 +1275,7 @@ const isHttps = (req) => (PUBLIC_HOST && req.headers.host === PUBLIC_HOST) || re
 const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !n.startsWith('//') && !n.startsWith('/\\') && !n.startsWith('/_login') ? n : '/');
 // 返回 true 表示这个请求已经由密码门回了（登录页、登录、退出、没登录）
 async function gate(req, res) {
-  const h = pwHash();
+  const h = await pwHashAsync();
   if (!h) return false;
   const url = new URL(req.url, BASE);
   if (url.pathname === '/__vl') return false;
@@ -1319,12 +1446,57 @@ function sendVideo(req, res, dir) {
   fs.createReadStream(f, { start, end }).pipe(res);
 }
 
+// 解析 liveOffsets 参数：支持紧凑格式「id:offset:reset,id2:offset2」或 JSON 对象
+function parseLiveOffsets(raw) {
+  const out = new Map();
+  if (!raw) return out;
+  const s = String(raw).trim();
+  if (!s) return out;
+  if (s[0] === '{') {
+    try {
+      const obj = JSON.parse(s);
+      if (obj && typeof obj === 'object') {
+        for (const [id, v] of Object.entries(obj)) {
+          if (!ID.test(id)) continue;
+          const off = typeof v === 'number' ? v : Number(v?.offset);
+          const rst = typeof v === 'number' ? 0 : Number(v?.reset ?? 0);
+          if (Number.isInteger(off) && off >= 0 && Number.isInteger(rst) && rst >= 0) out.set(id, { offset: off, reset: rst });
+        }
+      }
+    } catch { /* 忽略格式错误 */ }
+    return out;
+  }
+  for (const part of s.split(',')) {
+    const segs = part.split(':');
+    const id = segs[0];
+    if (!ID.test(id ?? '') || segs.length < 2 || segs.length > 3) continue;
+    const off = Number(segs[1]);
+    const rst = segs.length === 3 ? Number(segs[2]) : 0;
+    if (Number.isInteger(off) && off >= 0 && Number.isInteger(rst) && rst >= 0) out.set(id, { offset: off, reset: rst });
+  }
+  return out;
+}
+
 // 页面每两秒问一次：页面代码、项目本身（topic.json）、每份问答、资料目录各自的变化。变了的才重新取
-function rev(dir) {
+function rev(dir, params) {
   const mtime = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
   const files = listFiles(dir);
   const out = { page: codeRev(), topic: mtime(path.join(dir, 'topic.json')), files: files.length + ':' + (files[0]?.mtime ?? 0), docs: {}, modes: availableModes() };
-  const Ls = [...(LIVE_BY_DIR.get(dir)?.values() || [])].map((L) => ({ id: L.id, q: L.q, thread: L.thread, elapsed: Date.now() - L.started, text: L.text, status: L.status, done: L.done }));
+  const exclude = new Set(String(params?.get('excludeLive') || '').split(',').filter(Boolean));
+  const offsets = parseLiveOffsets(params?.get('liveOffsets'));
+  const Ls = [...(LIVE_BY_DIR.get(dir)?.values() || [])].map((L) => {
+    const reset = L.reset || 0;
+    const base = { id: L.id, q: L.q, thread: L.thread, elapsed: Date.now() - L.started, status: L.status, done: L.done, reset };
+    if (exclude.has(L.id)) return base;
+    const cur = offsets.get(L.id);
+    if (cur && cur.reset === reset && cur.offset >= 0 && cur.offset <= L.text.length) {
+      base.offset = cur.offset;
+      base.delta = L.text.slice(cur.offset);
+      return base;
+    }
+    base.text = L.text;
+    return base;
+  });
   if (Ls.length) { out.lives = Ls; out.live = Ls[0]; }
   for (const col of COLS) {
     let names = [];
@@ -1339,7 +1511,7 @@ function rev(dir) {
 const LIVE_ASKS = new Map(); // 项目目录\0问答 id -> run
 // 每个项目里各条分支正在答的问题：别的页面（别的人）靠 api/rev 看到它答到哪、想了几秒；
 // 同一条分支（开头那一页，或某条备注）一次只答一个，后一问要看前一问的回答；不同分支各答各的
-const LIVE_BY_DIR = new Map(); // 项目目录 -> Map(分支 -> { id, q, thread, started, text, status, done })
+const LIVE_BY_DIR = new Map(); // 项目目录 -> Map(分支 -> { id, q, thread, started, text, status, done, reset })
 const CANCELLED = new Set();
 function qaMeta(v) {
   if (!v || typeof v !== 'object' || !ID.test(String(v.id ?? ''))) return null;
@@ -1499,7 +1671,7 @@ const FILE_NOTE = (n) => '\n\n【他这次附了 ' + n + ' 个文件】下面是
 
 function removePending(f) {
   const d = readJson(f);
-  if (d && d.pending) { try { fs.unlinkSync(f); } catch { /* 已经没了 */ } }
+  if (d && d.pending) { try { fs.unlinkSync(f); markTopicDirtyForPath(f); } catch { /* 已经没了 */ } }
 }
 function cancelAsk(res, dir, id) {
   id = String(id ?? '');
@@ -1531,7 +1703,7 @@ async function ask(req, res, dir) {
   if (qa0 && !LIVE_BY_DIR.has(dir)) LIVE_BY_DIR.set(dir, new Map());
   const cur = qa0 ? LIVE_BY_DIR.get(dir).get(th) : null;
   if (qa0 && cur && !cur.done && cur.id !== qa0.id) return json(res, 409, { error: 'busy', q: cur.q });
-  const live = qa0 ? { id: qa0.id, q: qa0.q.slice(0, 2000), thread: th, started: Date.now(), text: '', status: '', done: false } : null;
+  const live = qa0 ? { id: qa0.id, q: qa0.q.slice(0, 2000), thread: th, started: Date.now(), text: '', status: '', done: false, reset: 0 } : null;
   if (live) LIVE_BY_DIR.get(dir).set(th, live);
   // 把这次实际发给模型的提示词存一份：data/prompts/<问答 id>.txt，查答非所问时拿来比对
   if (qa0) {
@@ -1552,7 +1724,7 @@ async function ask(req, res, dir) {
     mode,
     onDelta: (d) => { if (live) live.text += d; send({ delta: d }); },
     // 它去查资料了：告诉页面在查什么；之前说的话作废，回答以查完之后的为准
-    onStatus: (s) => { if (live) { live.status = s; live.text = ''; } send({ status: s, reset: true }); },
+    onStatus: (s) => { if (live) { live.status = s; live.text = ''; live.reset++; } send({ status: s, reset: true }); },
   });
   // 学习者点了「停止」：页面先发 api/cancel 再断开，停掉。
   // 关了页面（或手机切后台断了线）：页面带了这条问答的 id 的，就不停，接着答完，答好写进 data/qa/<id>.json，
@@ -1689,7 +1861,7 @@ async function customSubmit(req, res, dir) {
 
 // ---------- 本机的 AI ----------
 // tools：learn（回答问题：能读、能搜、能上网查，只能往 files/ 里写）、research（开题：能读、能上网查，不写）、none。
-// 读：默认只读得到这个项目的文件夹（工作目录）和 sources 里写的路径（--add-dir）；settings.json 里 readAnywhere 为 true 时整台电脑都能读
+// 读：默认只读得到这个项目的文件夹（工作目录）和用户明确批准的目录（approvedSourceDirs，--add-dir）；settings.json 里 readAnywhere 为 true 时整台电脑都能读
 // 返回 { done: Promise<{ text, model } 或 { error, message, text }>, kill }
 const SYSTEM = '你在学习者自己电脑上的学习页面里当导师。回答格式、规则和材料都在用户消息里，严格照着做。';
 // 只有一档：Opus，思考力度 high。xhigh 一个回答常要一到四分钟；medium 和 low 快不了多少，还常把 JSON 写坏，页面就丢字丢图
@@ -1702,20 +1874,75 @@ const CLAUDE_TOOLS = {
   research: ['Read,Grep,Glob,WebSearch,WebFetch', 'WebSearch,WebFetch'],
 };
 const READ_ANYWHERE = 'Read,Grep,Glob';
-const NARROW = '\n\n这台电脑上，你只读得到这个学习项目的文件夹，和材料里列出的资料路径，别处的文件读不到。学习者想让你读他电脑上别的文件，可以在 Claude Code 里说「让 Vibe Learning 能读我电脑上的文件」。';
+const NARROW = '\n\n这台电脑上，你只读得到这个学习项目的文件夹，和学习者明确批准的资料路径，别处的文件读不到。学习者想让你读他电脑上别的文件，可以在 Claude Code 里说「让 Vibe Learning 能读我电脑上的文件」。';
 // 数据目录下的 settings.json：{ "readAnywhere": true } 让页面上的 AI 能读整台电脑的文件
 function settings() {
   const s = readJson(path.join(ROOT, 'settings.json'));
   return s && typeof s === 'object' ? s : {};
 }
-// topic.json 的 sources 里写的、确实存在的文件夹（是文件就用它所在的文件夹）
+const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
+function normPath(p) {
+  const resolved = path.resolve(p);
+  return CASE_INSENSITIVE_FS ? resolved.toLowerCase() : resolved;
+}
+function isSameOrSubpath(child, parent) {
+  const rel = path.relative(normPath(parent), normPath(child));
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+function safeRealpath(p) {
+  try { return fs.realpathSync(p); } catch { return path.resolve(p); }
+}
+function isSensitiveSourceDir(dir) {
+  const realDir = safeRealpath(dir);
+  if (path.parse(realDir).root === realDir) return true;
+  const home = os.homedir();
+  const realHome = safeRealpath(home);
+  if (isSameOrSubpath(realHome, realDir)) return true;
+  const sensitive = [
+    ROOT,
+    path.join(home, '.ssh'),
+    path.join(home, '.aws'),
+    path.join(home, '.gnupg'),
+    path.join(home, '.kube'),
+    path.join(home, '.docker'),
+    path.join(home, '.config', 'gcloud'),
+    path.join(home, '.azure'),
+    path.join(home, '.claude'),
+    path.join(home, '.gemini'),
+  ];
+  if (process.platform !== 'win32') {
+    sensitive.push('/etc', '/private/etc', '/var/run', '/private/var/run', '/proc', '/sys', '/dev');
+    if (!isSameOrSubpath(realHome, '/root')) sensitive.push('/root');
+  }
+  for (const s of sensitive) {
+    for (const candidate of new Set([path.resolve(s), safeRealpath(s)])) {
+      if (isSameOrSubpath(realDir, candidate) || isSameOrSubpath(candidate, realDir)) return true;
+    }
+  }
+  return false;
+}
+// 只读取用户明确批准的目录（topic.json 或 settings.json 的 approvedSourceDirs），不采信模型写的 topic.sources；
+// 解析真实路径（防符号链接越权），除非 readAnywhere 为 true，否则拒绝敏感目录和文件系统根目录
 function sourceDirs(cwd) {
+  const cfg = settings();
   const topic = readJson(path.join(cwd, 'topic.json'));
+  const approved = [
+    ...(Array.isArray(topic?.approvedSourceDirs) ? topic.approvedSourceDirs : []),
+    ...(Array.isArray(cfg.approvedSourceDirs) ? cfg.approvedSourceDirs : []),
+  ];
+  if (!approved.length) return [];
+  const wide = cfg.readAnywhere === true;
   const out = new Set();
-  for (const s of Array.isArray(topic?.sources) ? topic.sources : []) {
-    const p = typeof s?.path === 'string' ? s.path.replace(/^~(?=[\\/]|$)/, os.homedir()) : '';
+  for (const raw of approved) {
+    if (typeof raw !== 'string') continue;
+    const p = raw.trim().replace(/^~(?=[\\/]|$)/, os.homedir());
     if (!p || !path.isAbsolute(p)) continue;
-    try { out.add(fs.statSync(p).isDirectory() ? p : path.dirname(p)); } catch { /* 不在了 */ }
+    try {
+      const real = fs.realpathSync(p);
+      const dir = fs.statSync(real).isDirectory() ? real : path.dirname(real);
+      if (!wide && isSensitiveSourceDir(dir)) continue;
+      out.add(dir);
+    } catch { /* 不在了 */ }
   }
   return [...out].slice(0, 8);
 }
@@ -1908,6 +2135,25 @@ function availableModes() {
   const ms = ['deep'];
   if (process.env.VIBE_LEARNING_FAST_KEY) ms.push('fast');
   if (wajoKey()) ms.push('balanced');
+  return ms;
+}
+async function availableModesAsync() {
+  let s = {};
+  try { const parsed = JSON.parse(await fsp.readFile(path.join(ROOT, 'settings.json'), 'utf8')); if (parsed && typeof parsed === 'object') s = parsed; } catch { /* 没有 */ }
+  const want = String(process.env.VIBE_LEARNING_AGENT || s.agent || '').toLowerCase();
+  let kind;
+  if (want === 'app' || want === 'antigravity-app') kind = 'app';
+  else if (want === 'agy' || want === 'antigravity') kind = 'agy';
+  else if (want === 'claude') kind = 'claude';
+  else if (want === 'openai' || want === 'api') kind = 'openai';
+  else kind = agentKind();
+  if (kind !== 'openai') return ['deep'];
+  const ms = ['deep'];
+  if (process.env.VIBE_LEARNING_FAST_KEY) ms.push('fast');
+  const wk = process.env.VIBE_LEARNING_WAJO_KEY
+    ? String(process.env.VIBE_LEARNING_WAJO_KEY).trim()
+    : (await fsp.readFile(path.join(ROOT, 'wajo-key'), 'utf8').catch(() => '')).trim();
+  if (wk) ms.push('balanced');
   return ms;
 }
 // 均衡模式：Wajo 的 Fo（mcp.api.wajo.ai/mcp，X-API-Key: wak_…）。key 放环境变量 VIBE_LEARNING_WAJO_KEY，
