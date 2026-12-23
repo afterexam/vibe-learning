@@ -64,16 +64,8 @@ jobs:
       - name: Live visual eval pipeline (dry-run, mock model)
         run: node eval/visual-eval.mjs --dry-run --limit 2 --out eval-out
 
-      # check.mjs 在手机尺寸上有 6 处已知问题（5e0e1d3「手机端正文内联卡片」以后就有，检查脚本没跟上），
-      # 修好之前这一步只报告、不挡 PR。修好以后去掉 continue-on-error。
       - name: Layout check (check.mjs, 4 window sizes)
-        id: layout
-        continue-on-error: true
         run: node check.mjs test/fixtures/ci-sample
-
-      - name: Report layout check
-        if: steps.layout.outcome == 'failure'
-        run: echo "::warning title=check.mjs::check.mjs 报了问题（已知：手机尺寸 6 处，见 docs/ci.md）。这一步暂时不挡 PR。"
 
       - name: Upload dry-run output
         if: always()

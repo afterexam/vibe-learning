@@ -15,7 +15,7 @@ Ubuntu 24.04 + Node 22（`package.json` 的 engines 是 `>=18`，但测试和评
 2. 所有顶层 `.mjs`、`eval/*.mjs`、`mac/*.mjs` 跑 `node --check`。
 3. `node --test --test-concurrency=1`：会跑 `test-home-index.mjs`、`test-incremental-sync.mjs`、`test/*.test.mjs`（后两个用系统 Chrome：`CHROME=/usr/bin/google-chrome`）。`test-home-index.mjs` 和 `test-incremental-sync.mjs` 都把服务固定在 4291 端口，`node --test` 默认并行跑会抢端口，所以 CI 里一个一个跑；本机 `npm test` 偶尔失败也是这个原因。
 4. `node eval/visual-eval.mjs --dry-run --limit 2`：用本机假模型把评测整条路走一遍（见下）。
-5. `node check.mjs test/fixtures/ci-sample`：仓库自带的排版检查，宽屏、中等、大屏、手机四种窗口。**暂时不挡 PR**（`continue-on-error`）：手机尺寸有 6 处已知问题，从 5e0e1d3「手机端正文内联卡片」起就有（5e0e1d3 之前那个提交四种窗口都没问题），是检查脚本的手机步骤没跟上新的内联卡片，还是页面真的坏了，要人看一下。修好以后把那一步的 `continue-on-error` 去掉。
+5. `node check.mjs test/fixtures/ci-sample`：仓库自带的排版检查，已作为**阻断 PR 的必过检查**运行，在宽屏、中等、大屏、手机四种窗口下校验页面排版、SVG 合法 `viewBox`、文字超界、最小可读字号与公式渲染。
 
 工作流只有 `contents: read` 权限，所有 action 都钉在提交 SHA 上。
 
