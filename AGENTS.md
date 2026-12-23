@@ -73,6 +73,11 @@
 
 ## 测试
 
+- 本地复现离线 CI 门禁：
+  - 静态语法检查：`npm run lint`（执行 `scripts/check-syntax.sh`，对顶层 `*.mjs`、`eval/*.mjs`、`mac/*.mjs`、`test/*.mjs` 跑 `node --check`，对 `install.sh`、`scripts/*.sh`、`.githooks/pre-commit` 跑 `bash -n`）。
+  - 单元测试：`node --test --test-concurrency=1`（串联运行避免 4291 端口冲突）。
+  - 四视口排版与交互检查：`node check.mjs test/fixtures/ci-sample`（与 CI 阻塞门禁一致）。
+  - 启用本地提交前检查钩子：`npm run hooks:install`（等价于 `git config core.hooksPath .githooks`，在 `git commit` 前自动运行 `scripts/check-syntax.sh`）。
 - 截图只看得到静态画面，滚动、溢出、图有没有画出来靠 `check.mjs`。看效果用无头 Chrome 截图：`"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --screenshot=<文件> --window-size=1500,1000 --virtual-time-budget=6000 <地址>`。
 - 要测真实的提问、开题，另起一个服务，用临时的数据目录和端口（`VIBE_LEARNING_HOME=<临时目录> VIBE_LEARNING_PORT=4188 node serve.mjs run`），测完删掉，别动学习者真实的数据。关这个测试服务用 `VIBE_LEARNING_PORT=4188 node serve.mjs stop`，不要用 `pkill -f "serve.mjs run"`：学习者自己的服务也是这条命令，会被一起关掉。
 - 测安装：`VIBE_LEARNING_SOURCE=<本地文件夹> VIBE_LEARNING_DIR=<临时目录>/skill VIBE_LEARNING_HOME=<临时目录>/data VIBE_LEARNING_APP_DIR=<临时目录>/apps VIBE_LEARNING_DESKTOP=<临时目录>/desktop VIBE_LEARNING_NO_OPEN=1 bash install.sh`，不碰真的「应用程序」、桌面和 skill。

@@ -12,10 +12,10 @@
 Ubuntu 24.04 + Node 22（`package.json` 的 engines 是 `>=18`，但测试和评测脚本用到全局 `WebSocket`，线上也是 22）：
 
 1. 没有 `package-lock.json`，所以用 `npm install --no-audit --no-fund`（只装可选依赖 `@sentry/node-core`）。以后提交了 lockfile 会自动改用 `npm ci`。
-2. 所有顶层 `.mjs`、`eval/*.mjs`、`mac/*.mjs` 跑 `node --check`。
+2. 运行 `scripts/check-syntax.sh`（本机可用 `npm run lint`）：对所有顶层 `*.mjs`、`eval/*.mjs`、`mac/*.mjs`、`test/*.mjs` 逐一执行 `node --check`，并对 `install.sh`、`scripts/*.sh`、`.githooks/pre-commit` 执行 `bash -n`。本机可运行 `npm run hooks:install` 启用 `.githooks/pre-commit`，提交前自动拦截语法错误。
 3. `node --test --test-concurrency=1`：会跑 `test-home-index.mjs`、`test-incremental-sync.mjs`、`test/*.test.mjs`（后两个用系统 Chrome：`CHROME=/usr/bin/google-chrome`）。`test-home-index.mjs` 和 `test-incremental-sync.mjs` 都把服务固定在 4291 端口，`node --test` 默认并行跑会抢端口，所以 CI 里一个一个跑；本机 `npm test` 偶尔失败也是这个原因。
 4. `node eval/visual-eval.mjs --dry-run --limit 2`：用本机假模型把评测整条路走一遍（见下）。
-5. `node check.mjs test/fixtures/ci-sample`：仓库自带的排版检查，宽屏、中等、大屏、手机四种窗口。**暂时不挡 PR**（`continue-on-error`）：手机尺寸有 6 处已知问题，从 5e0e1d3「手机端正文内联卡片」起就有（5e0e1d3 之前那个提交四种窗口都没问题），是检查脚本的手机步骤没跟上新的内联卡片，还是页面真的坏了，要人看一下。修好以后把那一步的 `continue-on-error` 去掉。
+5. `node check.mjs test/fixtures/ci-sample`：仓库自带的排版与交互检查，覆盖宽屏、中等、大屏、手机四种窗口。作为正式阻塞门禁，任一视口失败都会阻止 PR 合并。
 
 工作流只有 `contents: read` 权限，所有 action 都钉在提交 SHA 上。
 
