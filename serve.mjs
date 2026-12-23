@@ -1242,25 +1242,49 @@ function listCol(data, col, orderBy) {
 // ---------- 资料：files/ 下 AI 存的东西 ----------
 function listFiles(dir) {
   const base = path.join(dir, 'files');
+  let realBase;
+  try {
+    const realDir = fs.realpathSync(dir);
+    realBase = fs.realpathSync(base);
+    if (!realBase.startsWith(realDir + path.sep)) return [];
+  } catch {
+    return [];
+  }
   const out = [];
   const walk = (d, rel) => {
     let names = [];
     try { names = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
     for (const e of names) {
-      if (e.name.startsWith('.') || out.length >= 300) continue;
+      if (e.name.startsWith('.') || e.isSymbolicLink() || out.length >= 300) continue;
       const r = rel ? rel + '/' + e.name : e.name;
       if (e.isDirectory()) walk(path.join(d, e.name), r);
-      else if (e.isFile()) { const st = fs.statSync(path.join(d, e.name)); out.push({ name: r, size: st.size, mtime: st.mtimeMs }); }
+      else if (e.isFile()) {
+        try {
+          const st = fs.statSync(path.join(d, e.name));
+          out.push({ name: r, size: st.size, mtime: st.mtimeMs });
+        } catch { /* skip unreadable/vanished entry */ }
+      }
     }
   };
-  walk(base, '');
+  walk(realBase, '');
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
 function filePath(dir, name) {
-  const base = path.join(dir, 'files');
-  const f = path.resolve(base, String(name ?? ''));
-  return name && f.startsWith(base + path.sep) ? f : null;
+  if (!name) return null;
+  const base = path.resolve(dir, 'files');
+  const f = path.resolve(base, String(name));
+  if (!f.startsWith(base + path.sep)) return null;
+  try {
+    const realDir = fs.realpathSync(dir);
+    const realBase = fs.realpathSync(base);
+    if (!realBase.startsWith(realDir + path.sep)) return null;
+    const realFile = fs.realpathSync(f);
+    if (!realFile.startsWith(realBase + path.sep)) return null;
+    return realFile;
+  } catch {
+    return null;
+  }
 }
 
 // ---------- 密码门（可选）----------
