@@ -18,6 +18,7 @@ import {
   countTextUnits,
   validateAnswer,
   validateSvgMarkup,
+  validateViewBlock,
   validateBlocks,
   buildRepairPrompt,
   summarizeTelemetry,
@@ -448,6 +449,167 @@ test('Gate 8 calibration: a CJK paragraph dumped into one data-say page fails on
   assert.equal(validateSvgMarkup(fixed, { steps }).ok, true);
 });
 
+test('Gate 8 (svg_text_density): enforces MAX_SAY_UNITS_PER_STEP on steps[].md and steps[].say for both shared b.svg and per-step s.svg', () => {
+  const longProse =
+    '这是一段超过四十个字的步骤详细说明文字用来模拟把整段讲义塞进步骤说明字段从而绕过图内标签字数上限的文字幻灯片问题';
+  assert.ok(countTextUnits(longProse) > MAX_SAY_UNITS_PER_STEP);
+
+  const sharedStepsSvg =
+    '<svg viewBox="0 0 600 180">' +
+    '<rect x="20" y="50" width="120" height="50"/>' +
+    '<line x1="140" y1="75" x2="240" y2="75"/>' +
+    '<rect x="240" y="50" width="120" height="50"/>' +
+    '<g data-step="2"><rect x="420" y="50" width="120" height="50"/></g>' +
+    '</svg>';
+
+  // Shared b.svg with overlong steps[].md
+  const rSharedMd = validateViewBlock({
+    t: 'view',
+    kind: 'steps',
+    title: '分步测试',
+    steps: [{ md: '第一步简短说明。' }, { md: longProse }],
+    svg: sharedStepsSvg,
+  });
+  assert.equal(rSharedMd.ok, false);
+  assert.equal(rSharedMd.gates.svg_text_density, false);
+  assert.ok(
+    rSharedMd.errors.some((e) => e.includes('第 2 步') && e.includes('steps[].md') && e.includes(`${MAX_SAY_UNITS_PER_STEP} 字`)),
+    `Expected step 2 md limit error, got: ${rSharedMd.errors.join('; ')}`,
+  );
+
+  // Shared b.svg with overlong steps[].say
+  const sharedSaySvg =
+    '<svg viewBox="0 0 600 180">' +
+    '<rect x="20" y="50" width="120" height="50"/>' +
+    '<g data-say="1"><text x="160" y="75">第一步</text></g>' +
+    '<g data-step="2"><rect x="20" y="110" width="120" height="50"/></g>' +
+    '<g data-say="2"><text x="160" y="135">第二步</text></g>' +
+    '</svg>';
+  const rSharedSay = validateSvgMarkup(sharedSaySvg, {
+    steps: [{ say: longProse }, { say: '第二步简短说明。' }],
+  });
+  assert.equal(rSharedSay.ok, false);
+  assert.equal(rSharedSay.gates.svg_text_density, false);
+  assert.ok(
+    rSharedSay.errors.some((e) => e.includes('第 1 步') && e.includes('steps[].say') && e.includes(`${MAX_SAY_UNITS_PER_STEP} 字`)),
+    `Expected step 1 say limit error, got: ${rSharedSay.errors.join('; ')}`,
+  );
+
+  // Per-step s.svg branch (no shared b.svg) enforces both non-empty and 40-unit limit
+  const rPerStepMd = validateViewBlock({
+    t: 'view',
+    kind: 'steps',
+    title: '逐页分步',
+    steps: [
+      { md: '第一页简短说明。', svg: VALID_SVG },
+      { md: longProse, svg: VALID_SVG },
+    ],
+  });
+  assert.equal(rPerStepMd.ok, false);
+  assert.equal(rPerStepMd.gates.svg_text_density, false);
+  assert.ok(rPerStepMd.errors.some((e) => e.includes('第 2 步') && e.includes('steps[].md')));
+
+  const rPerStepSay = validateViewBlock({
+    t: 'view',
+    kind: 'steps',
+    title: '逐页分步 say',
+    steps: [
+      { say: longProse, svg: VALID_SVG },
+      { say: '第二页简短说明。', svg: VALID_SVG },
+    ],
+  });
+  assert.equal(rPerStepSay.ok, false);
+  assert.equal(rPerStepSay.gates.svg_text_density, false);
+  assert.ok(rPerStepSay.errors.some((e) => e.includes('第 1 步') && e.includes('steps[].say')));
+
+  const rPerStepEmpty = validateViewBlock({
+    t: 'view',
+    kind: 'steps',
+    title: '逐页缺说明',
+    steps: [
+      { md: '第一页有说明。', svg: VALID_SVG },
+      { svg: VALID_SVG },
+    ],
+  });
+  assert.equal(rPerStepEmpty.ok, false);
+  assert.equal(rPerStepEmpty.gates.svg_step_parity, false);
+
+  // Both md and say present (each <= 40 units, combined > 40) must NOT double-count
+  const twentyFiveUnits = '浏览器把请求发给服务器后等待响应结果返回并渲染展示出来';
+  assert.ok(countTextUnits(twentyFiveUnits) > 20 && countTextUnits(twentyFiveUnits) <= MAX_SAY_UNITS_PER_STEP);
+  const rBothFields = validateViewBlock({
+    t: 'view',
+    kind: 'steps',
+    title: '双字段不重复累加',
+    steps: [
+      { md: twentyFiveUnits, say: twentyFiveUnits, svg: VALID_SVG },
+      { md: '第二步简短说明。', say: '第二步简短说明。', svg: VALID_SVG },
+    ],
+  });
+  assert.equal(rBothFields.ok, true, `Expected independent field check to pass, got: ${rBothFields.errors.join('; ')}`);
+});
+
+test('Gate 8 (svg_text_density): filters decorative tiny circles/ellipses and non-connecting axis-aligned lines from hasStructuralEncoding', () => {
+  const flatThreeCardBase = (extra) =>
+    '<svg viewBox="0 0 720 260">' +
+    '<rect x="20" y="60" width="210" height="160" rx="8"/>' +
+    '<text x="36" y="100">卡片一标题</text><text x="36" y="132">卡片一说明</text>' +
+    '<rect x="255" y="60" width="210" height="160" rx="8"/>' +
+    '<text x="271" y="100">卡片二标题</text><text x="271" y="132">卡片二说明</text>' +
+    '<rect x="490" y="60" width="210" height="160" rx="8"/>' +
+    '<text x="506" y="100">卡片三标题</text><text x="506" y="132">卡片三说明</text>' +
+    extra +
+    '</svg>';
+
+  // Bypass attempts that must still be rejected
+  for (const [label, extra] of [
+    ['tiny circle r=3', '<circle cx="30" cy="70" r="3"/>'],
+    ['circle missing r', '<circle cx="30" cy="70"/>'],
+    ['tiny percentage circle r=1%', '<circle cx="30" cy="70" r="1%"/>'],
+    ['tiny ellipse rx=4 ry=4', '<ellipse cx="30" cy="70" rx="4" ry="4"/>'],
+    ['thin ellipse rx=20 ry=4', '<ellipse cx="60" cy="70" rx="20" ry="4"/>'],
+    ['decorative horizontal divider above cards', '<line x1="20" y1="40" x2="700" y2="40"/>'],
+    ['decorative horizontal divider close above cards', '<line x1="20" y1="52" x2="700" y2="52"/>'],
+    ['decorative horizontal divider inside one card', '<line x1="36" y1="114" x2="214" y2="114"/>'],
+    ['decorative vertical divider between columns', '<line x1="242" y1="60" x2="242" y2="220"/>'],
+    ['line missing coordinates without marker', '<line x1="20" y1="40"/>'],
+  ]) {
+    const r = validateSvgMarkup(flatThreeCardBase(extra));
+    assert.equal(r.ok, false, `Expected bypass (${label}) to fail`);
+    assert.equal(r.gates.svg_text_density, false, `Expected svg_text_density=false for (${label})`);
+    assert.equal(r.metrics.hasStructuralEncoding, false, `Expected hasStructuralEncoding=false for (${label})`);
+  }
+
+  // Legitimate structural encodings that must pass
+  for (const [label, extra] of [
+    ['circle r=8', '<circle cx="60" cy="30" r="8"/>'],
+    ['percentage circle r=5%', '<circle cx="60" cy="30" r="5%"/>'],
+    ['ellipse rx=12 ry=10', '<ellipse cx="60" cy="30" rx="12" ry="10"/>'],
+    ['line with marker-end', '<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L8 5L0 9z"/></marker></defs><line x1="20" y1="40" x2="700" y2="40" marker-end="url(#a)"/>'],
+    ['diagonal connector line', '<line x1="120" y1="30" x2="360" y2="60"/>'],
+    ['horizontal line bridging two rects with 8px gap', '<line x1="238" y1="140" x2="247" y2="140"/>'],
+    ['translated horizontal line bridging two rects', '<g transform="translate(200, 100)"><line x1="30" y1="40" x2="55" y2="40"/></g>'],
+  ]) {
+    const r = validateSvgMarkup(flatThreeCardBase(extra));
+    assert.equal(r.ok, true, `Expected valid diagram (${label}) to pass, got: ${r.errors.join('; ')}`);
+    assert.equal(r.metrics.hasStructuralEncoding, true, `Expected hasStructuralEncoding=true for (${label})`);
+  }
+
+  // Vertical line bridging two stacked rects
+  const verticalBridgedSvg =
+    '<svg viewBox="0 0 400 320">' +
+    '<rect x="80" y="20" width="240" height="90" rx="8"/>' +
+    '<text x="120" y="55">上层模块</text><text x="120" y="85">输入校验</text>' +
+    '<line x1="200" y1="116" x2="200" y2="194"/>' +
+    '<rect x="80" y="200" width="240" height="90" rx="8"/>' +
+    '<text x="120" y="235">下层模块</text><text x="120" y="265">数据存储</text>' +
+    '</svg>';
+  const rVert = validateSvgMarkup(verticalBridgedSvg);
+  assert.equal(rVert.ok, true, `Expected vertical bridged diagram to pass, got: ${rVert.errors.join('; ')}`);
+  assert.equal(rVert.metrics.connectorCount, 1);
+  assert.equal(rVert.metrics.hasStructuralEncoding, true);
+});
+
 test('buildRepairPrompt includes actionable guidance for removing card grids, shortening labels, and adding structural encoding', () => {
   const prompt = buildRepairPrompt(
     '原始提示词',
@@ -459,6 +621,8 @@ test('buildRepairPrompt includes actionable guidance for removing card grids, sh
   assert.ok(prompt.includes('移除纯文字卡片框'));
   assert.ok(prompt.includes(`${MAX_LABEL_UNITS} 字以内`));
   assert.ok(prompt.includes(`每页不超过 ${MAX_SAY_UNITS_PER_STEP} 字`));
+  assert.ok(prompt.includes('steps[].md'));
+  assert.ok(prompt.includes('steps[].say'));
   assert.ok(prompt.includes('line/polyline/path'));
   assert.ok(prompt.includes('circle/ellipse/polygon'));
   assert.ok(prompt.includes('嵌套'));

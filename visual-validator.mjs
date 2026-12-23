@@ -15,6 +15,9 @@ export const MAX_TOTAL_WORDS = MAX_LABEL_TOTAL_UNITS;
 export const MIN_PRIMITIVE_RATIO = 0.25;
 export const MIN_STRUCTURAL_TEXT_COUNT = 4;
 export const HIGH_DENSITY_TEXT_WORDS = 40;
+export const MIN_STRUCTURAL_SHAPE_RADIUS = 8;
+const LINE_CONNECTOR_END_TOL = 12;
+const LINE_CONNECTOR_CROSS_TOL = 2;
 
 // 前后端单一来源的 SVG 安全白名单契约（经 render.mjs / serve.mjs 注入到 template.html 与 home.html）
 export const SVG_POLICY = Object.freeze({
@@ -390,6 +393,126 @@ function countNestedRectPairs(rects, viewBox) {
   return pairs;
 }
 
+// 过滤极小装饰圆点/椭圆，仅将具备可见尺寸的非矩形图元计入结构编码
+function isStructuralNonRectShape(lower, attrs, viewBox) {
+  if (lower === 'polygon') return true;
+  if (lower === 'circle') {
+    const rBase = viewBox ? Math.hypot(viewBox.width, viewBox.height) / Math.SQRT2 : null;
+    const r = parseSvgNumberAttr(attrs, 'r', null, rBase);
+    return r != null && r >= MIN_STRUCTURAL_SHAPE_RADIUS;
+  }
+  if (lower === 'ellipse') {
+    const rx = parseSvgNumberAttr(attrs, 'rx', null, viewBox?.width);
+    const ry = parseSvgNumberAttr(attrs, 'ry', null, viewBox?.height);
+    return rx != null && ry != null && rx >= MIN_STRUCTURAL_SHAPE_RADIUS && ry >= MIN_STRUCTURAL_SHAPE_RADIUS;
+  }
+  return false;
+}
+
+function hasLineMarker(attrsList) {
+  for (const a of attrsList) {
+    const val = String(a.value || '').trim();
+    if (!val) continue;
+    if (a.lower === 'marker-end' || a.lower === 'marker-start' || a.lower === 'marker-mid') {
+      if (val.toLowerCase() !== 'none') return true;
+    } else if (a.lower === 'style') {
+      if (/\bmarker-(?:start|mid|end)\s*:\s*(?!none\b)[^;]+/i.test(val)) return true;
+    }
+  }
+  return false;
+}
+
+function parseLineGeometry(attrStr, attrsList, offset, viewBox) {
+  const hasMarker = hasLineMarker(attrsList);
+  const x1 = parseSvgNumberAttr(attrStr, 'x1', null, viewBox?.width);
+  const y1 = parseSvgNumberAttr(attrStr, 'y1', null, viewBox?.height);
+  const x2 = parseSvgNumberAttr(attrStr, 'x2', null, viewBox?.width);
+  const y2 = parseSvgNumberAttr(attrStr, 'y2', null, viewBox?.height);
+  if (x1 == null || y1 == null || x2 == null || y2 == null) {
+    return { hasMarker, valid: false };
+  }
+  const own = parseTranslateOffset(attrStr);
+  const dx = offset.dx + own.dx;
+  const dy = offset.dy + own.dy;
+  return {
+    hasMarker,
+    valid: true,
+    x1: x1 + dx,
+    y1: y1 + dy,
+    x2: x2 + dx,
+    y2: y2 + dy,
+  };
+}
+
+function pointTouchesRectForAxisLine(px, py, rect, isHorizontal) {
+  if (isHorizontal) {
+    return (
+      px >= rect.x - LINE_CONNECTOR_END_TOL &&
+      px <= rect.x + rect.width + LINE_CONNECTOR_END_TOL &&
+      py >= rect.y - LINE_CONNECTOR_CROSS_TOL &&
+      py <= rect.y + rect.height + LINE_CONNECTOR_CROSS_TOL
+    );
+  }
+  return (
+    px >= rect.x - LINE_CONNECTOR_CROSS_TOL &&
+    px <= rect.x + rect.width + LINE_CONNECTOR_CROSS_TOL &&
+    py >= rect.y - LINE_CONNECTOR_END_TOL &&
+    py <= rect.y + rect.height + LINE_CONNECTOR_END_TOL
+  );
+}
+
+// 判定 <line> 是否具备结构连接语义：带箭头标记、斜向连线，或端点桥接两个不同非底框 <rect>
+function isStructuralLineConnector(line, nodeRects) {
+  if (line.hasMarker) return true;
+  if (!line.valid) return false;
+  const dx = Math.abs(line.x2 - line.x1);
+  const dy = Math.abs(line.y2 - line.y1);
+  if (dx > 1 && dy > 1) return true;
+  if (Math.hypot(dx, dy) <= 1) return false;
+  const isHorizontal = dy <= 1;
+  const startHits = [];
+  const endHits = [];
+  for (let i = 0; i < nodeRects.length; i++) {
+    const r = nodeRects[i];
+    if (pointTouchesRectForAxisLine(line.x1, line.y1, r, isHorizontal)) startHits.push(i);
+    if (pointTouchesRectForAxisLine(line.x2, line.y2, r, isHorizontal)) endHits.push(i);
+  }
+  for (const a of startHits) {
+    for (const b of endHits) {
+      if (a !== b) return true;
+    }
+  }
+  return false;
+}
+
+// 校验 steps 数组中每步的 md / say 非空（svg_step_parity）与每页字数预算（svg_text_density）
+function validateStepTexts(steps, { prefix = '', checkDensity = true, maxSayUnitsPerStep = MAX_SAY_UNITS_PER_STEP, gates, errors }) {
+  steps.forEach((s, i) => {
+    const hasMd = str(s?.md);
+    const hasSay = str(s?.say);
+    if (!hasMd && !hasSay) {
+      gates.svg_step_parity = false;
+      errors.push(`${prefix}第 ${i + 1} 步缺 say 或 md 说明`);
+      return;
+    }
+    if (!checkDensity) return;
+    if (hasMd) {
+      const units = countTextUnits(s.md);
+      if (units > maxSayUnitsPerStep) {
+        gates.svg_text_density = false;
+        errors.push(`${prefix}第 ${i + 1} 步 steps[].md 字数过多（${units} 字，上限 ${maxSayUnitsPerStep} 字），请每页只留一句短话`);
+      }
+    }
+    if (hasSay) {
+      const units = countTextUnits(s.say);
+      if (units > maxSayUnitsPerStep) {
+        gates.svg_text_density = false;
+        errors.push(`${prefix}第 ${i + 1} 步 steps[].say 字数过多（${units} 字，上限 ${maxSayUnitsPerStep} 字），请每页只留一句短话`);
+      }
+    }
+  });
+}
+
 // 解析标签属性列表，返回 [{ name, lower, value }]
 export function parseSvgAttributes(attrStr) {
   const attrs = [];
@@ -513,6 +636,7 @@ export function validateSvgMarkup(svg, opts = {}) {
   let externalRefFound = false;
   let smilCount = 0;
   const rects = [];
+  const lines = [];
   const textEntries = [];
   let activeText = null;
   let saySeq = 0;
@@ -601,10 +725,16 @@ export function validateSvgMarkup(svg, opts = {}) {
       }
       if (curDefsDepth === 0) {
         if (CONNECTOR_PRIMITIVE_TAGS.has(tok.lower)) {
-          metrics.connectorCount++;
+          if (tok.lower === 'line') {
+            lines.push(parseLineGeometry(tok.attrs, attrs, curOffset, metrics.viewBox));
+          } else {
+            metrics.connectorCount++;
+          }
           metrics.primitiveCount++;
         } else if (NON_RECT_SHAPE_TAGS.has(tok.lower)) {
-          metrics.nonRectShapeCount++;
+          if (isStructuralNonRectShape(tok.lower, tok.attrs, metrics.viewBox)) {
+            metrics.nonRectShapeCount++;
+          }
           metrics.primitiveCount++;
         } else if (RECT_CONTAINER_TAGS.has(tok.lower)) {
           metrics.rectCount++;
@@ -668,6 +798,12 @@ export function validateSvgMarkup(svg, opts = {}) {
     smilViolations.push(`SMIL 动画节点数量过多（${smilCount} 个，上限 ${SVG_POLICY.maxSmilNodes} 个）`);
   }
   metrics.smilCount = smilCount;
+  const nodeRects = rects.filter((r) => !isCanvasBackdropRect(r, metrics.viewBox));
+  for (const line of lines) {
+    if (isStructuralLineConnector(line, nodeRects)) {
+      metrics.connectorCount++;
+    }
+  }
 
   // Gate: svg_forbidden_tags
   if (
@@ -715,12 +851,7 @@ export function validateSvgMarkup(svg, opts = {}) {
       gates.svg_step_parity = false;
       errors.push(`${prefix}steps 至少需要 2 步`);
     } else {
-      steps.forEach((s, i) => {
-        if (!str(s?.md) && !str(s?.say)) {
-          gates.svg_step_parity = false;
-          errors.push(`${prefix}第 ${i + 1} 步缺 say 或 md 说明`);
-        }
-      });
+      validateStepTexts(steps, { prefix, checkDensity, maxSayUnitsPerStep, gates, errors });
       if (!stepMarks.length && !sayMarks.length) {
         gates.svg_step_parity = false;
         errors.push(`${prefix}steps 图里没有标 data-step 或 data-say，翻页时图不会变化`);
@@ -910,6 +1041,13 @@ export function validateViewBlock(b, opts = {}) {
     } else if (typeof b.svg === 'string') {
       mergeSvg(validateSvgMarkup(b.svg, { ...opts, where: `${where}(steps)`, steps }));
     } else {
+      validateStepTexts(steps, {
+        prefix: `${where}(steps)：`,
+        checkDensity: opts.checkDensity !== false,
+        maxSayUnitsPerStep: opts.maxSayUnitsPerStep ?? MAX_SAY_UNITS_PER_STEP,
+        gates,
+        errors,
+      });
       steps.forEach((s, i) => {
         mergeSvg(validateSvgMarkup(s?.svg, { ...opts, where: `${where}(steps 第 ${i + 1} 步)` }));
       });
@@ -1024,7 +1162,7 @@ export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt 
     '- SVG 必须有完整 <svg viewBox="...">…</svg>、体积小于 30KB、标签严格闭合；严禁使用 <use>/<set>/<discard>/<mpath>/<style>/<image>/<foreignObject>/<a>/<script>/<iframe>、外部 href/url(...) 引用或任何 on* 内联事件属性。\n' +
     '- 连续动效仅允许受控 SMIL 标签 <animate> 与 <animateTransform>（单图 ≤ 20 个、dur ≥ 0.2s），仅使用安全属性（attributeName/type/from/to/values/dur/begin/repeatCount/keyTimes/calcMode/fill），且 attributeName 仅限视觉几何与样式属性（如 opacity/transform/stroke-dashoffset/cx/cy/x/y/r/width/height/fill/stroke），严禁修改 href/xlink:href。\n' +
     '- 声明式动效 data-anim / data-motion 仅允许 draw/slide/scale/rotate/pulse。\n' +
-    '- steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应；话写在图里时每页只写一句短话包在 <g data-say> 里（每页不超过 ' + MAX_SAY_UNITS_PER_STEP + ' 字），不要堆成段落。\n' +
+    '- steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应；无论话写在图里的 <g data-say> 还是写在 steps[].md / steps[].say，每页只写一句短话（每页不超过 ' + MAX_SAY_UNITS_PER_STEP + ' 字），不要堆成段落。\n' +
     '- 严禁使用平铺的纯文字矩形卡片框做文字幻灯片：请移除纯文字卡片框，每个标签 <text> 缩短到 ' + MAX_LABEL_UNITS + ' 字以内（汉字逐字计、英文按词计），整图标签合计不超过 ' + MAX_LABEL_TOTAL_UNITS + ' 字。\n' +
     '- 必须补充有效的视觉结构编码：至少包含关系连线/箭头（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的层级嵌套 <rect> 包含结构。\n' +
     (snippet ? `\n【你上一次的无效输出（供参考定位问题）】\n${snippet}` : '')
