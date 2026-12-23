@@ -267,7 +267,7 @@ tspan.cm.on { fill: var(--accent); }
 .ico svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .ico:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); }
 .ico.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); background: var(--accent-soft); }
-[data-tip]:hover::after, [data-tip]:focus-visible::after { content: attr(data-tip); position: absolute; top: calc(100% + 6px); right: 0; z-index: 6; white-space: nowrap; padding: 3px 8px; border-radius: 6px; background: var(--ink); color: var(--paper); font: 12px/1.5 var(--f-body); pointer-events: none; }
+/* [data-tip] 悬浮提示由 vendor/vl-a11y.js 挂载到 document.body 的真实 DOM 节点统一渲染（WCAG 2.2 SC 1.4.13） */
 .rt { position: absolute; top: -12px; right: -12px; z-index: 3; opacity: 0; }
 .qa:hover .rt, .rt:focus-visible, .rt.on { opacity: 1; }
 /* 撤销：在复述左边；复述页里没有复述图标，它就占那个位置 */
@@ -723,6 +723,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     <button type="button" class="btn" id="btn-video" aria-pressed="false" hidden>视频</button>
     <button type="button" class="btn" id="btn-retells" data-go="~r" hidden>复述</button>
     <button type="button" class="btn" id="btn-map" aria-pressed="false" title="所有页和问题画成一张地图">地图</button>
+    <button type="button" class="btn vl-motion-btn" id="btn-motion" aria-pressed="false" title="暂停或恢复页面内的循环动画">暂停动画</button>
     <button type="button" class="btn" id="btn-tour">教程</button>
   </header>
 
@@ -3530,7 +3531,17 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   // 声明式动效引擎：解析 data-anim / data-motion、data-from、data-delay、data-dur、data-focus，量路径长度，管播放与重播
   const stTimers = new Map();
-  const reducedMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const motionCtrl = window.VLA11y && window.VLA11y.initMotionControl
+    ? window.VLA11y.initMotionControl({
+        button: $('btn-motion'),
+        root: document,
+        onChange(paused) {
+          if (paused) document.querySelectorAll('.st.playing').forEach(stopPlay);
+        },
+      })
+    : null;
+  if (window.VLA11y && window.VLA11y.bindTooltips) window.VLA11y.bindTooltips(document);
+  const reducedMotion = () => (motionCtrl ? motionCtrl.isPaused() : !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches));
   const parseStepRange = (v) => /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(String(v || ''));
   function parseTimeMs(raw, minMs, maxMs) {
     const s = String(raw || '').trim().toLowerCase();
@@ -3591,8 +3602,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function prepMotion(st) {
     prepMotionIn(st.querySelector('.st-pic'));
   }
-  // 无障碍降级：系统开启 prefers-reduced-motion: reduce 时自动暂停所有 SVG 的 SMIL 动画并复位到清晰静止状态
+  // 共享无障碍动效控制：由 VLA11y.initMotionControl 统一管理页面内暂停按钮与 prefers-reduced-motion 变更
   function syncSmilMotion(svg) {
+    if (motionCtrl) { motionCtrl.sync(svg); return; }
     if (!svg || !svg.querySelector('animate, animateTransform')) return;
     const reduce = reducedMotion();
     try {
@@ -3607,13 +3619,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     } catch { /* 浏览器不支持 SMIL 控制接口时忽略 */ }
   }
   function syncAllSmilMotion(root = document) {
-    root.querySelectorAll('.dw > svg').forEach(syncSmilMotion);
-  }
-  if (window.matchMedia) {
-    const rmq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const onRmChange = () => syncAllSmilMotion(document);
-    if (typeof rmq.addEventListener === 'function') rmq.addEventListener('change', onRmChange);
-    else if (typeof rmq.addListener === 'function') rmq.addListener(onRmChange);
+    if (motionCtrl) motionCtrl.sync(root);
+    else root.querySelectorAll('.dw > svg').forEach(syncSmilMotion);
   }
   // 独立 draw 视图动效初始化：支持声明式 data-anim / data-motion 与受控 SMIL 动画无障碍控制
   function applyDrawMotion(root) {
