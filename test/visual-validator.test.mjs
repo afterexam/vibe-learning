@@ -523,18 +523,21 @@ function runCheckOnSvg(svgMarkup) {
   }
 }
 
-test('check.mjs detects clipped <text> outside viewBox with exit code 1', () => {
+// 页面画图时会自动扩开 viewBox（fitSvgViewBox）、把同页重叠的字往下挪（resolveTextCollisions），
+// 所以浏览器里不该再看到这两类问题；作者写错的原始 SVG 由上面的 visual-validator 门禁在服务端拦。
+test('rendered page auto-fits <text> clipped by viewBox (no clip error after render)', () => {
   const clippedSvg =
     '<svg viewBox="0 0 300 120">' +
     '<rect x="10" y="20" width="280" height="80" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
     '<text x="275" y="66" font-size="18">这段文字明显超出了右侧 viewBox 边界</text>' +
     '</svg>';
   const res = runCheckOnSvg(clippedSvg);
-  assert.equal(res.exitCode, 1);
-  assert.ok(res.stdout.includes('SVG 文字超出 viewBox'), `Expected viewBox clip error in output:\n${res.stdout}`);
+  assert.ok(!res.stdout.includes('SVG 文字超出 viewBox'), `viewBox was not auto-fitted:\n${res.stdout}`);
+  assert.ok(!res.stdout.includes('SVG 文字超出图框'), `Clipped text still overflows the figure:\n${res.stdout}`);
+  assert.ok(res.stdout.includes('宽屏（1500×900）：没问题'), `Expected wide viewport to pass:\n${res.stdout}`);
 });
 
-test('check.mjs detects overlapping sibling <text> boxes with exit code 1', () => {
+test('rendered page nudges overlapping sibling <text> apart (no overlap error after render)', () => {
   const overlappingSvg =
     '<svg viewBox="0 0 400 140">' +
     '<rect x="20" y="20" width="360" height="100" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
@@ -542,8 +545,8 @@ test('check.mjs detects overlapping sibling <text> boxes with exit code 1', () =
     '<text x="125" y="72" font-size="18">第二段重叠标签</text>' +
     '</svg>';
   const res = runCheckOnSvg(overlappingSvg);
-  assert.equal(res.exitCode, 1);
-  assert.ok(res.stdout.includes('SVG 文字重叠'), `Expected overlap error in output:\n${res.stdout}`);
+  assert.ok(!res.stdout.includes('SVG 文字重叠'), `Overlapping text was not separated:\n${res.stdout}`);
+  assert.ok(res.stdout.includes('宽屏（1500×900）：没问题'), `Expected wide viewport to pass:\n${res.stdout}`);
 });
 
 test('check.mjs reports zero SVG geometry errors on valid SVG fixture', () => {

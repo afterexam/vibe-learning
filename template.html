@@ -541,7 +541,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .st-frame { grid-area: 1 / 1; display: flex; flex-direction: column; gap: 10px; min-width: 0; opacity: 1; visibility: visible; transition: opacity .28s ease, visibility 0s linear 0s; }
 .st-pic { min-width: 0; }
 .st-frame:not(.on) { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .22s ease, visibility 0s linear .22s; }
-.st-bar { grid-area: 2 / 1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }.st-cap { font-size: 15.5px; color: var(--ink); }
+.st-bar { grid-area: 2 / 1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.st-cap { font-size: 15.5px; color: var(--ink); }
 .st-dots { display: flex; gap: 6px; flex: 1; min-width: 36px; justify-content: center; }
 .st-dot { width: 9px; height: 9px; padding: 0; border: 0; border-radius: 50%; background: var(--rule-ui); cursor: pointer; transition: background-color .2s ease, transform .2s ease; }
 .st-dot.on { background: var(--accent); transform: scale(1.15); }
@@ -3342,7 +3343,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     };
     settleStepSvgs();
     if (quiet) { void st.offsetWidth; st.classList.remove('st-instant'); }
-    requestAnimationFrame(() => { if (stepOf(st) === k) { prepMotion(st); settleStepSvgs(); } }); // 刚画进页面时量不到位置，下一帧再量一次    if (st.dataset.key) S.stepAt[st.dataset.key] = k;
+    requestAnimationFrame(() => { if (stepOf(st) === k) { prepMotion(st); settleStepSvgs(); } }); // 刚画进页面时量不到位置，下一帧再量一次
+    if (st.dataset.key) S.stepAt[st.dataset.key] = k;
     if (!quiet) layoutRail();
   }
   const stepOf = (st) => [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on'));
