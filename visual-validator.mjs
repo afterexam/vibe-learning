@@ -32,8 +32,8 @@ export const SVG_POLICY = Object.freeze({
     'attributeName', 'type', 'from', 'to', 'values', 'dur',
     'begin', 'repeatCount', 'keyTimes', 'calcMode', 'fill',
   ]),
-  // DOMPurify 3.2.3 默认 SVG 属性集缺失、需要显式 ADD_ATTR 的受控 SMIL 属性
-  addAttrs: Object.freeze(['from', 'to', 'calcMode']),
+  // DOMPurify 3.2.3 默认 SVG 属性集缺失、需要显式 ADD_ATTR 的受控 SMIL 属性与标准表现属性
+  addAttrs: Object.freeze(['from', 'to', 'calcMode', 'dominant-baseline', 'vector-effect']),
   // 受控 SMIL attributeName 仅允许视觉几何与样式属性，严禁 href/xlink:href/事件/外部请求
   allowedAttributeNames: Object.freeze([
     'opacity', 'fill-opacity', 'stroke-opacity', 'transform',

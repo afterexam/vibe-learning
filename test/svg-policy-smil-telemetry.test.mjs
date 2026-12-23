@@ -77,6 +77,29 @@ const VALID_SMIL_SVG =
 // 1. Server-side unified policy & SMIL validation tests
 // ============================================================================
 
+test('SVG_POLICY.addAttrs includes dominant-baseline and vector-effect and matches template.html / home.html fallbacks', () => {
+  assert.ok(SVG_POLICY.addAttrs.includes('dominant-baseline'), 'SVG_POLICY.addAttrs must include dominant-baseline');
+  assert.ok(SVG_POLICY.addAttrs.includes('vector-effect'), 'SVG_POLICY.addAttrs must include vector-effect');
+
+  const extractFallbackAddAttrs = (filePath) => {
+    const src = fs.readFileSync(filePath, 'utf8');
+    const m = src.match(/addAttrs:\s*(\[[^\]]+\])/);
+    assert.ok(m, `Could not find fallback addAttrs in ${path.basename(filePath)}`);
+    return JSON.parse(m[1].replace(/'/g, '"'));
+  };
+
+  assert.deepEqual(
+    extractFallbackAddAttrs(path.join(REPO, 'template.html')),
+    [...SVG_POLICY.addAttrs],
+    'template.html fallback SVG_POLICY.addAttrs must match visual-validator.mjs',
+  );
+  assert.deepEqual(
+    extractFallbackAddAttrs(path.join(REPO, 'home.html')),
+    [...SVG_POLICY.addAttrs],
+    'home.html fallback SVG_POLICY.addAttrs must match visual-validator.mjs',
+  );
+});
+
 test('validateSvgMarkup accepts controlled SMIL (<animate>, <animateTransform>) and valid data-anim', () => {
   const r = validateSvgMarkup(VALID_SMIL_SVG);
   assert.equal(r.ok, true, `Expected valid SMIL SVG to pass, got: ${r.errors.join('; ')}`);
@@ -128,6 +151,20 @@ test('buildRepairPrompt documents controlled SMIL rules and newly forbidden tags
 test('headless Chrome RENDER.draw has 0% unexpected stripping for valid SMIL SVGs and blocks all malicious payloads', { skip: !CHROME }, () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-svg-parity-'));
   try {
+    const VALID_ATTRS_MATH_SVG =
+      '<svg viewBox="0 0 420 180">' +
+      '<rect x="16" y="16" width="388" height="148" rx="10" style="fill:var(--paper);stroke:var(--rule)"/>' +
+      '<line x1="40" y1="136" x2="380" y2="136" stroke-width="2" vector-effect="non-scaling-stroke" style="stroke:var(--accent)"/>' +
+      '<circle cx="40" cy="136" r="5" style="fill:var(--accent)"/>' +
+      '<circle cx="380" cy="136" r="5" style="fill:var(--ok)"/>' +
+      '<text x="40" y="54" font-size="14" dominant-baseline="middle" style="fill:var(--ink)">垂直居中标签</text>' +
+      '<text x="210" y="96" font-size="14" text-anchor="middle" dominant-baseline="middle" style="fill:var(--ink)">$E = mc^2$</text>' +
+      '<text x="40" y="156" font-size="12" style="fill:var(--ink-2)">起点</text>' +
+      '<text x="380" y="156" font-size="12" text-anchor="end" style="fill:var(--ink-2)">终点</text>' +
+      '</svg>';
+    const attrsCheck = validateSvgMarkup(VALID_ATTRS_MATH_SVG);
+    assert.equal(attrsCheck.ok, true, `Expected VALID_ATTRS_MATH_SVG to pass validateSvgMarkup, got: ${attrsCheck.errors.join('; ')}`);
+
     const qas = [
       {
         id: 'qa-valid-smil',
@@ -136,6 +173,15 @@ test('headless Chrome RENDER.draw has 0% unexpected stripping for valid SMIL SVG
         blocks: [
           { t: 'text', md: '展示受控 SMIL 连续动效与声明式入场动效。' },
           { t: 'view', kind: 'draw', title: '受控 SMIL 样例', alt: '信号点移动与方块旋转', svg: VALID_SMIL_SVG },
+        ],
+      },
+      {
+        id: 'qa-valid-attrs-math',
+        at: '2026-12-22T00:00:30Z',
+        q: '标准表现属性与公式对齐测试',
+        blocks: [
+          { t: 'text', md: '验证 dominant-baseline、vector-effect 与 makeMathFO 居中对齐。' },
+          { t: 'view', kind: 'draw', title: '表现属性与公式样例', alt: '质能方程与等宽描边线', svg: VALID_ATTRS_MATH_SVG },
         ],
       },
       {
@@ -179,11 +225,16 @@ console.warn = (...args) => { window.__VL_WARNS.push(args.map(a => typeof a === 
 setTimeout(() => {
   const figs = [...document.querySelectorAll('.view-fig.v-draw')];
   const validSvg = figs[0].querySelector('svg');
-  const malSvg = figs[1].querySelector('svg');
+  const attrsSvg = figs[1].querySelector('svg');
+  const malSvg = figs[2].querySelector('svg');
   const validAnimate = validSvg.querySelector('animate[attributeName="cx"]');
   const validTransform = validSvg.querySelector('animateTransform[attributeName="transform"]');
   const drawPath = validSvg.querySelector('path[data-anim="draw"]');
   const pulseDot = validSvg.querySelector('circle[data-anim="pulse"]');
+  const baselineText = attrsSvg.querySelector('text[dominant-baseline="middle"]');
+  const nonScalingLine = attrsSvg.querySelector('line[vector-effect="non-scaling-stroke"]');
+  const mathFo = attrsSvg.querySelector('foreignObject.vlm-fo');
+  const mathFoCenterY = mathFo ? parseFloat(mathFo.getAttribute('y')) + parseFloat(mathFo.getAttribute('height')) / 2 : null;
   const res = {
     xss: !!window.__XSS,
     validAnimateKept: !!validAnimate && validAnimate.getAttribute('from') === '80' && validAnimate.getAttribute('to') === '420' && validAnimate.getAttribute('calcMode') === 'linear',
@@ -192,6 +243,10 @@ setTimeout(() => {
     validAnimPaused: typeof validSvg.animationsPaused === 'function' ? validSvg.animationsPaused() : null,
     drawPathLen: parseFloat(drawPath.style.getPropertyValue('--st-len')),
     pulseActive: pulseDot.classList.contains('st-pulse-on'),
+    dominantBaselineKept: !!baselineText && baselineText.textContent.includes('垂直居中标签'),
+    vectorEffectKept: !!nonScalingLine,
+    mathFoRendered: !!mathFo && mathFo.textContent.includes('mc'),
+    mathFoCenterY,
     malDangerousTags: malSvg.querySelectorAll('use, set, discard, mpath, iframe, script, animate, animateTransform').length,
     malOnclick: malSvg.querySelectorAll('[onclick],[onbegin]').length,
     malExternalStyle: (malSvg.querySelector('rect')?.getAttribute('style') || '').includes('evil.example'),
@@ -222,15 +277,115 @@ setTimeout(() => {
     assert.ok(res.drawPathLen >= 300, 'Standalone draw data-anim="draw" should compute stroke length');
     assert.equal(res.pulseActive, true, 'Standalone draw data-anim="pulse" should activate st-pulse-on');
 
+    // Presentation attributes & makeMathFO alignment checks
+    assert.equal(res.dominantBaselineKept, true, 'dominant-baseline="middle" must be preserved on <text>');
+    assert.equal(res.vectorEffectKept, true, 'vector-effect="non-scaling-stroke" must be preserved on <line>');
+    assert.equal(res.mathFoRendered, true, 'KaTeX math text should convert to foreignObject.vlm-fo');
+    assert.ok(
+      typeof res.mathFoCenterY === 'number' && Math.abs(res.mathFoCenterY - 96) < 0.01,
+      `makeMathFO should preserve dominant-baseline="middle" centered at y=96, got centerY=${res.mathFoCenterY}`,
+    );
+
     // Malicious SVG checks
     assert.equal(res.malDangerousTags, 0, 'All forbidden/malicious tags including invalid <animate attributeName="href"> must be stripped');
     assert.equal(res.malOnclick, 0, 'All inline event handlers must be stripped');
     assert.equal(res.malExternalStyle, false, 'External url(...) must be stripped');
 
-    // Only the malicious SVG should have triggered a strip warning (0 warnings for valid SMIL SVG)
+    // Only the malicious SVG should have triggered a strip warning (0 warnings for valid SVGs)
     const stripWarns = res.warns.filter((w) => w.includes('SVG 净化剥离'));
     assert.equal(stripWarns.length, 1, `Expected exactly 1 strip warning (malicious SVG only), got: ${JSON.stringify(stripWarns)}`);
     assert.ok(stripWarns[0].includes('use') && stripWarns[0].includes('set'), `Warning should list stripped tags: ${stripWarns[0]}`);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('headless Chrome home.html drawing strips SVG prolog, preserves presentation attributes, and enforces minSmilDurMs', { skip: !CHROME }, () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-home-svg-'));
+  try {
+    const prologSvg =
+      '\uFEFF<?xml version="1.0" encoding="UTF-8"?>\n' +
+      '<!-- leading comment before svg -->\n' +
+      '<svg viewBox="0 0 320 140">' +
+      '<line x1="20" y1="70" x2="300" y2="70" stroke-width="2" vector-effect="non-scaling-stroke" style="stroke:var(--accent)"/>' +
+      '<text x="160" y="40" font-size="14" text-anchor="middle" dominant-baseline="middle" style="fill:var(--ink)">首页模型</text>' +
+      '<circle cx="40" cy="70" r="8" style="fill:var(--accent)">' +
+      '<animate attributeName="opacity" from="0.3" to="1" dur="1.5s" repeatCount="indefinite"/>' +
+      '<animate attributeName="cx" from="40" to="280" dur="50ms" repeatCount="indefinite"/>' +
+      '</circle>' +
+      '</svg>';
+    const homeData = {
+      topics: [],
+      courses: [],
+      models: [
+        {
+          slug: 'demo',
+          thread: 'main',
+          qa: 'q1',
+          i: 0,
+          at: '2026-12-22T00:00:00Z',
+          title: '带前置声明的模型',
+          alt: '前置声明与表现属性测试',
+          project: '测试项目',
+          svg: prologSvg,
+        },
+        {
+          slug: 'demo',
+          thread: 'main',
+          qa: 'q2',
+          i: 1,
+          at: '2026-12-22T00:01:00Z',
+          title: '非法非 SVG 输入',
+          alt: '非 SVG',
+          project: '测试项目',
+          svg: '<!-- comment --><div>not svg</div>',
+        },
+      ],
+      svgPolicy: SVG_POLICY,
+    };
+    const homeTpl = fs.readFileSync(path.join(HERE, 'home.html'), 'utf8')
+      .replace('__HOME_JSON__', () => JSON.stringify(homeData).replace(/</g, '\\u003c'))
+      .replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
+    const runner = `<script>
+setTimeout(() => {
+  const cards = [...document.querySelectorAll('#mlist .model')];
+  const svg0 = cards[0] && cards[0].querySelector('.dw svg');
+  const svg1 = cards[1] && cards[1].querySelector('.dw svg');
+  const animValid = svg0 && svg0.querySelector('animate[attributeName="opacity"]');
+  const animFast = svg0 && svg0.querySelector('animate[attributeName="cx"]');
+  const res = {
+    cardCount: cards.length,
+    prologSvgRendered: !!svg0,
+    dominantBaselineKept: !!(svg0 && svg0.querySelector('text[dominant-baseline="middle"]')),
+    vectorEffectKept: !!(svg0 && svg0.querySelector('line[vector-effect="non-scaling-stroke"]')),
+    validDurKept: animValid ? animValid.getAttribute('dur') : null,
+    fastDurAttr: animFast ? animFast.getAttribute('dur') : 'missing-node',
+    invalidInputSkipped: !svg1 && cards[1] && cards[1].querySelector('.dw').innerHTML.trim() === '',
+  };
+  const pre = document.createElement('pre');
+  pre.id = 'home-svg-result';
+  pre.textContent = JSON.stringify(res);
+  document.body.appendChild(pre);
+}, 800);
+</script>`;
+    const file = path.join(tmpRoot, 'home.html');
+    fs.writeFileSync(file, homeTpl.replace(/<\/html>\s*$/, runner + '\n</html>\n'));
+    const dom = execFileSync(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1280,900', '--virtual-time-budget=4000', '--dump-dom', pathToFileURL(file).href], {
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const m = dom.match(/<pre id="home-svg-result">([\s\S]*?)<\/pre>/);
+    assert.ok(m, 'home-svg-result should be rendered');
+    const res = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+
+    assert.equal(res.cardCount, 2);
+    assert.equal(res.prologSvgRendered, true, 'SVG with BOM, XML declaration, and leading comment must render on home.html');
+    assert.equal(res.dominantBaselineKept, true, 'dominant-baseline="middle" must be preserved on home.html');
+    assert.equal(res.vectorEffectKept, true, 'vector-effect="non-scaling-stroke" must be preserved on home.html');
+    assert.equal(res.validDurKept, '1.5s', 'Valid SMIL dur >= 200ms must be preserved on home.html');
+    assert.equal(res.fastDurAttr, null, 'SMIL dur < 200ms (50ms) must be stripped on home.html');
+    assert.equal(res.invalidInputSkipped, true, 'Non-SVG input after prolog must be safely skipped as empty');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
