@@ -1,19 +1,19 @@
-# 离线 CI：不连任何模型、不用任何密钥。每个 PR、每次推到 main 以外的分支都跑。
+# 离线 CI：不连任何模型、不用任何密钥。每个 PR、每次合入 main 和手动触发都跑。
 # 见 docs/ci.md。
 name: ci
 
 on:
   pull_request:
   push:
-    branches-ignore: [main]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   test:
@@ -30,22 +30,30 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+          cache: 'npm'
 
       - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci --no-audit --no-fund
-          else
-            echo "::notice::没有 package-lock.json，用 npm install（只有可选依赖 @sentry/node-core）"
-            npm install --no-audit --no-fund
-          fi
+        run: npm ci --no-audit --no-fund
+
+      - name: Cache CJK fonts
+        id: cjk-fonts-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/fonts/noto-cjk
+          key: ${{ runner.os }}-fonts-noto-cjk-v1
 
       # 页面排版检查要中文字体；Ubuntu 24.04 默认不让普通用户建 user namespace，Chrome 的沙箱会起不来
       - name: Chrome + CJK fonts
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq fonts-noto-cjk > /dev/null
+          if [ "${{ steps.cjk-fonts-cache.outputs.cache-hit }}" != "true" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq fonts-noto-cjk > /dev/null
+            mkdir -p ~/.local/share/fonts/noto-cjk
+            dpkg -L fonts-noto-cjk | grep -E '\.(ttc|ttf|otf)$' | xargs -r -I{} cp -L {} ~/.local/share/fonts/noto-cjk/
+          else
+            fc-cache -f ~/.local/share/fonts/noto-cjk
+          fi
           "$CHROME" --version
 
       - name: Syntax check (node --check)
@@ -56,10 +64,9 @@ jobs:
             node --check "$f"
           done
 
-      # node --test 会跑 test-home-index.mjs、test-incremental-sync.mjs 和 test/*.test.mjs。
-      # 前两个都把服务固定在 4291 端口，并行跑会抢端口（CI 上 test-incremental-sync 拿到 0 KB），所以一个一个跑
-      - name: Tests (node --test)
-        run: node --test --test-concurrency=1
+      # npm test（node --test）会并行跑 test-home-index.mjs、test-incremental-sync.mjs 和 test/*.test.mjs
+      - name: Tests (npm test)
+        run: npm test
 
       - name: Live visual eval pipeline (dry-run, mock model)
         run: node eval/visual-eval.mjs --dry-run --limit 2 --out eval-out
