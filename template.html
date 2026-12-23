@@ -1474,6 +1474,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     svg.style.maxWidth = Math.max(vb[2], minW) + 'px';
   }
   function fitSvgLayout(svg) {
+    if (window.__VL_SKIP_SVG_AUTOFIT) {
+      enforceSvgMinWidth(svg);
+      return;
+    }
     resetTextNudges(svg);
     resolveTextCollisions(svg);
     fitSvgViewBox(svg);

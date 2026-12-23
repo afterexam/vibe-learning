@@ -820,7 +820,7 @@ process.stdin.on('end', () => {
 // 3. Headless Chrome browser SVG geometry tests via check.mjs
 // ============================================================================
 
-function runCheckOnSvg(svgMarkup) {
+function runCheckOnSvg(svgMarkup, { skipAutofit = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-check-svg-'));
   const dir = path.join(tmp, 'svg-test');
   fs.mkdirSync(path.join(dir, 'data', 'qa'), { recursive: true });
@@ -840,8 +840,11 @@ function runCheckOnSvg(svgMarkup) {
       ],
     }),
   );
+  const env = skipAutofit
+    ? { ...process.env, VL_CHECK_SKIP_SVG_AUTOFIT: '1' }
+    : { ...process.env, VL_CHECK_SKIP_SVG_AUTOFIT: '' };
   try {
-    const out = execFileSync(process.execPath, [CHECK, dir], { encoding: 'utf8', timeout: 120000 });
+    const out = execFileSync(process.execPath, [CHECK, dir], { encoding: 'utf8', timeout: 120000, env });
     return { exitCode: 0, stdout: out };
   } catch (e) {
     return { exitCode: e.status ?? 1, stdout: String(e.stdout || ''), stderr: String(e.stderr || '') };
@@ -851,7 +854,7 @@ function runCheckOnSvg(svgMarkup) {
 }
 
 // 页面画图时会自动扩开 viewBox（fitSvgViewBox）、把同页重叠的字往下挪（resolveTextCollisions），
-// 所以浏览器里不该再看到这两类问题；作者写错的原始 SVG 由上面的 visual-validator 门禁在服务端拦。
+// 所以浏览器里不该再看到这两类问题；同时通过仅用于测试的 VL_CHECK_SKIP_SVG_AUTOFIT 开关验证 check.mjs 检出能力。
 test('rendered page auto-fits <text> clipped by viewBox (no clip error after render)', () => {
   const clippedSvg =
     '<svg viewBox="0 0 300 120">' +
@@ -859,9 +862,11 @@ test('rendered page auto-fits <text> clipped by viewBox (no clip error after ren
     '<text x="275" y="66" font-size="18">这段文字明显超出了右侧 viewBox 边界</text>' +
     '</svg>';
   const res = runCheckOnSvg(clippedSvg);
+  assert.equal(res.exitCode, 0, `Expected exitCode 0 after auto-fit:\n${res.stdout}`);
   assert.ok(!res.stdout.includes('SVG 文字超出 viewBox'), `viewBox was not auto-fitted:\n${res.stdout}`);
   assert.ok(!res.stdout.includes('SVG 文字超出图框'), `Clipped text still overflows the figure:\n${res.stdout}`);
   assert.ok(res.stdout.includes('宽屏（1500×900）：没问题'), `Expected wide viewport to pass:\n${res.stdout}`);
+  assert.ok(res.stdout.includes('手机（390×844）：没问题'), `Expected mobile viewport to pass:\n${res.stdout}`);
 });
 
 test('rendered page nudges overlapping sibling <text> apart (no overlap error after render)', () => {
@@ -872,17 +877,49 @@ test('rendered page nudges overlapping sibling <text> apart (no overlap error af
     '<text x="125" y="72" font-size="18">第二段重叠标签</text>' +
     '</svg>';
   const res = runCheckOnSvg(overlappingSvg);
+  assert.equal(res.exitCode, 0, `Expected exitCode 0 after collision nudging:\n${res.stdout}`);
   assert.ok(!res.stdout.includes('SVG 文字重叠'), `Overlapping text was not separated:\n${res.stdout}`);
   assert.ok(res.stdout.includes('宽屏（1500×900）：没问题'), `Expected wide viewport to pass:\n${res.stdout}`);
+  assert.ok(res.stdout.includes('手机（390×844）：没问题'), `Expected mobile viewport to pass:\n${res.stdout}`);
+});
+
+test('check.mjs detects clipped <text> outside viewBox with exit code 1 when autofit is disabled', () => {
+  const clippedSvg =
+    '<svg viewBox="0 0 300 120">' +
+    '<rect x="10" y="20" width="280" height="80" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="275" y="66" font-size="18">这段文字明显超出了右侧 viewBox 边界</text>' +
+    '</svg>';
+  const res = runCheckOnSvg(clippedSvg, { skipAutofit: true });
+  assert.equal(res.exitCode, 1, `Expected exitCode 1 for clipped text:\n${res.stdout}`);
+  assert.ok(res.stdout.includes('SVG 文字超出 viewBox'), `Expected viewBox clip error in output:\n${res.stdout}`);
+  assert.ok(res.stdout.includes('这段文字明显超出了右侧 viewBox 边界'), `Expected clipped text label in output:\n${res.stdout}`);
+});
+
+test('check.mjs detects overlapping sibling <text> boxes with exit code 1 when autofit is disabled', () => {
+  const overlappingSvg =
+    '<svg viewBox="0 0 400 140">' +
+    '<rect x="20" y="20" width="360" height="100" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="120" y="70" font-size="18">第一段重叠标签</text>' +
+    '<text x="125" y="72" font-size="18">第二段重叠标签</text>' +
+    '</svg>';
+  const res = runCheckOnSvg(overlappingSvg, { skipAutofit: true });
+  assert.equal(res.exitCode, 1, `Expected exitCode 1 for overlapping text:\n${res.stdout}`);
+  assert.ok(res.stdout.includes('SVG 文字重叠'), `Expected overlap error in output:\n${res.stdout}`);
+  assert.ok(
+    res.stdout.includes('第一段重叠标签') && res.stdout.includes('第二段重叠标签'),
+    `Expected overlapping text labels in output:\n${res.stdout}`,
+  );
 });
 
 test('check.mjs reports zero SVG geometry errors on valid SVG fixture', () => {
   const res = runCheckOnSvg(VALID_SVG);
+  assert.equal(res.exitCode, 0, `Expected exitCode 0 on valid SVG fixture:\n${res.stdout}`);
   assert.ok(!res.stdout.includes('SVG 文字超出 viewBox'), `Unexpected viewBox clip error:\n${res.stdout}`);
   assert.ok(!res.stdout.includes('SVG 文字超出图框'), `Unexpected container overflow error:\n${res.stdout}`);
   assert.ok(!res.stdout.includes('SVG 文字重叠'), `Unexpected overlap error:\n${res.stdout}`);
-  // Desktop viewports should pass cleanly
+  // All 4 viewports (3 desktop + 1 mobile) should pass cleanly
   assert.ok(res.stdout.includes('宽屏（1500×900）：没问题'), `Expected wide viewport to pass:\n${res.stdout}`);
   assert.ok(res.stdout.includes('中等窗口（1143×1000）：没问题'), `Expected medium viewport to pass:\n${res.stdout}`);
   assert.ok(res.stdout.includes('大屏（2048×1100）：没问题'), `Expected large viewport to pass:\n${res.stdout}`);
+  assert.ok(res.stdout.includes('手机（390×844）：没问题'), `Expected mobile viewport to pass:\n${res.stdout}`);
 });
