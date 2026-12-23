@@ -1,0 +1,85 @@
+# 离线 CI：不连任何模型、不用任何密钥。每个 PR、每次推到 main 以外的分支都跑。
+# 见 docs/ci.md。
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches-ignore: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CHROME: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # package.json engines 是 >=18；测试和评测脚本用到全局 WebSocket，要 Node 22（线上也是 22）
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            echo "::notice::没有 package-lock.json，用 npm install（只有可选依赖 @sentry/node-core）"
+            npm install --no-audit --no-fund
+          fi
+
+      # 页面排版检查要中文字体；Ubuntu 24.04 默认不让普通用户建 user namespace，Chrome 的沙箱会起不来
+      - name: Chrome + CJK fonts
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk > /dev/null
+          "$CHROME" --version
+
+      - name: Syntax check (node --check)
+        run: |
+          for f in *.mjs eval/*.mjs mac/*.mjs; do
+            [ -f "$f" ] || continue
+            echo "node --check $f"
+            node --check "$f"
+          done
+
+      # node --test 会跑 test-home-index.mjs、test-incremental-sync.mjs 和 test/*.test.mjs。
+      # 前两个都把服务固定在 4291 端口，并行跑会抢端口（CI 上 test-incremental-sync 拿到 0 KB），所以一个一个跑
+      - name: Tests (node --test)
+        run: node --test --test-concurrency=1
+
+      - name: Live visual eval pipeline (dry-run, mock model)
+        run: node eval/visual-eval.mjs --dry-run --limit 2 --out eval-out
+
+      # check.mjs 在手机尺寸上有 6 处已知问题（5e0e1d3「手机端正文内联卡片」以后就有，检查脚本没跟上），
+      # 修好之前这一步只报告、不挡 PR。修好以后去掉 continue-on-error。
+      - name: Layout check (check.mjs, 4 window sizes)
+        id: layout
+        continue-on-error: true
+        run: node check.mjs test/fixtures/ci-sample
+
+      - name: Report layout check
+        if: steps.layout.outcome == 'failure'
+        run: echo "::warning title=check.mjs::check.mjs 报了问题（已知：手机尺寸 6 处，见 docs/ci.md）。这一步暂时不挡 PR。"
+
+      - name: Upload dry-run output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-dry-run
+          path: eval-out/
+          retention-days: 7
+          if-no-files-found: ignore
