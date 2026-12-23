@@ -390,6 +390,41 @@ function countNestedRectPairs(rects, viewBox) {
   return pairs;
 }
 
+const MAX_DATA_SAY_RANGE_SPAN = 100;
+
+// 解析 data-say 属性值为去重后的正整数页码数组：
+// 支持单个正整数（如 "1"、" 01 "）、逗号列表（"1,2"）和范围（"1-3"，单段跨度不超过 100 页）；
+// 空值、零值或非数字等非法值返回空数组。
+export function parseDataSayPages(rawValue) {
+  const s = String(rawValue ?? '').trim();
+  if (!s) return [];
+  const pages = new Set();
+  for (const part of s.split(',')) {
+    const seg = part.trim();
+    if (!seg) continue;
+    if (/^\d+$/.test(seg)) {
+      const n = Number(seg);
+      if (Number.isSafeInteger(n) && n >= 1) pages.add(n);
+      continue;
+    }
+    const range = /^(\d+)\s*-\s*(\d+)$/.exec(seg);
+    if (range) {
+      const start = Number(range[1]);
+      const end = Number(range[2]);
+      if (
+        Number.isSafeInteger(start) &&
+        Number.isSafeInteger(end) &&
+        start >= 1 &&
+        end >= start &&
+        end - start + 1 <= MAX_DATA_SAY_RANGE_SPAN
+      ) {
+        for (let p = start; p <= end; p++) pages.add(p);
+      }
+    }
+  }
+  return [...pages];
+}
+
 // 解析标签属性列表，返回 [{ name, lower, value }]
 export function parseSvgAttributes(attrStr) {
   const attrs = [];
@@ -527,7 +562,7 @@ export function validateSvgMarkup(svg, opts = {}) {
     const parentFrame = stack.length ? stack[stack.length - 1] : null;
     const curDefsDepth = parentFrame ? parentFrame.defsDepth : 0;
     const curDataSayDepth = parentFrame ? parentFrame.dataSayDepth : 0;
-    const curSayId = parentFrame ? parentFrame.sayId : 0;
+    const curSayKeys = parentFrame ? parentFrame.sayKeys : [];
     const curOffset = parentFrame ? { dx: parentFrame.dx, dy: parentFrame.dy } : { dx: 0, dy: 0 };
 
     if (tok.type === 'open' || tok.type === 'self') {
@@ -613,23 +648,35 @@ export function validateSvgMarkup(svg, opts = {}) {
           if (geom) rects.push(geom);
         }
       }
-      const hasDataSay = /\bdata-say\s*=/i.test(tok.attrs);
+      const dataSayAttr = attrs.find((a) => a.lower === 'data-say');
+      const hasDataSay = Boolean(dataSayAttr);
       if (tok.type === 'open') {
         const ownShift = parseTranslateOffset(tok.attrs);
         const nextDefsDepth = curDefsDepth + (DEFS_CONTAINERS.has(tok.lower) ? 1 : 0);
         const nextDataSayDepth = curDataSayDepth + (hasDataSay ? 1 : 0);
-        // 最外层 data-say 组定一页的话；嵌套的 data-say 归入外层组一起计数
-        const nextSayId = curSayId || (hasDataSay ? ++saySeq : 0);
+        // 按解析后的 data-say 页码归组，使同页的平级或嵌套旁白节点合并计字；
+        // 属性值非法时优先继承父级键，否则分配独立兜底键避免 NaN 污染
+        let nextSayKeys = curSayKeys;
+        if (hasDataSay) {
+          const pages = parseDataSayPages(dataSayAttr.value);
+          if (pages.length) {
+            nextSayKeys = pages.map((p) => `page:${p}`);
+          } else if (curSayKeys.length) {
+            nextSayKeys = curSayKeys;
+          } else {
+            nextSayKeys = [`raw:${++saySeq}`];
+          }
+        }
         stack.push({
           lower: tok.lower,
           defsDepth: nextDefsDepth,
           dataSayDepth: nextDataSayDepth,
-          sayId: nextSayId,
+          sayKeys: nextSayKeys,
           dx: curOffset.dx + ownShift.dx,
           dy: curOffset.dy + ownShift.dy,
         });
         if (curDefsDepth === 0 && tok.lower === 'text' && !activeText) {
-          activeText = { contentStart: tok.end, inDataSay: nextDataSayDepth > 0, sayId: nextSayId };
+          activeText = { contentStart: tok.end, inDataSay: nextDataSayDepth > 0, sayKeys: nextSayKeys };
         }
       }
     } else if (tok.type === 'close') {
@@ -637,7 +684,7 @@ export function validateSvgMarkup(svg, opts = {}) {
         textEntries.push({
           raw: src.slice(activeText.contentStart, tok.start),
           inDataSay: activeText.inDataSay,
-          sayId: activeText.sayId,
+          sayKeys: activeText.sayKeys,
         });
         activeText = null;
       }
@@ -785,7 +832,7 @@ export function validateSvgMarkup(svg, opts = {}) {
   // Gate: svg_text_density
   // 两类文字分开计（单位都是「字」，见 countTextUnits）：
   //  - 标签：不在 data-say 里的 <text>，单个 ≤ maxWordsPerText，整图合计 ≤ maxTotalWords；
-  //  - 旁白：<g data-say> 里的话，按页（最外层 data-say 组）合计 ≤ maxSayUnitsPerStep。
+  //  - 旁白：带 data-say 的节点里的话，按解析出的 data-say 页码合计 ≤ maxSayUnitsPerStep。
   //    answer-spec.md「话写在图里」允许每页一句短话，所以旁白不受标签的单节点/总量上限约束，
   //    也不计入「卡片幻灯片」结构判断；一页里堆成段落才拦。
   if (checkDensity && gates.svg_root_and_viewbox) {
@@ -799,10 +846,14 @@ export function validateSvgMarkup(svg, opts = {}) {
       if (entry.inDataSay) {
         metrics.dataSayTextCount++;
         metrics.dataSayWords += words;
-        const g = sayGroups.get(entry.sayId) || { words: 0, preview: '' };
-        g.words += words;
-        if (!g.preview) g.preview = entry.raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 24);
-        sayGroups.set(entry.sayId, g);
+        const preview = entry.raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 24);
+        const keys = entry.sayKeys && entry.sayKeys.length ? entry.sayKeys : ['raw:0'];
+        for (const key of keys) {
+          const g = sayGroups.get(key) || { words: 0, preview: '' };
+          g.words += words;
+          if (!g.preview) g.preview = preview;
+          sayGroups.set(key, g);
+        }
         continue;
       }
       metrics.labelTextCount++;

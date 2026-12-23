@@ -16,6 +16,7 @@ import {
   MAX_LABEL_TOTAL_UNITS,
   MAX_SAY_UNITS_PER_STEP,
   countTextUnits,
+  parseDataSayPages,
   validateAnswer,
   validateSvgMarkup,
   validateBlocks,
@@ -446,6 +447,174 @@ test('Gate 8 calibration: a CJK paragraph dumped into one data-say page fails on
   // 去掉段落、只留一句，就通过
   const fixed = svg.replace(/<g data-say='2'>[\s\S]*?<\/g>/, "<g data-say='2'><text x='20' y='150'>服务器回 SYN+ACK，也请求反向连接。</text></g>");
   assert.equal(validateSvgMarkup(fixed, { steps }).ok, true);
+});
+
+test('parseDataSayPages normalizes single pages, comma lists, ranges (capped at 100), and rejects invalid values', () => {
+  assert.deepEqual(parseDataSayPages('1'), [1]);
+  assert.deepEqual(parseDataSayPages(' 01 '), [1]);
+  assert.deepEqual(parseDataSayPages('1,2'), [1, 2]);
+  assert.deepEqual(parseDataSayPages('1, 02, 1'), [1, 2]);
+  assert.deepEqual(parseDataSayPages('1-3'), [1, 2, 3]);
+  assert.deepEqual(parseDataSayPages('1-3, 2-4'), [1, 2, 3, 4]);
+  assert.equal(parseDataSayPages('1-100').length, 100);
+  assert.deepEqual(parseDataSayPages('1-101'), []);
+  assert.deepEqual(parseDataSayPages('3-1'), []);
+  assert.deepEqual(parseDataSayPages(''), []);
+  assert.deepEqual(parseDataSayPages('   '), []);
+  assert.deepEqual(parseDataSayPages('0'), []);
+  assert.deepEqual(parseDataSayPages('-2'), []);
+  assert.deepEqual(parseDataSayPages('abc'), []);
+  assert.deepEqual(parseDataSayPages(null), []);
+});
+
+test('Gate 8 (svg_text_density): aggregates sibling <text data-say> and <g data-say> on the same page', () => {
+  const baseHeader =
+    '<svg viewBox="0 0 720 320">' +
+    '<rect x="20" y="20" width="120" height="50"/>' +
+    '<line x1="140" y1="45" x2="260" y2="45"/>' +
+    '<rect x="260" y="20" width="120" height="50"/>';
+  const steps = [{ say: '第一步' }, { say: '第二步' }];
+
+  // 1. 同一页 3 个平级 <text data-say="1">，每个 35 汉字，合计 105 汉字 > 40，必须拦截
+  const line35 = '这是一段正好三十五个汉字的同页旁白文字用来验证平级节点合并计字功能测试';
+  assert.equal(countTextUnits(line35), 35);
+  const siblingTextOverSvg =
+    baseHeader +
+    `<text x="20" y="120" data-say="1">${line35}</text>` +
+    `<text x="20" y="145" data-say="1">${line35}</text>` +
+    `<text x="20" y="170" data-say="1">${line35}</text>` +
+    '<text x="20" y="210" data-say="2">第二步简短说明。</text>' +
+    '</svg>';
+  const rSibText = validateSvgMarkup(siblingTextOverSvg, { steps });
+  assert.equal(rSibText.ok, false);
+  assert.equal(rSibText.gates.svg_step_parity, true);
+  assert.equal(rSibText.gates.svg_text_density, false);
+  assert.equal(rSibText.metrics.dataSayGroupCount, 2);
+  assert.equal(rSibText.metrics.maxDataSayGroupWords, 105);
+  assert.ok(
+    rSibText.errors.some((e) => e.includes('data-say') && e.includes(`${MAX_SAY_UNITS_PER_STEP} 字`)),
+    `Expected data-say density error, got: ${rSibText.errors.join('; ')}`,
+  );
+
+  // 2. 同一页多个平级 <g data-say="1"> 合计超 40 字，同样拦截
+  const line25 = '客户端先发出连接请求报文然后等待服务器的确认回复哦';
+  assert.equal(countTextUnits(line25), 25);
+  const siblingGroupOverSvg =
+    baseHeader +
+    `<g data-say="1"><text x="20" y="120">${line25}</text></g>` +
+    `<g data-say="1"><text x="20" y="145">${line25}</text></g>` +
+    '<g data-say="2"><text x="20" y="190">服务器回确认。</text></g>' +
+    '</svg>';
+  const rSibGroup = validateSvgMarkup(siblingGroupOverSvg, { steps });
+  assert.equal(rSibGroup.ok, false);
+  assert.equal(rSibGroup.gates.svg_text_density, false);
+  assert.equal(rSibGroup.metrics.dataSayGroupCount, 2);
+  assert.equal(rSibGroup.metrics.maxDataSayGroupWords, 50);
+
+  // 3. 同一页多个平级节点合计不超过 40 字，应当放行
+  const siblingOkSvg =
+    baseHeader +
+    '<text x="20" y="120" data-say="1">客户端发请求，</text>' +
+    '<g data-say="1"><text x="20" y="145">等待服务器确认回复。</text></g>' +
+    '<text x="20" y="190" data-say="2">服务器回复确认。</text>' +
+    '</svg>';
+  const rSibOk = validateSvgMarkup(siblingOkSvg, { steps });
+  assert.equal(rSibOk.ok, true, `Expected sibling <= 40 to pass, got: ${rSibOk.errors.join('; ')}`);
+  assert.equal(rSibOk.metrics.dataSayGroupCount, 2);
+  assert.equal(rSibOk.metrics.maxDataSayGroupWords, 15);
+
+  // 4. 空白与前导零（" 1 " 与 "01"）归一化后合并计入同一页
+  const normalizedSvg =
+    baseHeader +
+    `<text x="20" y="120" data-say=" 1 ">${line25}</text>` +
+    `<g data-say="01"><text x="20" y="145">${line25}</text></g>` +
+    '<text x="20" y="190" data-say="2">第二步。</text>' +
+    '</svg>';
+  const rNorm = validateSvgMarkup(normalizedSvg, { steps });
+  assert.equal(rNorm.ok, false);
+  assert.equal(rNorm.gates.svg_text_density, false);
+  assert.equal(rNorm.metrics.dataSayGroupCount, 2);
+  assert.equal(rNorm.metrics.maxDataSayGroupWords, 50);
+});
+
+test('Gate 8 (svg_text_density): handles nested, multi-page, and malformed data-say attributes safely', () => {
+  const baseHeader =
+    '<svg viewBox="0 0 720 320">' +
+    '<rect x="20" y="20" width="120" height="50"/>' +
+    '<line x1="140" y1="45" x2="260" y2="45"/>' +
+    '<rect x="260" y="20" width="120" height="50"/>';
+  const steps = [{ say: '第一步' }, { say: '第二步' }];
+  const line25 = '客户端先发出连接请求报文然后等待服务器的确认回复哦';
+  assert.equal(countTextUnits(line25), 25);
+
+  // 1. 嵌套同页 <g data-say="1"><text data-say="1"> 不重复计数（25 字，不变成 50 字）
+  const nestedSameSvg =
+    baseHeader +
+    `<g data-say="1"><text x="20" y="120" data-say="1">${line25}</text></g>` +
+    '<g data-say="2"><text x="20" y="160">第二步简短说明。</text></g>' +
+    '</svg>';
+  const rNestedSame = validateSvgMarkup(nestedSameSvg, { steps });
+  assert.equal(rNestedSame.ok, true, `Expected nested same-page to pass, got: ${rNestedSame.errors.join('; ')}`);
+  assert.equal(rNestedSame.metrics.dataSayGroupCount, 2);
+  assert.equal(rNestedSame.metrics.maxDataSayGroupWords, 25);
+
+  // 2. 嵌套跨页 <g data-say="1"><text data-say="2"> 以内层页码为准归入第 2 页
+  const nestedCrossSvg =
+    baseHeader +
+    '<g data-say="1">' +
+    `<text x="20" y="120">${line25}</text>` +
+    `<text x="20" y="145" data-say="2">${line25}</text>` +
+    '</g>' +
+    '</svg>';
+  const rNestedCross = validateSvgMarkup(nestedCrossSvg, { steps });
+  assert.equal(rNestedCross.ok, true, `Expected nested cross-page to split cleanly, got: ${rNestedCross.errors.join('; ')}`);
+  assert.equal(rNestedCross.metrics.dataSayGroupCount, 2);
+  assert.equal(rNestedCross.metrics.maxDataSayGroupWords, 25);
+
+  // 3. 多页码写法 "1,2" 与 "1-3"：保留 svg_step_parity 报错，同时在 svg_text_density 中按涉及页码安全累计
+  const multiPageSvg =
+    baseHeader +
+    `<text x="20" y="120" data-say="1,2">${line25}</text>` +
+    `<text x="20" y="145" data-say="1-3">${line25}</text>` +
+    '</svg>';
+  const rMulti = validateSvgMarkup(multiPageSvg, { steps });
+  assert.equal(rMulti.ok, false);
+  assert.equal(rMulti.gates.svg_step_parity, false);
+  assert.equal(rMulti.gates.svg_text_density, false);
+  assert.equal(rMulti.metrics.dataSayTextCount, 2);
+  assert.equal(rMulti.metrics.dataSayWords, 50);
+  assert.equal(rMulti.metrics.dataSayGroupCount, 3);
+  assert.equal(rMulti.metrics.maxDataSayGroupWords, 50);
+
+  // 4. 非法属性 "abc" 与空值 ""：保留 svg_step_parity 报错，各自独立兜底键不错误合并，且超宽范围 "1-200" 不膨胀
+  const invalidAttrsSvg =
+    baseHeader +
+    `<text x="20" y="120" data-say="abc">${line25}</text>` +
+    `<text x="20" y="145" data-say="">${line25}</text>` +
+    `<text x="20" y="170" data-say="1-200">${line25}</text>` +
+    '</svg>';
+  const rInvalid = validateSvgMarkup(invalidAttrsSvg, { steps });
+  assert.equal(rInvalid.ok, false);
+  assert.equal(rInvalid.gates.svg_step_parity, false);
+  assert.equal(rInvalid.gates.svg_text_density, true);
+  assert.equal(rInvalid.metrics.dataSayGroupCount, 3);
+  assert.equal(rInvalid.metrics.maxDataSayGroupWords, 25);
+
+  // 5. 嵌套非法子属性继承父级页码键：<g data-say="1"><text data-say="abc">...</text></g> 与同页兄弟合并计字
+  const nestedInvalidChildSvg =
+    baseHeader +
+    '<g data-say="1">' +
+    `<text x="20" y="120">${line25}</text>` +
+    `<text x="20" y="145" data-say="abc">${line25}</text>` +
+    '</g>' +
+    '<text x="20" y="190" data-say="2">第二步。</text>' +
+    '</svg>';
+  const rNestedInvalid = validateSvgMarkup(nestedInvalidChildSvg, { steps });
+  assert.equal(rNestedInvalid.ok, false);
+  assert.equal(rNestedInvalid.gates.svg_step_parity, false);
+  assert.equal(rNestedInvalid.gates.svg_text_density, false);
+  assert.equal(rNestedInvalid.metrics.dataSayGroupCount, 2);
+  assert.equal(rNestedInvalid.metrics.maxDataSayGroupWords, 50);
 });
 
 test('buildRepairPrompt includes actionable guidance for removing card grids, shortening labels, and adding structural encoding', () => {
