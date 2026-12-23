@@ -605,6 +605,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 }
 .st-pic .st-pulse-on:not(.st-off),
 .dw .st-pulse-on:not(.st-off) { animation: st-pulse var(--st-dur, 1.4s) ease-in-out var(--st-delay, 0s) 2; }
+.st-pic .st-off .st-pulse-on,
+.dw .st-off .st-pulse-on { animation: none; }
 .st-pic .st-off,
 .dw .st-off {
   opacity: 0;
@@ -629,32 +631,56 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 }
 .st-pic [data-anim="slide"].st-off,
 .st-pic [data-motion="slide"].st-off,
+.st-pic .st-off [data-anim="slide"],
+.st-pic .st-off [data-motion="slide"],
 .st-pic [data-anim="slide"].st-replay-reset,
 .st-pic [data-motion="slide"].st-replay-reset,
+.st-pic .st-replay-reset [data-anim="slide"],
+.st-pic .st-replay-reset [data-motion="slide"],
 .dw [data-anim="slide"].st-off,
 .dw [data-motion="slide"].st-off,
+.dw .st-off [data-anim="slide"],
+.dw .st-off [data-motion="slide"],
 .dw [data-anim="slide"].st-replay-reset,
-.dw [data-motion="slide"].st-replay-reset {
+.dw [data-motion="slide"].st-replay-reset,
+.dw .st-replay-reset [data-anim="slide"],
+.dw .st-replay-reset [data-motion="slide"] {
   transform: translate3d(var(--st-dx, 0px), var(--st-dy, 18px), 0);
 }
 .st-pic [data-anim="scale"].st-off,
 .st-pic [data-motion="scale"].st-off,
+.st-pic .st-off [data-anim="scale"],
+.st-pic .st-off [data-motion="scale"],
 .st-pic [data-anim="scale"].st-replay-reset,
 .st-pic [data-motion="scale"].st-replay-reset,
+.st-pic .st-replay-reset [data-anim="scale"],
+.st-pic .st-replay-reset [data-motion="scale"],
 .dw [data-anim="scale"].st-off,
 .dw [data-motion="scale"].st-off,
+.dw .st-off [data-anim="scale"],
+.dw .st-off [data-motion="scale"],
 .dw [data-anim="scale"].st-replay-reset,
-.dw [data-motion="scale"].st-replay-reset {
+.dw [data-motion="scale"].st-replay-reset,
+.dw .st-replay-reset [data-anim="scale"],
+.dw .st-replay-reset [data-motion="scale"] {
   transform: scale(var(--st-scale, .84));
 }
 .st-pic [data-anim="rotate"].st-off,
 .st-pic [data-motion="rotate"].st-off,
+.st-pic .st-off [data-anim="rotate"],
+.st-pic .st-off [data-motion="rotate"],
 .st-pic [data-anim="rotate"].st-replay-reset,
 .st-pic [data-motion="rotate"].st-replay-reset,
+.st-pic .st-replay-reset [data-anim="rotate"],
+.st-pic .st-replay-reset [data-motion="rotate"],
 .dw [data-anim="rotate"].st-off,
 .dw [data-motion="rotate"].st-off,
+.dw .st-off [data-anim="rotate"],
+.dw .st-off [data-motion="rotate"],
 .dw [data-anim="rotate"].st-replay-reset,
-.dw [data-motion="rotate"].st-replay-reset {
+.dw [data-motion="rotate"].st-replay-reset,
+.dw .st-replay-reset [data-anim="rotate"],
+.dw .st-replay-reset [data-motion="rotate"] {
   transform: rotate(var(--st-rot, -12deg));
 }
 .st-pic .st-replay-reset,
@@ -671,6 +697,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .st.st-instant .st-pic [data-motion],
 .st.st-instant .st-pic [data-focus],
 .st.st-instant .st-pic .st-draw,
+.st.st-measure .st-frame,
+.st.st-measure .st-pic [data-step],
+.st.st-measure .st-pic [data-say],
+.st.st-measure .st-pic [data-anim],
+.st.st-measure .st-pic [data-motion],
+.st.st-measure .st-pic [data-focus],
+.st.st-measure .st-pic .st-draw,
 .st-pic .st-replay-reset * {
   transition: none !important;
   animation: none !important;
@@ -3532,6 +3565,22 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const stTimers = new Map();
   const reducedMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const parseStepRange = (v) => /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(String(v || ''));
+  function stepOwnerOf(el) {
+    const host = el && typeof el.closest === 'function' ? el.closest('[data-step]') : null;
+    const sm = host ? parseStepRange(host.getAttribute('data-step')) : null;
+    if (sm) return { host, start: +sm[1], end: sm[2] != null ? +sm[2] : null };
+    return { host: null, start: 1, end: null };
+  }
+  function parseSmilOffsetSec(raw) {
+    const parts = String(raw || '').split(';').map((s) => s.trim()).filter(Boolean);
+    for (const p of parts) {
+      if (p.toLowerCase() === 'indefinite') continue;
+      if (/^\+?0(?:\.0+)?(?:ms|s|min|h)?$/i.test(p)) return 0;
+      const ms = parseSmilDurMs(p.replace(/^\+/, ''));
+      if (ms != null && Number.isFinite(ms)) return ms / 1000;
+    }
+    return 0;
+  }
   function parseTimeMs(raw, minMs, maxMs) {
     const s = String(raw || '').trim().toLowerCase();
     if (!s) return null;
@@ -3591,9 +3640,48 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function prepMotion(st) {
     prepMotionIn(st.querySelector('.st-pic'));
   }
+  function prepStepSmil(svg) {
+    if (!svg || !svg.closest || !svg.closest('.st-pic')) return;
+    svg.querySelectorAll('animate, animateTransform').forEach((node) => {
+      if (!node.dataset.smilPrep) {
+        const origBegin = (node.getAttribute('begin') || '').trim();
+        node.dataset.smilOrigBegin = origBegin;
+        node.dataset.smilDelaySec = String(parseSmilOffsetSec(origBegin));
+        node.dataset.smilPrep = '1';
+      }
+      const rep = (node.getAttribute('repeatCount') || '').trim().toLowerCase();
+      const isFiniteSmil = rep !== 'indefinite';
+      const origLower = (node.dataset.smilOrigBegin || '').trim().toLowerCase();
+      const owner = stepOwnerOf(node);
+      if ((isFiniteSmil || owner.start > 1) && origLower !== 'indefinite') {
+        if ((node.getAttribute('begin') || '').trim().toLowerCase() !== 'indefinite') {
+          node.setAttribute('begin', 'indefinite');
+        }
+        if (owner.start > 1 || node.closest('.st-off')) stopSmilNode(node);
+      }
+    });
+  }
+  function triggerSmilNode(node) {
+    const offsetSec = parseFloat(node.dataset.smilDelaySec || '0') || 0;
+    try {
+      if (offsetSec > 0 && typeof node.beginElementAt === 'function') {
+        node.beginElementAt(offsetSec);
+      } else if (typeof node.beginElement === 'function') {
+        node.beginElement();
+      }
+      node.dataset.smilActive = '1';
+    } catch { /* 浏览器不支持 SMIL 触发接口时忽略 */ }
+  }
+  function stopSmilNode(node) {
+    try {
+      if (typeof node.endElement === 'function') node.endElement();
+    } catch { /* 未处于激活态或不支持时忽略 */ }
+    delete node.dataset.smilActive;
+  }
   // 无障碍降级：系统开启 prefers-reduced-motion: reduce 时自动暂停所有 SVG 的 SMIL 动画并复位到清晰静止状态
   function syncSmilMotion(svg) {
     if (!svg || !svg.querySelector('animate, animateTransform')) return;
+    prepStepSmil(svg);
     const reduce = reducedMotion();
     try {
       if (reduce) {
@@ -3606,8 +3694,49 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       }
     } catch { /* 浏览器不支持 SMIL 控制接口时忽略 */ }
   }
+  function syncStepSmil(st, k, opts) {
+    const pic = st && st.querySelector('.st-pic');
+    if (!pic) return;
+    const svgs = [...pic.querySelectorAll('svg')];
+    if (!svgs.length) return;
+    const reduce = reducedMotion();
+    const replay = !!(opts && opts.replay);
+    svgs.forEach((svg) => {
+      if (!svg.querySelector('animate, animateTransform')) return;
+      syncSmilMotion(svg);
+      svg.querySelectorAll('animate, animateTransform').forEach((node) => {
+        const hidden = !!node.closest('.st-off');
+        const owner = stepOwnerOf(node);
+        const rep = (node.getAttribute('repeatCount') || '').trim().toLowerCase();
+        const isFiniteSmil = rep !== 'indefinite';
+        const isIndefiniteBegin = (node.dataset.smilOrigBegin || '').trim().toLowerCase() === 'indefinite';
+        const controlled = isFiniteSmil || isIndefiniteBegin || owner.start > 1;
+        if (reduce || hidden) {
+          stopSmilNode(node);
+          delete node.dataset.smilTriggeredStep;
+          return;
+        }
+        const belongsToCurrent = owner.start === k + 1;
+        if (!belongsToCurrent) return;
+        if (replay || (controlled && node.dataset.smilTriggeredStep !== String(k))) {
+          triggerSmilNode(node);
+          node.dataset.smilTriggeredStep = String(k);
+        }
+      });
+    });
+  }
   function syncAllSmilMotion(root = document) {
     root.querySelectorAll('.dw > svg').forEach(syncSmilMotion);
+    root.querySelectorAll('.st.layer').forEach((st) => {
+      const k = Math.max(0, stepOf(st));
+      st.querySelectorAll('.st-pic [data-anim="pulse"], .st-pic [data-motion="pulse"]').forEach((el) => {
+        const off = !!el.closest('.st-off');
+        const owner = stepOwnerOf(el);
+        const active = !off && !reducedMotion() && (!owner.host || k + 1 === owner.start);
+        el.classList.toggle('st-pulse-on', active);
+      });
+      syncStepSmil(st, k);
+    });
   }
   if (window.matchMedia) {
     const rmq = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -3653,11 +3782,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   function stepPlayDelay(st, k) {
     let maxEnd = 0;
-    st.querySelectorAll('.st-pic [data-step]').forEach((el) => {
-      const m = parseStepRange(el.getAttribute('data-step'));
-      if (!m || +m[1] !== k + 1) return;
+    st.querySelectorAll('.st-pic [data-step], .st-pic [data-anim], .st-pic [data-motion], .st-pic [data-delay], .st-pic [data-dur]').forEach((el) => {
+      const owner = stepOwnerOf(el);
+      if (owner.start !== k + 1) return;
       const d = parseTimeMs(el.getAttribute('data-delay'), 0, 5000) || 0;
-      const dur = parseTimeMs(el.getAttribute('data-dur'), 50, 5000) || ((el.getAttribute('data-anim') || el.getAttribute('data-motion')) === 'draw' ? 550 : 380);
+      const kind = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
+      const dur = parseTimeMs(el.getAttribute('data-dur'), 50, 5000) || (kind === 'draw' ? 550 : 380);
       if (d + dur > maxEnd) maxEnd = d + dur;
     });
     return Math.max(1600, maxEnd + 900);
@@ -3702,11 +3832,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const targets = [];
     if (st.classList.contains('layer')) {
       st.querySelectorAll('.st-pic [data-step], .st-pic [data-say], .st-pic [data-anim], .st-pic [data-motion]').forEach((el) => {
-        if (el.classList.contains('st-off')) return;
+        if (el.closest('.st-off')) return;
         const sm = parseStepRange(el.getAttribute('data-step'));
         const say = parseInt(el.getAttribute('data-say') || '', 10);
         const anim = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
-        if ((sm && +sm[1] === k + 1) || say === k + 1 || (!sm && !say && anim && (k === 0 || anim === 'pulse')) || (anim === 'pulse' && sm && +sm[1] <= k + 1 && (sm[2] == null || +sm[2] >= k + 1))) {
+        const owner = stepOwnerOf(el);
+        const inCurrentStep = owner.host ? owner.start === k + 1 : (!say && k === 0);
+        const activePulse = anim === 'pulse' && el.classList.contains('st-pulse-on');
+        if ((sm && +sm[1] === k + 1) || say === k + 1 || (anim && anim !== 'pulse' && inCurrentStep) || activePulse) {
           targets.push(el);
         }
       });
@@ -3714,10 +3847,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const f = st.querySelector('.st-frame.on');
       if (f) targets.push(f);
     }
-    if (!targets.length) return;
-    targets.forEach((el) => el.classList.add('st-replay-reset'));
-    void st.offsetWidth;
-    requestAnimationFrame(() => { targets.forEach((el) => el.classList.remove('st-replay-reset')); });
+    if (targets.length) {
+      targets.forEach((el) => el.classList.add('st-replay-reset'));
+      void st.offsetWidth;
+      requestAnimationFrame(() => { targets.forEach((el) => el.classList.remove('st-replay-reset')); });
+    }
+    syncStepSmil(st, k, { replay: true });
   }
   // 画进页面以后：翻回记着的那一页；一张图分几页亮的，第一页也要先把后面的东西藏起来；同时初始化独立 draw 图动效与 SMIL 无障碍策略
   function applySteps(root) {
@@ -3759,7 +3894,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     // 聚焦与淡化（data-focus）：支持页码范围（"2" / "2-3"）、"dim"（翻过后淡化）、"glow"（当前页高亮）
     st.querySelectorAll('.st-pic [data-focus]').forEach((el) => {
       const f = (el.getAttribute('data-focus') || '').trim().toLowerCase();
-      const off = el.classList.contains('st-off');
+      const off = !!el.closest('.st-off');
       const fm = parseStepRange(f);
       if (fm) {
         const a = +fm[1], b = fm[2] != null ? +fm[2] : a;
@@ -3780,11 +3915,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         }
       }
     });
-    // pulse 动效：当前激活步触发脉冲强调
+    // pulse 动效：通过祖先 [data-step] 与 .st-off 解析步骤归属，当前激活步触发脉冲强调
     st.querySelectorAll('.st-pic [data-anim="pulse"], .st-pic [data-motion="pulse"]').forEach((el) => {
-      const off = el.classList.contains('st-off');
-      const sm = parseStepRange(el.getAttribute('data-step'));
-      const active = !off && (!sm || k + 1 === +sm[1]);
+      const off = !!el.closest('.st-off');
+      const owner = stepOwnerOf(el);
+      const active = !off && !reducedMotion() && (!owner.host || k + 1 === owner.start);
       el.classList.toggle('st-pulse-on', active);
     });
     const stepSvgs = [...st.querySelectorAll('.st-pic .dw > svg, .st-frame.on .dw > svg')];
@@ -3799,8 +3934,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       });
     };
     settleStepSvgs();
+    syncStepSmil(st, k);
     if (quiet) { void st.offsetWidth; st.classList.remove('st-instant'); }
-    requestAnimationFrame(() => { if (stepOf(st) === k) { prepMotion(st); settleStepSvgs(); } }); // 刚画进页面时量不到位置，下一帧再量一次
+    requestAnimationFrame(() => { if (stepOf(st) === k) { prepMotion(st); settleStepSvgs(); syncStepSmil(st, k); } }); // 刚画进页面时量不到位置，下一帧再量一次
     if (st.dataset.key) S.stepAt[st.dataset.key] = k;
     if (!quiet) layoutRail();
   }
