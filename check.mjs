@@ -109,6 +109,7 @@ window.__VL_DATA = ${JSON.stringify(DATA).replace(/</g, '\\u003c')};
 window.__VL_ERRORS = [];
 window.__VL_COURSE = ${JSON.stringify(!!readJson(path.join(dir, 'topic.json'))?.course)};
 window.__VL_PARTS = ${JSON.stringify([...new Set(qas.filter((q) => q.lesson && typeof q.lesson === 'object').sort((x, y) => String(x.at).localeCompare(String(y.at))).map((q) => q.lesson.part))])};
+${process.env.VL_CHECK_SKIP_SVG_AUTOFIT === '1' ? 'window.__VL_SKIP_SVG_AUTOFIT = true;' : ''}
 window.addEventListener('error', (e) => window.__VL_ERRORS.push(String(e.message || e)));
 </script>`;
 const runner = `<script>
@@ -146,11 +147,10 @@ const runner = `<script>
       const svgRect = svg.getBoundingClientRect();
       if (svgRect.width <= 0 || svgRect.height <= 0) return;
       const figBox = fig.getBoundingClientRect();
-      // 窄屏上图可以在 .dw 里横向滚动（为了保住最小字号）：这时按滚动内容的整宽算图框，滚到旁边能看到的字不算超出
-      const scroller = svg.closest('.dw');
-      const sx = scroller && /auto|scroll/.test(getComputedStyle(scroller).overflowX) && scroller.scrollWidth > scroller.clientWidth + 2 ? scroller : null;
-      const sxLeft = sx ? sx.getBoundingClientRect().left - sx.scrollLeft : 0;
-      const figRect = sx ? { left: Math.min(figBox.left, sxLeft), right: Math.max(figBox.right, sxLeft + sx.scrollWidth), top: figBox.top, bottom: figBox.bottom } : figBox;
+      // 窄屏上图可以在 .dw 里横向滚动（为了保住最小字号）：水平方向与 svgRect 对比，垂直方向仍与 figBox 对比
+      const dw = svg.closest('.dw');
+      const canScrollX = !!dw && /auto|scroll/.test(getComputedStyle(dw).overflowX) && dw.scrollWidth > dw.clientWidth;
+      const figRect = canScrollX ? { left: svgRect.left, right: svgRect.right, top: figBox.top, bottom: figBox.bottom } : figBox;
       const vbRaw = (svg.getAttribute('viewBox') || '').trim().split(/[\\s,]+/).map(Number);
       const hasVb = vbRaw.length === 4 && vbRaw.every((n) => Number.isFinite(n)) && vbRaw[2] > 0 && vbRaw[3] > 0;
       if (!hasVb) {
@@ -297,7 +297,11 @@ const runner = `<script>
     pageScroll(where);
   }
   const sample = () => document.querySelector('#main .qa[data-qa="zz-check"] .a');
-  const wide = () => getComputedStyle(document.querySelector('#rail .card') || document.body).position === 'absolute';
+  const railVisible = () => {
+    const r = document.getElementById('rail');
+    return !!r && getComputedStyle(r).display !== 'none';
+  };
+  const wide = () => railVisible() && getComputedStyle(document.querySelector('#rail .card') || document.body).position === 'absolute';
   const select = (from, fromOff, to, toOff) => {
     const r = document.createRange();
     r.setStart(from, fromOff);
@@ -320,6 +324,7 @@ const runner = `<script>
   };
   const question = () => document.querySelector('#main .qa[data-qa="zz-check"] .q');
   const cardsOverlap = () => {
+    if (!railVisible()) return false;
     const cs = [...document.querySelectorAll('#rail .card')].map((c) => c.getBoundingClientRect()).sort((a, b) => a.top - b.top);
     return cs.some((c, i) => i && c.top < cs[i - 1].bottom - 1);
   };
@@ -327,15 +332,16 @@ const runner = `<script>
   const course = () => document.querySelector('#main .lesson-head');
   const lessonStep = () => document.querySelector('#main .qa.lesson .st[data-key]');
   // 一张图分几页亮出来：标着 2、2-2、3 的三样东西各亮没亮
-  const layer = () => sample().querySelector('.st.layer');
+  const layer = () => sample() && sample().querySelector('.st.layer');
   const layerShown = (st) => ['2', '2-2', '3'].map((v) => { const el = st.querySelector('.st-pic [data-step="' + v + '"]'); return el && !el.classList.contains('st-off') && getComputedStyle(el).visibility !== 'hidden' ? '亮' : '暗'; }).join('');
   // 边讲边画的图（正文里的、侧栏卡片里的）翻到第几页
   const cardSays = () => document.querySelector('#rail .card[data-t="zz-t1"] .st.says');
   const pageOf = (st) => (st ? [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on')) : -1);
   const saysKept = (when) => {
-    const a = sample().querySelector('.st.says');
+    const s = sample();
+    const a = s && s.querySelector('.st.says');
     if (pageOf(a) !== 1) out.push({ where: '边讲边画', kind: when + '，正文里话在图里的一步步的图跳回了第 ' + (pageOf(a) + 1) + ' 页', detail: '' });
-    if (pageOf(cardSays()) !== 1) out.push({ where: '边讲边画', kind: when + '，侧栏卡片里的一步步的图跳回了第 ' + (pageOf(cardSays()) + 1) + ' 页', detail: '' });
+    if (railVisible() && pageOf(cardSays()) !== 1) out.push({ where: '边讲边画', kind: when + '，侧栏卡片里的一步步的图跳回了第 ' + (pageOf(cardSays()) + 1) + ' 页', detail: '' });
   };
   const steps = [
     () => checkStream(),
@@ -427,9 +433,11 @@ const runner = `<script>
       }
       // 停在第 2 页，侧栏卡片里的那张也翻到第 2 页：看重画（标记、点「问 Claude」）后还在不在
       st.querySelector('[data-stgo="1"]').click();
-      const cst = cardSays();
-      if (!cst) out.push({ where: '边讲边画', kind: '侧栏卡片里的一步步的图没画出来', detail: '' });
-      else cst.querySelector('[data-stgo="1"]').click();
+      if (railVisible()) {
+        const cst = cardSays();
+        if (!cst) out.push({ where: '边讲边画', kind: '侧栏卡片里的一步步的图没画出来', detail: '' });
+        else cst.querySelector('[data-stgo="1"]').click();
+      }
     },
     () => {
       // 动效编排：data-anim="draw" 量路径长度、data-from/data-delay 写进 CSS 变量、data-focus 切换高亮和淡化、播放/暂停/重播按钮可用
@@ -511,31 +519,44 @@ const runner = `<script>
       checkStream('课程');
     },
     () => {
-      if (!sample().querySelector('mark.hl')) out.push({ where: '开头那页', kind: '存下的标记没显示', detail: '' });
-      const cm = sample().querySelector('.cm[data-t="zz-t1"]');
-      const card = document.querySelector('#rail .card[data-t="zz-t1"]');
-      if (!cm || !card) { out.push({ where: '开头那页', kind: '备注没显示', detail: (cm ? '' : '原文没划线 ') + (card ? '' : '侧栏没卡片') }); return; }
-      if (wide() && Math.abs(card.getBoundingClientRect().top - cm.getBoundingClientRect().top) > 60) out.push({ where: '开头那页', kind: '备注卡片没对齐引用的那段', detail: '' });
-      if (cardsOverlap()) out.push({ where: '开头那页', kind: '备注卡片叠在一起', detail: '' });
-      cm.click();
+      const s = sample();
+      if (!s) { out.push({ where: '开头那页', kind: '找不到样例回答', detail: '' }); return; }
+      if (!s.querySelector('mark.hl')) out.push({ where: '开头那页', kind: '存下的标记没显示', detail: '' });
+      const cm = s.querySelector('.cm[data-t="zz-t1"]');
+      if (railVisible()) {
+        const card = document.querySelector('#rail .card[data-t="zz-t1"]');
+        if (!cm || !card) { out.push({ where: '开头那页', kind: '备注没显示', detail: (cm ? '' : '原文没划线 ') + (card ? '' : '侧栏没卡片') }); return; }
+        if (wide() && Math.abs(card.getBoundingClientRect().top - cm.getBoundingClientRect().top) > 60) out.push({ where: '开头那页', kind: '备注卡片没对齐引用的那段', detail: '' });
+        if (cardsOverlap()) out.push({ where: '开头那页', kind: '备注卡片叠在一起', detail: '' });
+        cm.click();
+      } else {
+        if (!cm) { out.push({ where: '开头那页', kind: '备注没显示', detail: '原文没划线' }); return; }
+      }
     },
     () => {
-      const card = document.querySelector('#rail .card[data-t="zz-t1"]');
-      if (!card.classList.contains('on')) out.push({ where: '开头那页', kind: '点划线的文字，卡片没点开', detail: '' });
-      if (getComputedStyle(card.querySelector('.card-input')).display === 'none') out.push({ where: '开头那页', kind: '点开的卡片没有追问框', detail: '' });
+      if (railVisible()) {
+        const card = document.querySelector('#rail .card[data-t="zz-t1"]');
+        if (!card || !card.classList.contains('on')) out.push({ where: '开头那页', kind: '点划线的文字，卡片没点开', detail: '' });
+        else if (getComputedStyle(card.querySelector('.card-input')).display === 'none') out.push({ where: '开头那页', kind: '点开的卡片没有追问框', detail: '' });
+      }
       // 选中样例回答里一段跨了粗体的文字，标记
-      const t = sample().querySelector('.a-text');
+      const s = sample();
+      const t = s && s.querySelector('.a-text');
+      if (!t) { out.push({ where: '选中', kind: '找不到样例回答正文', detail: '' }); return; }
       select(t.querySelector('strong').firstChild, 0, t.querySelector('code').firstChild, 2);
     },
     () => {
       const bar = document.getElementById('selbar');
       if (bar.hidden) { out.push({ where: '选中', kind: '选中文字后没出工具条', detail: '' }); return; }
-      const n = sample().querySelectorAll('mark.hl').length;
+      const s = sample();
+      if (!s) { out.push({ where: '选中', kind: '找不到样例回答', detail: '' }); return; }
+      const n = s.querySelectorAll('mark.hl').length;
       bar.querySelector('[data-sb="mark"]').click();
-      if (sample().querySelectorAll('mark.hl').length <= n) out.push({ where: '选中', kind: '点「标记」没标上', detail: '' });
-      // 在图里选中一段，问 Claude：侧栏出一张新卡片，带输入框
-      const el = sample().querySelector('.v-cause .ca-n');
-      select(el.firstChild, 0, el.firstChild, el.firstChild.data.length);
+      const s2 = sample();
+      if (!s2 || s2.querySelectorAll('mark.hl').length <= n) out.push({ where: '选中', kind: '点「标记」没标上', detail: '' });
+      // 在图里选中一段，问 Claude：宽屏侧栏出新卡片，窄屏正文内联出新卡片，均带输入框
+      const el = s2 && s2.querySelector('.v-cause .ca-n');
+      if (el && el.firstChild) select(el.firstChild, 0, el.firstChild, el.firstChild.data.length);
     },
     () => {
       // 标记过一次，页面整个重画了：一张图分几页亮的那块还停在第 2 页
@@ -546,13 +567,23 @@ const runner = `<script>
       if (bar.hidden) { out.push({ where: '选中', kind: '在图里选中文字后没出工具条', detail: '' }); return; }
       bar.querySelector('[data-sb="note"]').click();
       saysKept('点「问 Claude」以后');
-      const card = document.querySelector('#rail .card.on');
-      if (!card || !card.querySelector('.card-input') || document.activeElement !== card.querySelector('.card-input')) out.push({ where: '选中', kind: '点「问 Claude」后侧栏没出新备注、或输入框没聚焦', detail: '' });
-      if (cardsOverlap()) out.push({ where: '选中', kind: '新备注和别的卡片叠在一起', detail: '' });
-      // 单击侧栏的卡片：展开成整页
-      const c1 = document.querySelector('#rail .card[data-t="zz-t1"]');
-      if (!c1.querySelector('[data-cpick]')) out.push({ where: '备注', kind: '卡片上没有标颜色的小圆圈', detail: '' });
-      c1.querySelector('.card-quote').click();
+      if (railVisible()) {
+        const card = document.querySelector('#rail .card.on');
+        if (!card || !card.querySelector('.card-input') || document.activeElement !== card.querySelector('.card-input')) out.push({ where: '选中', kind: '点「问 Claude」后侧栏没出新备注、或输入框没聚焦', detail: '' });
+        if (cardsOverlap()) out.push({ where: '选中', kind: '新备注和别的卡片叠在一起', detail: '' });
+        // 单击侧栏的卡片：展开成整页
+        const c1 = document.querySelector('#rail .card[data-t="zz-t1"]');
+        if (!c1 || !c1.querySelector('[data-cpick]')) out.push({ where: '备注', kind: '卡片上没有标颜色的小圆圈', detail: '' });
+        if (c1) c1.querySelector('.card-quote').click();
+      } else {
+        const card = document.querySelector('#main > .card.inline.on');
+        if (!card || !card.querySelector('.card-input') || document.activeElement !== card.querySelector('.card-input')) out.push({ where: '选中', kind: '点「问 Claude」后窄屏没出内联新备注、或输入框没聚焦', detail: '' });
+        // 窄屏点击正文划线词直接进入备注整页
+        const s = sample();
+        const cm = s && s.querySelector('.cm[data-t="zz-t1"]');
+        if (!cm) out.push({ where: '备注', kind: '窄屏找不到正文里的备注划线', detail: '' });
+        else cm.click();
+      }
     },
     () => {
       // 备注展开成整页
@@ -606,7 +637,7 @@ const runner = `<script>
         }
       }
       if (!document.querySelector('#rail .card[data-t="zz-t2"]')) out.push({ where: '备注页', kind: '备注的备注没显示在侧栏', detail: '' });
-      if (document.querySelector('#rail .card.on')) out.push({ where: '备注页', kind: '换页后上一页的新备注还在', detail: '' });
+      if (document.querySelector('#rail .card.on, #main > .card.inline.on')) out.push({ where: '备注页', kind: '换页后上一页的新备注还在', detail: '' });
       checkStream('备注页');
       document.getElementById('btn-map').click();
     },
