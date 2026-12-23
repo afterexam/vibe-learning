@@ -1,6 +1,6 @@
 # 真模型出图评测：用 live-eval environment 里的密钥，让模型答几道固定的题，渲染、截图、打客观分。
 # 结果写进本次运行的 Summary、artifact「live-visual-eval」，PR 上更新同一条评论（标记 <!-- live-visual-eval -->）。
-# 密钥只在 environment「live-eval」里（加了必需审批人，每次跑都要人点批准）。见 docs/ci.md。
+# 密钥只在 environment「live-eval」里。Stitch Loop 的 PR 白名单自动跑，environment 不设审批人，所以只放专用低额度 Key。见 docs/ci.md。
 name: eval-live-visual
 
 on:
@@ -18,7 +18,7 @@ on:
   schedule:
     - cron: "30 18 * * *" # 每天 18:30 UTC = 北京时间 02:30，只在 main 上
   pull_request:
-    types: [labeled, synchronize]
+    types: [opened, reopened, labeled, synchronize]
 
 permissions:
   contents: read
@@ -29,12 +29,15 @@ concurrency:
 
 jobs:
   eval:
-    # PR 上只有带了 live-eval 标签才跑；加别的标签不触发；从 fork 来的 PR 不跑（拿不到密钥，也不该拿）
+    # Stitch Loop 的 PR（google-labs-stitch[bot]、stitch/* 分支）白名单：开 PR、每次 push 自动跑，不用标签。
+    # 其他 PR 只有带了 live-eval 标签才跑；加别的标签不触发；从 fork 来的 PR 不跑（拿不到密钥，也不该拿）
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
-       contains(github.event.pull_request.labels.*.name, 'live-eval') &&
-       (github.event.action != 'labeled' || github.event.label.name == 'live-eval'))
+       ((github.event.pull_request.user.login == 'google-labs-stitch[bot]' &&
+         startsWith(github.head_ref, 'stitch/') && github.event.action != 'labeled') ||
+        (contains(github.event.pull_request.labels.*.name, 'live-eval') &&
+         (github.event.action != 'labeled' || github.event.label.name == 'live-eval'))))
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     environment: live-eval

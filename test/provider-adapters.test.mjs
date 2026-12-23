@@ -410,12 +410,14 @@ test('6. api/ask enforces checkAnswer and preserves multi-turn messages against 
     assert.equal(capturedBodies[0].messages[0].role, 'system');
     assert.equal(capturedBodies[0].messages[2].role, 'assistant');
 
-    // Incomplete SVG is rejected by checkAnswer in api/ask
+    // Incomplete SVG triggers targeted repair in api/ask: bad view block is dropped, valid text is kept
     responsePayload = INCOMPLETE_SVG_ANSWER;
     const badSvgEvents = await postAsk([{ role: 'user', content: '画残缺图' }], 'qa-bad-svg');
     const lastBadSvg = badSvgEvents.at(-1);
-    assert.equal(lastBadSvg.error, 'format');
-    assert.ok(lastBadSvg.message.includes('<svg>'));
+    assert.equal(lastBadSvg.done, true);
+    assert.equal(lastBadSvg.droppedBlocks, 1);
+    assert.ok(lastBadSvg.text.includes('有图的回答'));
+    assert.ok(Array.isArray(lastBadSvg.validationErrors) && lastBadSvg.validationErrors.length > 0);
 
     // Malformed JSON is rejected by checkAnswer in api/ask
     responsePayload = MALFORMED_JSON_ANSWER;

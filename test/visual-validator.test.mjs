@@ -286,7 +286,7 @@ async function startServerHarness(t, stubScriptBody) {
   return { base, topicDir, stateFile };
 }
 
-test('ask triggers bounded repair loop with reset:true on text-only initial output and logs telemetry', async (t) => {
+test('ask adds only a diagram (no reset, no re-answer) on text-only initial output and logs telemetry', async (t) => {
   const stub = `
 const fs = require('node:fs');
 const chunks = [];
@@ -316,15 +316,19 @@ process.stdin.on('end', () => {
   });
   assert.equal(res.status, 200);
   const lines = (await res.text()).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  // 定向修图：不清空页面上已经显示的字，只补一张图
   const resetEvent = lines.find((m) => m.reset === true && typeof m.status === 'string');
-  assert.ok(resetEvent, 'Expected a status event with reset: true before repair stream');
+  assert.equal(resetEvent, undefined, 'Targeted repair must not reset the visible text');
   const doneEvent = lines[lines.length - 1];
   assert.equal(doneEvent.done, true);
   assert.equal(doneEvent.repairAttempts, 1);
+  assert.equal(doneEvent.insertedBlocks, 1);
+  assert.ok(doneEvent.text.includes('只有纯文字，没有图'), 'Original text kept');
+  assert.equal(validateAnswer(doneEvent.text).ok, true);
 
   const st = JSON.parse(fs.readFileSync(h.stateFile, 'utf8'));
   assert.equal(st.calls, 2);
-  assert.ok(st.prompts[1].includes('view_required') || st.prompts[1].includes('view'), 'Repair prompt should include specific validation error');
+  assert.ok(st.prompts[1].includes('补画一张图') && st.prompts[1].includes('view'), 'Repair prompt should ask for just a diagram block');
 
   // Verify telemetry JSONL and GET /api/telemetry summary
   assert.ok(fs.existsSync(telemetryFilePath(h.topicDir)));
@@ -338,7 +342,7 @@ process.stdin.on('end', () => {
   assert.equal(tel.gates.view_required.pass, 1);
 });
 
-test('ask caps repair retries at 2 attempts and never falls back to text-only', async (t) => {
+test('ask caps diagram repair at 2 attempts and keeps the answer instead of discarding it', async (t) => {
   const stub = `
 const fs = require('node:fs');
 process.stdin.resume();
@@ -363,7 +367,9 @@ process.stdin.on('end', () => {
   assert.equal(res.status, 200);
   const lines = (await res.text()).split('\n').filter(Boolean).map((l) => JSON.parse(l));
   const final = lines[lines.length - 1];
-  assert.equal(final.error, 'visual_validation_failed');
+  assert.equal(final.done, true, 'Answer is kept even though the diagram could not be added');
+  assert.ok(final.text.includes('始终只有文字，没有图'));
+  assert.ok(final.validationErrors.some((e) => e.includes('view')), 'Still reports the failed gate');
   assert.equal(final.repairAttempts, 2);
 
   const st = JSON.parse(fs.readFileSync(h.stateFile, 'utf8'));
@@ -425,8 +431,8 @@ process.stdin.on('end', () => {
     await new Promise((r) => setTimeout(r, 100));
   }
   assert.ok(saved, 'Detached QA file should be saved after background repair');
-  assert.equal(saved.raw, VALID_ANSWER, 'Detached QA file should contain the repaired valid answer');
-  assert.equal(validateAnswer(saved.raw).ok, true);
+  assert.ok(saved.raw.includes('断线前的纯文字输出'), 'Detached QA keeps the original text');
+  assert.equal(validateAnswer(saved.raw).ok, true, 'Detached QA file should contain the repaired valid answer');
 
   const telLines = fs.readFileSync(telemetryFilePath(h.topicDir), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   assert.equal(telLines[0].detached, true);
