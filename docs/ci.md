@@ -1,0 +1,87 @@
+# CI 和真模型出图评测
+
+两条 GitHub Actions：
+
+| 工作流 | 文件 | 什么时候跑 | 要不要密钥 |
+|---|---|---|---|
+| 离线 CI | `.github/workflows/ci.yml` | 每个 PR、推到 main 以外的分支、手动 | 不要 |
+| 真模型出图评测 | `.github/workflows/eval-live-visual.yml` | 手动、每天北京时间 02:30（main）、PR 带 `live-eval` 标签时（加标签和之后每次推送） | 要，放在 environment `live-eval` |
+
+## 离线 CI 做什么
+
+Ubuntu 24.04 + Node 22（`package.json` 的 engines 是 `>=18`，但测试和评测脚本用到全局 `WebSocket`，线上也是 22）：
+
+1. 没有 `package-lock.json`，所以用 `npm install --no-audit --no-fund`（只装可选依赖 `@sentry/node-core`）。以后提交了 lockfile 会自动改用 `npm ci`。
+2. 所有顶层 `.mjs`、`eval/*.mjs`、`mac/*.mjs` 跑 `node --check`。
+3. `node --test --test-concurrency=1`：会跑 `test-home-index.mjs`、`test-incremental-sync.mjs`、`test/*.test.mjs`（后两个用系统 Chrome：`CHROME=/usr/bin/google-chrome`）。`test-home-index.mjs` 和 `test-incremental-sync.mjs` 都把服务固定在 4291 端口，`node --test` 默认并行跑会抢端口，所以 CI 里一个一个跑；本机 `npm test` 偶尔失败也是这个原因。
+4. `node eval/visual-eval.mjs --dry-run --limit 2`：用本机假模型把评测整条路走一遍（见下）。
+5. `node check.mjs test/fixtures/ci-sample`：仓库自带的排版检查，宽屏、中等、大屏、手机四种窗口。**暂时不挡 PR**（`continue-on-error`）：手机尺寸有 6 处已知问题，从 5e0e1d3「手机端正文内联卡片」起就有（5e0e1d3 之前那个提交四种窗口都没问题），是检查脚本的手机步骤没跟上新的内联卡片，还是页面真的坏了，要人看一下。修好以后把那一步的 `continue-on-error` 去掉。
+
+工作流只有 `contents: read` 权限，所有 action 都钉在提交 SHA 上。
+
+## 真模型出图评测做什么
+
+`eval/visual-eval.mjs`：
+
+1. 用临时数据目录起一个 `serve.mjs run`（`agent=openai`，做梦关掉，不带 Sentry、不带密码门）。
+2. 每道题（`eval/questions.json`，现在 5 道）建一个项目，在学习页底部的输入框里问。提示词由页面自己拼、走 `api/ask`，和线上一样。
+3. 答完以后用无头 Chrome（调试协议，不装 Playwright）截整页、每张图，一步步翻的图每一页也截。
+4. 打几项客观分（满分 100，只看趋势）：
+   - 答出来了，且过 `render.mjs` 的 `checkTopic`：30
+   - 至少有一张图（view）：15
+   - 有 SVG，且每个都能被浏览器的 `DOMParser` 当 SVG 解析：15
+   - 图里的字不互相压住（可见的 `<text>` 框重叠超过 20%，每处扣 3）：15
+   - 字不出图框、图不比回答区宽（每处扣 2）：10
+   - 用了一步步翻（`steps`、`data-step`、`data-say`）或 SMIL 动画：10
+   - `check.mjs` 在这个项目上没有比空项目多出来的问题：5
+5. 输出 `eval-out/`：`results.json`、`summary.md`、`screens/*.png`、`answers/*.json`（模型交回的回答）、`serve.log`。写进本次运行的 Summary，上传 artifact `live-visual-eval`（留 30 天），并在 PR 上新建或更新**同一条**评论（标记 `<!-- live-visual-eval -->`）。手动触发时，如果这个分支有开着的 PR，也评论在那里；每晚定时跑只写 Summary 和 artifact。
+
+写出去的所有文字都先把 key 和接口地址替换成 `***`。
+
+本机试：
+
+```bash
+node eval/visual-eval.mjs --dry-run                 # 不要 key：假模型回 eval/fixtures/answer-sample.txt
+CHROME=/path/to/chrome node eval/visual-eval.mjs --dry-run --fixture my-answer.txt   # 拿自己写的回答试打分
+VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eval/visual-eval.mjs --limit 1
+```
+
+退出码：0 跑完（分数高低都算）；2 配置不够；3 服务或 Chrome 起不来；dry-run 没走通是 1。
+
+## 密钥（放在 environment `live-eval` 里，不要放仓库级 secrets）
+
+| 名字 | 类型 | 意思 |
+|---|---|---|
+| `VL_EVAL_WAJO_KEY` | secret | 均衡模式（Wajo Fo，`wak_` 开头）。给了它，默认就用均衡模式评测（和线上默认一样） |
+| `VL_EVAL_OPENAI_BASE` | secret | 深度模式用的 OpenAI 兼容接口地址，写到 `/v1` 为止，比如 `https://example.com/v1` |
+| `VL_EVAL_OPENAI_KEY` | secret | 这个接口的 key（接口不要 key 时可以不建） |
+| `VL_EVAL_OPENAI_MODEL` | variable（推荐）或 secret | 模型名。建成 variable，评论里会显示模型名；建成 secret 也能用，但会出现在 PR 评论里 |
+| `VL_EVAL_FAST_KEY` | secret | 快速模式（`aibqh.tech/llm/v1` 的 free-pool）的 key，可选 |
+
+至少要有一组：`VL_EVAL_WAJO_KEY`；或 `VL_EVAL_OPENAI_BASE` + `VL_EVAL_OPENAI_MODEL`；或 `VL_EVAL_FAST_KEY`。都没有时评测不跑，Summary 和评论里写明缺什么。
+
+**强烈建议用专门给 CI 的、额度很低的测试 key**，不要用线上服务（vl.aibqh.tech）正在用的 key：一次完整评测 5 道题，每题一次回答，加上页面起标题的小请求；Stitch Loop 那类自动 PR 每次推送都会触发（每次都要人批准，见下）。key 泄露或用超了，删掉这一个就行，不影响线上。
+
+## 建 environment `live-eval`
+
+1. 仓库 → Settings → Environments → New environment，名字填 `live-eval`。
+2. **不要**勾 Required reviewers：Stitch Loop 的 PR（google-labs-stitch[bot]、stitch/* 分支）是白名单，开 PR 和每次 push 都自动跑，没人审批。代价是同仓库任何分支都能改工作流读到 Key，所以只放专用、低额度的测试 Key。fork 来的 PR 永远拿不到 Key。
+3. **Deployment branches and tags** 选 No restriction：PR 触发的运行用的是 refs/pull/N/merge，按分支限制会把 PR 全挡掉。
+4. 在这个 environment 里加上面的 secrets（Environment secrets → Add secret），模型名加在 Environment variables 里。
+5. 仓库 → Issues → Labels 里建一个标签 `live-eval`。
+
+从 fork 来的 PR 不跑评测（拿不到密钥，也不该拿）。
+
+## 怎么触发
+
+- **手动**：Actions → eval-live-visual → Run workflow，选分支、模式（auto / deep / balanced / fast）、最多几题（0 = 全部）。如果这个分支有开着的 PR，结果也会评论在 PR 上。
+- **PR**：给 PR 加标签 `live-eval` 就跑一次；之后往这个 PR 推新提交会再跑（标签一直在的话）。去掉标签就不再跑。加别的标签不会触发。
+- **每晚**：北京时间 02:30 在 main 上跑一次。不想要就删掉工作流里的 `schedule`。
+
+每次都要在运行页面上 Review deployments → Approve。
+
+## 给自动化（Stitch Loop）读结果
+
+- PR 评论：找正文带 `<!-- live-visual-eval -->` 的那一条（由 github-actions 机器人发，每次更新同一条）。
+- 运行 Summary：同一份 Markdown 表格。
+- artifact `live-visual-eval`：`eval-out/results.json`（每题的分数、图的种类、SVG 解析错误、字重叠/出界的数、`check.mjs` 新问题、页面报错）和截图。

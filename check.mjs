@@ -145,7 +145,12 @@ const runner = `<script>
     function checkSvgGeometry(svg, fig, whereLabel) {
       const svgRect = svg.getBoundingClientRect();
       if (svgRect.width <= 0 || svgRect.height <= 0) return;
-      const figRect = fig.getBoundingClientRect();
+      const figBox = fig.getBoundingClientRect();
+      // 窄屏上图可以在 .dw 里横向滚动（为了保住最小字号）：这时按滚动内容的整宽算图框，滚到旁边能看到的字不算超出
+      const scroller = svg.closest('.dw');
+      const sx = scroller && /auto|scroll/.test(getComputedStyle(scroller).overflowX) && scroller.scrollWidth > scroller.clientWidth + 2 ? scroller : null;
+      const sxLeft = sx ? sx.getBoundingClientRect().left - sx.scrollLeft : 0;
+      const figRect = sx ? { left: Math.min(figBox.left, sxLeft), right: Math.max(figBox.right, sxLeft + sx.scrollWidth), top: figBox.top, bottom: figBox.bottom } : figBox;
       const vbRaw = (svg.getAttribute('viewBox') || '').trim().split(/[\\s,]+/).map(Number);
       const hasVb = vbRaw.length === 4 && vbRaw.every((n) => Number.isFinite(n)) && vbRaw[2] > 0 && vbRaw[3] > 0;
       if (!hasVb) {
