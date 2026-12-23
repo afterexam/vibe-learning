@@ -436,7 +436,10 @@ if (env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, redact(m
 log('写好了：' + OUT);
 cleanup();
 mock?.srv.close();
-fs.rmSync(TMP, { recursive: true, force: true });
+// Chrome 收到 SIGTERM 后还会往 profile 里写一会儿；等子进程真退了再删，删不掉也不算失败
+await Promise.all(children.map((c) => (c.exitCode !== null || c.signalCode !== null) ? null
+  : new Promise((r) => { c.once('exit', r); setTimeout(() => { try { c.kill('SIGKILL'); } catch { /* 已经退了 */ } r(); }, 5000); })));
+try { fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { log('临时目录没删干净（不影响结果）：' + e.code); }
 if (DRY && !flag('fixture')) {
   // dry-run 要能证明整条路是通的：每题都答出来、样例里的 SVG 都能解析、用上了一步步翻
   const bad = results.filter((r) => !r.answered || r.svg.count === 0 || r.svg.invalid || !r.anim.any || r.format.errors.length);
