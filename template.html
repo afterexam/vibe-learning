@@ -1216,12 +1216,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     });
   }
   function resetTextNudges(svg) {
-    delete svg.dataset.vlCollisionFixed;
     svg.querySelectorAll('[data-orig-transform]').forEach((el) => {
       const orig = el.dataset.origTransform;
       if (orig) el.setAttribute('transform', orig);
       else el.removeAttribute('transform');
-      delete el.dataset.vlNudgeDy;
     });
   }
   // 同一页或静态图里文字重叠时，把下面的字沿 y 轴往下挪开
@@ -1262,12 +1260,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       }
     }
     if (moved) {
-      svg.dataset.vlCollisionFixed = '1';
       for (const it of items) {
         if (!(it.dy > 0)) continue;
         if (it.el.dataset.origTransform === undefined) it.el.dataset.origTransform = it.el.getAttribute('transform') || '';
         const orig = it.el.dataset.origTransform;
-        it.el.dataset.vlNudgeDy = String(+it.dy.toFixed(2));
         it.el.setAttribute('transform', ('translate(0,' + (+it.dy.toFixed(2)) + ') ' + orig).trim());
       }
     }
@@ -1304,7 +1300,6 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const nw = nx2 - nx1;
     const nh = ny2 - ny1;
     if (nw > 0 && nh > 0) {
-      if (svg.dataset.vlOrigViewbox === undefined) svg.dataset.vlOrigViewbox = svg.getAttribute('viewBox') || '';
       svg.setAttribute('viewBox', nx1 + ' ' + ny1 + ' ' + nw + ' ' + nh);
       svg.style.maxWidth = nw + 'px';
     }

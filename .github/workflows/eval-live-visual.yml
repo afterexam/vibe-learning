@@ -1,0 +1,129 @@
+# 真模型出图评测：用 live-eval environment 里的密钥，让模型答几道固定的题，渲染、截图、打客观分。
+# 结果写进本次运行的 Summary、artifact「live-visual-eval」，PR 上更新同一条评论（标记 <!-- live-visual-eval -->）。
+# 密钥只在 environment「live-eval」里（加了必需审批人，每次跑都要人点批准）。见 docs/ci.md。
+name: eval-live-visual
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "回答模式：auto（有 Wajo key 用 balanced，否则 deep）/ deep / balanced / fast"
+        type: choice
+        options: [auto, deep, balanced, fast]
+        default: auto
+      limit:
+        description: "最多跑几题（0 = 全部）"
+        type: string
+        default: "0"
+  schedule:
+    - cron: "30 18 * * *" # 每天 18:30 UTC = 北京时间 02:30，只在 main 上
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-live-visual-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  eval:
+    # PR 上只有带了 live-eval 标签才跑；加别的标签不触发；从 fork 来的 PR 不跑（拿不到密钥，也不该拿）
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(github.event.pull_request.labels.*.name, 'live-eval') &&
+       (github.event.action != 'labeled' || github.event.label.name == 'live-eval'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    environment: live-eval
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      CHROME: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Chrome + CJK fonts
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk > /dev/null
+          "$CHROME" --version
+
+      # 先用假模型走一遍，确认整条路是通的，再花真额度
+      - name: Dry-run (mock model)
+        run: node eval/visual-eval.mjs --dry-run --limit 1 --out eval-dry
+
+      - name: Live eval
+        id: live
+        env:
+          VL_EVAL_OPENAI_BASE: ${{ secrets.VL_EVAL_OPENAI_BASE }}
+          VL_EVAL_OPENAI_KEY: ${{ secrets.VL_EVAL_OPENAI_KEY }}
+          VL_EVAL_OPENAI_MODEL: ${{ vars.VL_EVAL_OPENAI_MODEL || secrets.VL_EVAL_OPENAI_MODEL }}
+          VL_EVAL_WAJO_KEY: ${{ secrets.VL_EVAL_WAJO_KEY }}
+          VL_EVAL_FAST_KEY: ${{ secrets.VL_EVAL_FAST_KEY }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_LIMIT: ${{ inputs.limit }}
+        run: |
+          args=(--out eval-out --concurrency 3)
+          if [ -n "$INPUT_MODE" ] && [ "$INPUT_MODE" != "auto" ]; then args+=(--mode "$INPUT_MODE"); fi
+          if [ -n "$INPUT_LIMIT" ] && [ "$INPUT_LIMIT" != "0" ]; then args+=(--limit "$INPUT_LIMIT"); fi
+          set +e
+          node eval/visual-eval.mjs "${args[@]}"
+          code=$?
+          set -e
+          echo "exit=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" = 2 ]; then
+            mkdir -p eval-out
+            {
+              echo "### Live visual eval：没跑"
+              echo
+              echo "live-eval environment 里的密钥不够（退出码 2）。要哪几个见 docs/ci.md：VL_EVAL_WAJO_KEY，或 VL_EVAL_OPENAI_BASE + VL_EVAL_OPENAI_MODEL（+ VL_EVAL_OPENAI_KEY），或 VL_EVAL_FAST_KEY。"
+            } | tee eval-out/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $code
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: live-visual-eval
+          path: |
+            eval-out/
+            eval-dry/summary.md
+          retention-days: 30
+          if-no-files-found: warn
+
+      # 同一个 PR 只留一条评论，每次跑完更新它。手动触发时找这个分支开着的 PR；定时跑（main）只写 Summary
+      - name: PR comment
+        if: always() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch')
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- live-visual-eval -->';
+            const { owner, repo } = context.repo;
+            let number = context.payload.pull_request && context.payload.pull_request.number;
+            if (!number) {
+              const branch = context.ref.replace('refs/heads/', '');
+              const prs = await github.rest.pulls.list({ owner, repo, state: 'open', head: `${owner}:${branch}` });
+              number = prs.data[0] && prs.data[0].number;
+            }
+            if (!number) { core.info('这个分支没有开着的 PR，不写评论'); return; }
+            let summary = '';
+            try { summary = fs.readFileSync('eval-out/summary.md', 'utf8'); } catch { summary = '### Live visual eval\n\n没有生成 summary.md（评测脚本中途出错），看运行日志。\n'; }
+            const run = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const body = `${marker}\n${summary}\n运行：${run}（截图在 artifact \`live-visual-eval\`）\n`;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: number, per_page: 100 });
+            const mine = comments.find((c) => c.body && c.body.includes(marker) && c.user && c.user.type === 'Bot');
+            if (mine) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+            else await github.rest.issues.createComment({ owner, repo, issue_number: number, body });
