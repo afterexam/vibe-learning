@@ -1185,6 +1185,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   function svgElHidden(el) {
     if (el.closest(SVG_DEFS_SEL) || el.closest('.st-off')) return true;
+    // 公式外框里 KaTeX 自己的小 svg（根号、向量箭头）：它的 path 画得极宽、靠外层裁掉，不是这张图的东西；公式按外框里那行字量（shapeRect）
+    if (el.tagName.toLowerCase() !== 'foreignobject' && el.parentElement && el.parentElement.closest('foreignObject')) return true;
     const cs = getComputedStyle(el);
     if (cs.display === 'none') return true;
     if (el.getAttribute('visibility') === 'hidden' || el.style.visibility === 'hidden') return true;
@@ -1735,7 +1737,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         },
       });
       const objs = parseObjects(r.text);
-      await settle(p, toBlocks(objs, objs.length ? '' : r.text));
+      await settle(p, toBlocks(objs, objs.length ? '' : r.text), false, r.dropped);
     } catch (e) {
       const code = (e && e.code) || 'upstream_error';
       const blocks = toBlocks(parseObjects((e && e.text) || p.text), '');
@@ -1754,9 +1756,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       renderComposer();
     }
   }
-  async function settle(p, blocks, interrupted) {
+  async function settle(p, blocks, interrupted, dropped) {
     if (S.pends.get(p.t || '') === p) S.pends.delete(p.t || '');
-    const qa = { id: p.qid || newId(), at: p.at || now(), q: p.q, images: p.images, fnames: p.fnames, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, blocks, interrupted: interrupted || undefined };
+    const qa = { id: p.qid || newId(), at: p.at || now(), q: p.q, images: p.images, fnames: p.fnames, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, blocks, interrupted: interrupted || undefined, dropped: dropped > 0 ? dropped : undefined };
     const pre = 'pending:' + p.qid + ':';
     for (const k of Object.keys(S.stepAt)) if (k.startsWith(pre)) { S.stepAt[qa.id + ':' + k.slice(pre.length)] = S.stepAt[k]; delete S.stepAt[k]; }
     S.qas.push(qa);
@@ -1846,6 +1848,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const qImgs = (ns, fn) => (Array.isArray(ns) && ns.length ? '<div class="q-imgs">' + ns.filter((n) => UP_RE.test(n)).map((n) => IMG_RE.test(n)
     ? '<a href="media/' + n + '" target="_blank" rel="noopener"><img src="media/' + n + '" alt="附图" loading="lazy"></a>'
     : '<a class="q-file" href="media/' + n + '" download="' + esc((fn && fn[n]) || n) + '" title="下载附件">📎 ' + esc((fn && fn[n]) || n) + '</a>').join('') + '</div>' : '');
+  const dropWarn = (n) => (n > 0 ? '<p class="hint drop-warn">有 ' + n + ' 块内容格式有误，未能显示。</p>' : '');
   function qaHTML(qa) {
     // 旧数据里「换个角度」加上的图，接在原回答后面
     const blocks = arr(qa.blocks).concat(...arr(qa.extra).map((ex) => arr(ex.blocks)));
@@ -1864,7 +1867,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     // 课程里：预先放好的笔记带 lesson；学习者在笔记某一块旁边问的（near），接在那一块后面，往里缩一点
     const cls = isLesson(qa) ? ' lesson' : !qa.thread && qa.near && COURSE() ? ' asked' : '';
     return '<article class="qa' + cls + '" id="qa-' + esc(qa.id) + '" data-qa="' + esc(qa.id) + '"><div class="q">' + esc(qa.q) + '</div>' + qImgs(qa.images, qa.fnames) +
-      '<div class="a">' + inner + (qa.interrupted ? '<p class="hint">回答中断了，上面是收到的部分。</p>' : '') + undo + rt + '</div></article>';
+      '<div class="a">' + inner + dropWarn(Number(qa.dropped) || 0) + (qa.interrupted ? '<p class="hint">回答中断了，上面是收到的部分。</p>' : '') + undo + rt + '</div></article>';
   }
   // 一页的问答。课程的开头那一页：这一集的标题，然后笔记一块一块排下来，分三段；
   // 学习者在某一块旁边问的（near），接在那一块后面；正在回答的也放在那里
@@ -1877,7 +1880,6 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const secs = Math.round((L.elapsed + Date.now() - S.liveAt) / 1000);
     return (L.status || (L.text ? '在写' : '在想')) + ' · ' + secs + ' 秒';
   }
-  const dropWarn = (n) => (n > 0 ? '<p class="hint drop-warn">有 ' + n + ' 块内容格式有误，未能显示。</p>' : '');
   function liveInner(L) {
     const { objs, tail, dropped } = scan(L.text || '');
     let h = toBlocks(objs, '').map((b) => blockHTML(b)).join('');
@@ -4173,7 +4175,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       } catch { throw fail(aborted() ? 'cancelled' : 'upstream_error', { text }); }
       if (!end) throw fail('upstream_error', { text });
       if (end.error) throw fail(end.error, { text: end.text || text, message: end.message });
-      return { text: end.text || text };
+      // 服务端定向修过图：end.text 是拼好的整段；修不好去掉的块数在 droppedBlocks
+      return { text: end.text || text, dropped: Number(end.droppedBlocks) || 0 };
     }
     return { db, sample, files };
   }

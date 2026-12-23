@@ -587,7 +587,7 @@ export function validateAnswer(text, opts = {}) {
   };
 }
 
-// 构造发回模型的定向修复提示词
+// 整段重答用的修复提示词。api/ask 已改成只修出问题的块（answer-repair.mjs），这个留给要整段重答的调用方
 export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt = 1) {
   const errs = arr(validation?.errors);
   const failedGates = Object.entries(validation?.gates || {})
@@ -629,6 +629,11 @@ export function appendTelemetry(dir, entry) {
     errors: arr(entry.errors).slice(0, 10),
     detached: !!entry.detached,
   };
+  // 定向修图（answer-repair.mjs）的统计：有才写，老记录没有这些字段
+  for (const k of ['repairTargets', 'repairCalls', 'repairedBlocks', 'bestEffortBlocks', 'droppedBlocks', 'insertedBlocks']) {
+    if (entry[k] != null) record[k] = Math.max(0, Number(entry[k]) || 0);
+  }
+  if (entry.kept != null) record.kept = !!entry.kept;
   try {
     const file = telemetryFilePath(dir);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -648,6 +653,10 @@ export function summarizeTelemetry(dir) {
     initialPassed: 0,
     repaired: 0,
     repairAttemptsTotal: 0,
+    repairCallsTotal: 0,
+    repairedBlocksTotal: 0,
+    droppedBlocksTotal: 0,
+    insertedBlocksTotal: 0,
     avgLatencyMs: 0,
     gates,
     byMode: {},
@@ -664,6 +673,10 @@ export function summarizeTelemetry(dir) {
     if (rec.initialOk) summary.initialPassed++;
     if (rec.ok && !rec.initialOk && rec.repairAttempts > 0) summary.repaired++;
     summary.repairAttemptsTotal += Number(rec.repairAttempts || 0);
+    summary.repairCallsTotal += Number(rec.repairCalls || 0);
+    summary.repairedBlocksTotal += Number(rec.repairedBlocks || 0);
+    summary.droppedBlocksTotal += Number(rec.droppedBlocks || 0);
+    summary.insertedBlocksTotal += Number(rec.insertedBlocks || 0);
     latencySum += Number(rec.latencyMs || 0);
     const m = rec.mode || 'unknown';
     if (!summary.byMode[m]) summary.byMode[m] = { total: 0, passed: 0, failed: 0, repaired: 0 };
