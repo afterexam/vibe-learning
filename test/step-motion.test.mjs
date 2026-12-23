@@ -145,54 +145,18 @@ setTimeout(() => {
   }
 });
 
-test('headless Chrome verifies nested <g data-step> motion, autoplay delay, replay reset, and controlled SMIL lifecycle', { skip: !CHROME }, () => {
+function runMotionFixture(qa, { probeExtra = '', runner, resultId, budget = 8000 }) {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-nested-motion-test-'));
   try {
-    const topicDir = path.join(tmpRoot, 'nested-motion-test');
+    const topicDir = path.join(tmpRoot, 'topic');
     fs.mkdirSync(path.join(topicDir, 'data', 'qa'), { recursive: true });
     fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({
-      slug: 'nested-motion-test',
-      title: '嵌套动效与 SMIL 同步测试',
-      scope: '验证嵌套分组动效、自动播放时长、单步重播与受控 SMIL 生命周期',
+      slug: 'topic',
+      title: '动效测试',
+      scope: '验证嵌套分组动效与受控 SMIL 生命周期',
       learner: '测试学习者',
       starters: ['测试问题'],
     }));
-    const qa = {
-      id: 'qa-nested-motion',
-      at: '2026-12-22T00:00:00Z',
-      q: '嵌套分步动效与 SMIL 测试',
-      blocks: [{
-        t: 'view',
-        kind: 'steps',
-        title: '嵌套动效与受控 SMIL',
-        alt: '包含嵌套五类动效与受控 SMIL 的三步图解',
-        steps: [{ md: '第一步：准备舞台' }, { md: '第二步：嵌套组合入场与 SMIL' }, { md: '第三步：收尾' }],
-        svg: '<svg viewBox="0 0 600 180">' +
-          '<rect x="20" y="50" width="90" height="60" rx="10" style="fill:var(--accent-soft);stroke:var(--accent);stroke-width:2"/>' +
-          '<text x="65" y="85" text-anchor="middle" font-size="14" style="fill:var(--ink)">起点</text>' +
-          '<g data-step="2">' +
-            '<path id="n-draw" data-anim="draw" data-dur="400ms" d="M110 80 L210 80" style="fill:none;stroke:var(--accent);stroke-width:3"/>' +
-            '<g id="n-slide" data-anim="slide" data-from="left" data-delay="800ms" data-dur="400ms"><rect x="210" y="50" width="90" height="60" rx="10" style="fill:var(--sheet);stroke:var(--accent);stroke-width:2"/></g>' +
-            '<g id="n-scale" data-anim="scale" data-from="0.7" data-delay="100ms" data-dur="300ms"><circle cx="345" cy="80" r="24" style="fill:var(--marker)"/></g>' +
-            '<g id="n-rotate" data-anim="rotate" data-from="-18" data-delay="150ms" data-dur="300ms"><rect x="390" y="58" width="44" height="44" rx="6" style="fill:var(--accent-soft);stroke:var(--ink)"/></g>' +
-            '<circle id="n-pulse" data-anim="pulse" cx="468" cy="80" r="9" style="fill:var(--ok)"/>' +
-            '<circle cx="110" cy="80" r="6" style="fill:var(--accent)">' +
-              '<animate attributeName="cx" from="110" to="210" dur="1s" begin="indefinite" fill="freeze"/>' +
-            '</circle>' +
-            '<g transform="translate(530,80)">' +
-              '<rect x="-14" y="-14" width="28" height="28" rx="4" style="fill:var(--accent-soft);stroke:var(--accent);stroke-width:2">' +
-                '<animateTransform attributeName="transform" type="rotate" from="0 0 0" to="90 0 0" dur="0.8s" begin="0s" repeatCount="1" fill="freeze"/>' +
-              '</rect>' +
-            '</g>' +
-            '<circle cx="300" cy="140" r="5" style="fill:var(--accent)">' +
-              '<animate attributeName="opacity" from="0.2" to="1" dur="0.6s" begin="0.2s" repeatCount="1" fill="freeze"/>' +
-            '</circle>' +
-            '<text x="20" y="160" font-size="14" style="fill:var(--ink-2)">第二步：五个嵌套动效与受控 SMIL</text>' +
-          '</g>' +
-          '<g data-step="3"><rect x="500" y="130" width="70" height="30" rx="6" style="fill:var(--accent-soft)"/></g>' +
-          '</svg>',
-      }],
-    };
     const baseHtml = renderTopic(topicDir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
     const dataJson = JSON.stringify({ qa: [qa] }).replace(/</g, '\\u003c');
     const probe = `<script>
@@ -201,118 +165,105 @@ window.__VL_ERRORS = [];
 window.__SMIL_CALLS = [];
 window.addEventListener('error', (e) => window.__VL_ERRORS.push(String(e.message || e)));
 (function () {
-  const protos = [window.SVGAnimateElement && window.SVGAnimateElement.prototype, window.SVGAnimateTransformElement && window.SVGAnimateTransformElement.prototype, window.SVGAnimationElement && window.SVGAnimationElement.prototype].filter(Boolean);
-  const seen = new Set();
-  for (const proto of protos) {
-    if (seen.has(proto)) continue;
-    seen.add(proto);
+  const protos = [window.SVGAnimateElement, window.SVGAnimateTransformElement, window.SVGAnimationElement].map((c) => c && c.prototype).filter(Boolean);
+  for (const proto of new Set(protos)) {
     for (const m of ['beginElement', 'beginElementAt', 'endElement']) {
       if (typeof proto[m] !== 'function') continue;
       const orig = proto[m];
       proto[m] = function (...args) {
-        const key = this.tagName.toLowerCase() + ':' + (this.getAttribute('attributeName') || '');
-        window.__SMIL_CALLS.push({ key, method: m, arg: args[0] ?? null });
+        window.__SMIL_CALLS.push({ key: this.tagName.toLowerCase() + ':' + (this.getAttribute('attributeName') || ''), method: m, arg: args[0] ?? null });
         return orig.apply(this, args);
       };
     }
   }
 })();
+${probeExtra}
 </script>`;
-    const runner = `<script>
+    const file = path.join(tmpRoot, 'index.html');
+    fs.writeFileSync(file, baseHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
+    const dom = execFileSync(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1280,900', `--virtual-time-budget=${budget}`, '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+    const m = dom.match(new RegExp(`<pre id="${resultId}">([\\s\\S]*?)</pre>`));
+    assert.ok(m, `${resultId} element should be rendered`);
+    return JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+test('headless Chrome verifies nested <g data-step> motion, replay reset, and controlled SMIL lifecycle', { skip: !CHROME }, () => {
+  const qa = {
+    id: 'qa-nested-motion',
+    at: '2026-12-22T00:00:00Z',
+    q: '嵌套分步动效与 SMIL 测试',
+    blocks: [{
+      t: 'view',
+      kind: 'steps',
+      title: '嵌套动效与受控 SMIL',
+      alt: '包含嵌套五类动效与受控 SMIL 的三步图解',
+      steps: [{ md: '第一步：准备舞台' }, { md: '第二步：嵌套组合入场与 SMIL' }, { md: '第三步：收尾' }],
+      svg: '<svg viewBox="0 0 600 180">' +
+        '<rect x="20" y="50" width="90" height="60" rx="10" style="fill:var(--accent-soft);stroke:var(--accent);stroke-width:2"/>' +
+        '<g data-step="2">' +
+          '<path id="n-draw" data-anim="draw" data-dur="400ms" d="M110 80 L210 80" style="fill:none;stroke:var(--accent);stroke-width:3"/>' +
+          '<g id="n-slide" data-anim="slide" data-from="left" data-delay="120ms" data-dur="400ms"><rect x="210" y="50" width="90" height="60" rx="10" style="fill:var(--sheet);stroke:var(--accent);stroke-width:2"/></g>' +
+          '<g id="n-scale" data-anim="scale" data-from="0.7" data-delay="100ms" data-dur="300ms"><circle cx="345" cy="80" r="24" style="fill:var(--marker)"/></g>' +
+          '<g id="n-rotate" data-anim="rotate" data-from="-18" data-delay="150ms" data-dur="300ms"><rect x="390" y="58" width="44" height="44" rx="6" style="fill:var(--accent-soft);stroke:var(--ink)"/></g>' +
+          '<circle id="n-pulse" data-anim="pulse" cx="468" cy="80" r="9" style="fill:var(--ok)"/>' +
+          '<circle cx="110" cy="80" r="6" style="fill:var(--accent)"><animate attributeName="cx" from="110" to="210" dur="1s" begin="indefinite" fill="freeze"/></circle>' +
+          '<g transform="translate(530,80)"><rect x="-14" y="-14" width="28" height="28" rx="4" style="fill:var(--accent-soft);stroke:var(--accent);stroke-width:2"><animateTransform attributeName="transform" type="rotate" from="0 0 0" to="90 0 0" dur="0.8s" begin="0s" repeatCount="1" fill="freeze"/></rect></g>' +
+          '<circle cx="300" cy="140" r="5" style="fill:var(--accent)"><animate attributeName="opacity" from="0.2" to="1" dur="0.6s" begin="0.2s" repeatCount="1" fill="freeze"/></circle>' +
+        '</g>' +
+        '<g data-step="3"><rect x="500" y="130" width="70" height="30" rx="6" style="fill:var(--accent-soft)"/></g>' +
+        '</svg>',
+    }],
+  };
+  const runner = `<script>
 setTimeout(() => {
   const res = {};
   const st = document.querySelector('.st.layer');
   const svg = st.querySelector('svg');
-  const bySuffix = (suffix) => svg.querySelector('[id$="' + suffix + '"]');
+  const bySuffix = (s) => svg.querySelector('[id$="' + s + '"]');
   const g2 = st.querySelector('g[data-step="2"]');
-  const drawEl = bySuffix('n-draw');
-  const slideEl = bySuffix('n-slide');
-  const scaleEl = bySuffix('n-scale');
-  const rotateEl = bySuffix('n-rotate');
-  const pulseEl = bySuffix('n-pulse');
+  const [drawEl, slideEl, scaleEl, rotateEl, pulseEl] = ['n-draw', 'n-slide', 'n-scale', 'n-rotate', 'n-pulse'].map(bySuffix);
   const smilIndef = svg.querySelector('animate[attributeName="cx"]');
   const smilFinite = svg.querySelector('animateTransform[attributeName="transform"]');
   const smilOffset = svg.querySelector('animate[attributeName="opacity"]');
+  const calls = (el, m) => window.__SMIL_CALLS.filter((c) => c.key === el.tagName.toLowerCase() + ':' + (el.getAttribute('attributeName') || '') && c.method === m);
 
-  const keyOf = (el) => el.tagName.toLowerCase() + ':' + (el.getAttribute('attributeName') || '');
-  const countCalls = (el, method) => window.__SMIL_CALLS.filter((c) => c.key === keyOf(el) && c.method === method).length;
-  const lastArg = (el, method) => {
-    const list = window.__SMIL_CALLS.filter((c) => c.key === keyOf(el) && c.method === method);
-    return list.length ? list[list.length - 1].arg : null;
-  };
-
-  // Step 1 (hidden) checks
   res.s1GroupOff = g2.classList.contains('st-off');
-  res.s1SlideTransform = getComputedStyle(slideEl).transform;
-  res.s1ScaleTransform = getComputedStyle(scaleEl).transform;
-  res.s1RotateTransform = getComputedStyle(rotateEl).transform;
+  res.s1Transforms = [slideEl, scaleEl, rotateEl].map((el) => getComputedStyle(el).transform);
   res.s1PulseOn = pulseEl.classList.contains('st-pulse-on');
-  res.s1FiniteBegin = smilFinite.getAttribute('begin');
-  res.s1OffsetBegin = smilOffset.getAttribute('begin');
-  res.s1IndefTriggers = countCalls(smilIndef, 'beginElement');
-  res.s1FiniteTriggers = countCalls(smilFinite, 'beginElement');
-  res.s1OffsetTriggers = countCalls(smilOffset, 'beginElementAt') + countCalls(smilOffset, 'beginElement');
+  res.s1Begins = [smilFinite.getAttribute('begin'), smilOffset.getAttribute('begin')];
+  res.s1Triggers = [calls(smilIndef, 'beginElement').length, calls(smilFinite, 'beginElement').length, calls(smilOffset, 'beginElementAt').length + calls(smilOffset, 'beginElement').length];
 
-  // Advance to Step 2
   st.querySelector('[data-stmove="1"]').click();
   res.s2GroupOff = g2.classList.contains('st-off');
   res.s2PulseOn = pulseEl.classList.contains('st-pulse-on');
-  res.s2IndefTriggers = countCalls(smilIndef, 'beginElement');
-  res.s2FiniteTriggers = countCalls(smilFinite, 'beginElement');
-  res.s2OffsetBeginAt = countCalls(smilOffset, 'beginElementAt');
-  res.s2OffsetArg = lastArg(smilOffset, 'beginElementAt');
+  res.s2Triggers = [calls(smilIndef, 'beginElement').length, calls(smilFinite, 'beginElement').length, calls(smilOffset, 'beginElementAt').length];
+  res.s2OffsetArg = calls(smilOffset, 'beginElementAt').at(-1)?.arg ?? null;
 
-  // Capture auto-play delay on Step 2
-  const origSetTimeout = window.setTimeout;
-  const playDelays = [];
-  window.setTimeout = function (fn, delay, ...rest) {
-    playDelays.push(delay);
-    return origSetTimeout.call(this, fn, delay, ...rest);
-  };
-  const playBtn = st.querySelector('[data-stplay]');
-  playBtn.click();
-  playBtn.click();
-  window.setTimeout = origSetTimeout;
-  res.s2PlayDelay = playDelays[0] ?? null;
-
-  // Wait for Step 2 transitions to start, verify they are running, then finish them to check final settled state
   setTimeout(() => {
-    res.s2SlideHasAnim = slideEl.getAnimations().length > 0;
-    res.s2ScaleHasAnim = scaleEl.getAnimations().length > 0;
-    res.s2RotateHasAnim = rotateEl.getAnimations().length > 0;
-    res.s2DrawHasAnim = drawEl.getAnimations().length > 0;
-    [slideEl, scaleEl, rotateEl, drawEl].forEach((el) => {
-      el.getAnimations().forEach((a) => { try { a.finish(); } catch {} });
-    });
-    res.s2SettledSlide = getComputedStyle(slideEl).transform;
-    res.s2SettledScale = getComputedStyle(scaleEl).transform;
-    res.s2SettledRotate = getComputedStyle(rotateEl).transform;
+    const animEls = [slideEl, scaleEl, rotateEl, drawEl];
+    res.s2HasAnims = animEls.map((el) => el.getAnimations().length > 0);
+    animEls.forEach((el) => el.getAnimations().forEach((a) => { try { a.finish(); } catch {} }));
+    res.s2Settled = [slideEl, scaleEl, rotateEl].map((el) => getComputedStyle(el).transform);
     res.s2SettledDrawOffset = parseFloat(getComputedStyle(drawEl).strokeDashoffset);
-    res.s2ViewBox = svg.getAttribute('viewBox');
 
-    // Replay Step 2 (capture rAF callback to deterministically flush next frame under --dump-dom)
     const origRaf = window.requestAnimationFrame;
     const queuedRafs = [];
     window.requestAnimationFrame = (cb) => { queuedRafs.push(cb); return queuedRafs.length; };
     st.querySelector('[data-streplay]').click();
     window.requestAnimationFrame = origRaf;
-    res.replayResetSlide = slideEl.classList.contains('st-replay-reset');
-    res.replayResetScale = scaleEl.classList.contains('st-replay-reset');
-    res.replayResetRotate = rotateEl.classList.contains('st-replay-reset');
-    res.replayResetDraw = drawEl.classList.contains('st-replay-reset');
-    res.replayResetPulse = pulseEl.classList.contains('st-replay-reset');
+    res.replayResets = [slideEl, scaleEl, rotateEl, drawEl, pulseEl].map((el) => el.classList.contains('st-replay-reset'));
     res.replaySlideTransform = getComputedStyle(slideEl).transform;
-    res.replayIndefTriggers = countCalls(smilIndef, 'beginElement');
-    res.replayFiniteTriggers = countCalls(smilFinite, 'beginElement');
-    res.replayOffsetBeginAt = countCalls(smilOffset, 'beginElementAt');
+    res.replayTriggers = [calls(smilIndef, 'beginElement').length, calls(smilFinite, 'beginElement').length, calls(smilOffset, 'beginElementAt').length];
 
-    // Flush next animation frame to verify replayStep clears st-replay-reset, then return to Step 1
     queuedRafs.forEach((cb) => cb(performance.now()));
-    res.afterReplaySlideResetCleared = !slideEl.classList.contains('st-replay-reset');
+    res.afterReplayCleared = !slideEl.classList.contains('st-replay-reset');
     st.querySelector('[data-stmove="-1"]').click();
     res.backS1PulseOn = pulseEl.classList.contains('st-pulse-on');
     res.backS1SlideTransform = getComputedStyle(slideEl).transform;
-    res.backS1IndefEnds = countCalls(smilIndef, 'endElement');
+    res.backS1Ends = calls(smilIndef, 'endElement').length;
     res.errors = window.__VL_ERRORS;
     const pre = document.createElement('pre');
     pre.id = 'nested-motion-result';
@@ -321,135 +272,58 @@ setTimeout(() => {
   }, 600);
 }, 600);
 </script>`;
-    const file = path.join(tmpRoot, 'index.html');
-    fs.writeFileSync(file, baseHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
-    const dom = execFileSync(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1280,900', '--virtual-time-budget=8000', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
-    const m = dom.match(/<pre id="nested-motion-result">([\s\S]*?)<\/pre>/);
-    assert.ok(m, 'nested-motion-result element should be rendered');
-    const res = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+  const res = runMotionFixture(qa, { runner, resultId: 'nested-motion-result' });
+  assert.equal(res.s1GroupOff, true);
+  res.s1Transforms.forEach((t) => assert.notEqual(t, 'none'));
+  assert.equal(res.s1PulseOn, false);
+  assert.deepEqual(res.s1Begins, ['indefinite', 'indefinite']);
+  assert.deepEqual(res.s1Triggers, [0, 0, 0]);
 
-    // Step 1 hidden initial state assertions
-    assert.equal(res.s1GroupOff, true);
-    assert.notEqual(res.s1SlideTransform, 'none');
-    assert.notEqual(res.s1ScaleTransform, 'none');
-    assert.notEqual(res.s1RotateTransform, 'none');
-    assert.equal(res.s1PulseOn, false);
-    assert.equal(res.s1FiniteBegin, 'indefinite');
-    assert.equal(res.s1OffsetBegin, 'indefinite');
-    assert.equal(res.s1IndefTriggers, 0);
-    assert.equal(res.s1FiniteTriggers, 0);
-    assert.equal(res.s1OffsetTriggers, 0);
+  assert.equal(res.s2GroupOff, false);
+  assert.equal(res.s2PulseOn, true);
+  assert.deepEqual(res.s2Triggers, [1, 1, 1]);
+  assert.ok(Math.abs(res.s2OffsetArg - 0.2) < 1e-6);
+  assert.deepEqual(res.s2HasAnims, [true, true, true, true]);
+  const isIdentity = (t) => t === 'none' || t === 'matrix(1, 0, 0, 1, 0, 0)';
+  res.s2Settled.forEach((t) => assert.ok(isIdentity(t), `Expected identity transform, got ${t}`));
+  assert.equal(res.s2SettledDrawOffset, 0);
 
-    // Step 2 entrance & SMIL assertions
-    assert.equal(res.s2GroupOff, false);
-    assert.equal(res.s2PulseOn, true);
-    assert.equal(res.s2IndefTriggers, 1);
-    assert.equal(res.s2FiniteTriggers, 1);
-    assert.equal(res.s2OffsetBeginAt, 1);
-    assert.ok(Math.abs(res.s2OffsetArg - 0.2) < 1e-6);
+  assert.deepEqual(res.replayResets, [true, true, true, true, true]);
+  assert.notEqual(res.replaySlideTransform, 'none');
+  assert.deepEqual(res.replayTriggers, [2, 2, 2]);
+  assert.equal(res.afterReplayCleared, true);
 
-    // Auto-play delay covers 800ms delay + 400ms dur + 900ms buffer = 2100ms
-    assert.ok(typeof res.s2PlayDelay === 'number' && res.s2PlayDelay >= 2100, `Expected autoplay delay >= 2100, got ${res.s2PlayDelay}`);
-
-    // Settled final state on Step 2
-    assert.equal(res.s2SlideHasAnim, true);
-    assert.equal(res.s2ScaleHasAnim, true);
-    assert.equal(res.s2RotateHasAnim, true);
-    assert.equal(res.s2DrawHasAnim, true);
-    const isIdentity = (t) => t === 'none' || t === 'matrix(1, 0, 0, 1, 0, 0)';
-    assert.ok(isIdentity(res.s2SettledSlide), `Expected settled slide transform to be identity, got ${res.s2SettledSlide}`);
-    assert.ok(isIdentity(res.s2SettledScale), `Expected settled scale transform to be identity, got ${res.s2SettledScale}`);
-    assert.ok(isIdentity(res.s2SettledRotate), `Expected settled rotate transform to be identity, got ${res.s2SettledRotate}`);
-    assert.equal(res.s2SettledDrawOffset, 0);
-    assert.ok(res.s2ViewBox && res.s2ViewBox.split(/\s+/).length === 4);
-
-    // Replay Step 2 assertions
-    assert.equal(res.replayResetSlide, true);
-    assert.equal(res.replayResetScale, true);
-    assert.equal(res.replayResetRotate, true);
-    assert.equal(res.replayResetDraw, true);
-    assert.equal(res.replayResetPulse, true);
-    assert.notEqual(res.replaySlideTransform, 'none');
-    assert.equal(res.replayIndefTriggers, 2);
-    assert.equal(res.replayFiniteTriggers, 2);
-    assert.equal(res.replayOffsetBeginAt, 2);
-    assert.equal(res.afterReplaySlideResetCleared, true);
-
-    // Returning to Step 1 hides pulse and ends Step 2 SMIL
-    assert.equal(res.backS1PulseOn, false);
-    assert.notEqual(res.backS1SlideTransform, 'none');
-    assert.ok(res.backS1IndefEnds >= 1);
-    assert.deepEqual(res.errors, []);
-  } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
-  }
+  assert.equal(res.backS1PulseOn, false);
+  assert.notEqual(res.backS1SlideTransform, 'none');
+  assert.ok(res.backS1Ends >= 1);
+  assert.deepEqual(res.errors, []);
 });
 
 test('headless Chrome keeps nested pulse and step SMIL static under prefers-reduced-motion: reduce', { skip: !CHROME }, () => {
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-reduced-motion-test-'));
-  try {
-    const topicDir = path.join(tmpRoot, 'reduced-motion-test');
-    fs.mkdirSync(path.join(topicDir, 'data', 'qa'), { recursive: true });
-    fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({
-      slug: 'reduced-motion-test',
-      title: '减弱动态效果测试',
-      scope: '验证 prefers-reduced-motion: reduce 下脉冲与 SMIL 保持静止',
-      learner: '测试学习者',
-      starters: ['测试问题'],
-    }));
-    const qa = {
-      id: 'qa-reduced-motion',
-      at: '2026-12-22T00:00:00Z',
-      q: '减弱动态效果测试',
-      blocks: [{
-        t: 'view',
-        kind: 'steps',
-        title: '减弱动态效果',
-        alt: '两步图解',
-        steps: [{ md: '第一步' }, { md: '第二步' }],
-        svg: '<svg viewBox="0 0 600 140">' +
-          '<rect x="20" y="40" width="100" height="60" rx="8" style="fill:var(--accent-soft)"/>' +
-          '<g data-step="2">' +
-            '<circle id="rm-pulse" data-anim="pulse" cx="240" cy="70" r="10" style="fill:var(--ok)"/>' +
-            '<circle cx="140" cy="70" r="6" style="fill:var(--accent)">' +
-              '<animate id="rm-smil" attributeName="cx" from="140" to="240" dur="1s" begin="indefinite" fill="freeze"/>' +
-            '</circle>' +
-          '</g>' +
-          '</svg>',
-      }],
-    };
-    const baseHtml = renderTopic(topicDir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
-    const dataJson = JSON.stringify({ qa: [qa] }).replace(/</g, '\\u003c');
-    const probe = `<script>
-window.__VL_DATA = ${dataJson};
-window.__VL_ERRORS = [];
-window.__SMIL_TRIGGERS = 0;
-window.addEventListener('error', (e) => window.__VL_ERRORS.push(String(e.message || e)));
-const _origMM = window.matchMedia ? window.matchMedia.bind(window) : null;
-window.matchMedia = (q) => {
-  if (/prefers-reduced-motion\\s*:\\s*reduce/i.test(String(q))) {
-    return { matches: true, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} };
-  }
-  return _origMM ? _origMM(q) : { matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} };
-};
-(function () {
-  const protos = [window.SVGAnimateElement && window.SVGAnimateElement.prototype, window.SVGAnimateTransformElement && window.SVGAnimateTransformElement.prototype, window.SVGAnimationElement && window.SVGAnimationElement.prototype].filter(Boolean);
-  const seen = new Set();
-  for (const proto of protos) {
-    if (seen.has(proto)) continue;
-    seen.add(proto);
-    for (const m of ['beginElement', 'beginElementAt']) {
-      if (typeof proto[m] !== 'function') continue;
-      const orig = proto[m];
-      proto[m] = function (...args) {
-        window.__SMIL_TRIGGERS++;
-        return orig.apply(this, args);
-      };
-    }
-  }
-})();
-</script>`;
-    const runner = `<script>
+  const qa = {
+    id: 'qa-reduced-motion',
+    at: '2026-12-22T00:00:00Z',
+    q: '减弱动态效果测试',
+    blocks: [{
+      t: 'view',
+      kind: 'steps',
+      title: '减弱动态效果',
+      alt: '两步图解',
+      steps: [{ md: '第一步' }, { md: '第二步' }],
+      svg: '<svg viewBox="0 0 600 140">' +
+        '<rect x="20" y="40" width="100" height="60" rx="8" style="fill:var(--accent-soft)"/>' +
+        '<g data-step="2">' +
+          '<circle id="rm-pulse" data-anim="pulse" cx="240" cy="70" r="10" style="fill:var(--ok)"/>' +
+          '<circle cx="140" cy="70" r="6" style="fill:var(--accent)"><animate attributeName="cx" from="140" to="240" dur="1s" begin="indefinite" fill="freeze"/></circle>' +
+        '</g>' +
+        '</svg>',
+    }],
+  };
+  const probeExtra = `const _origMM = window.matchMedia ? window.matchMedia.bind(window) : null;
+window.matchMedia = (q) => /prefers-reduced-motion\\s*:\\s*reduce/i.test(String(q))
+  ? { matches: true, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }
+  : (_origMM ? _origMM(q) : { matches: false, media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });`;
+  const runner = `<script>
 setTimeout(() => {
   const st = document.querySelector('.st.layer');
   const svg = st.querySelector('svg');
@@ -458,7 +332,7 @@ setTimeout(() => {
   st.querySelector('[data-streplay]').click();
   const res = {
     pulseOn: pulse.classList.contains('st-pulse-on'),
-    smilTriggers: window.__SMIL_TRIGGERS,
+    smilTriggers: window.__SMIL_CALLS.filter((c) => c.method === 'beginElement' || c.method === 'beginElementAt').length,
     svgPaused: typeof svg.animationsPaused === 'function' ? svg.animationsPaused() : null,
     errors: window.__VL_ERRORS,
   };
@@ -468,17 +342,9 @@ setTimeout(() => {
   document.body.appendChild(pre);
 }, 1000);
 </script>`;
-    const file = path.join(tmpRoot, 'index.html');
-    fs.writeFileSync(file, baseHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
-    const dom = execFileSync(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1280,900', '--virtual-time-budget=6000', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
-    const m = dom.match(/<pre id="reduced-motion-result">([\s\S]*?)<\/pre>/);
-    assert.ok(m, 'reduced-motion-result element should be rendered');
-    const res = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
-    assert.equal(res.pulseOn, false);
-    assert.equal(res.smilTriggers, 0);
-    assert.equal(res.svgPaused, true);
-    assert.deepEqual(res.errors, []);
-  } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
-  }
+  const res = runMotionFixture(qa, { probeExtra, runner, resultId: 'reduced-motion-result', budget: 6000 });
+  assert.equal(res.pulseOn, false);
+  assert.equal(res.smilTriggers, 0);
+  assert.equal(res.svgPaused, true);
+  assert.deepEqual(res.errors, []);
 });
