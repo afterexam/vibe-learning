@@ -671,6 +671,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .st.st-instant .st-pic [data-motion],
 .st.st-instant .st-pic [data-focus],
 .st.st-instant .st-pic .st-draw,
+.st.st-measure .st-pic [data-step]:not(.st-off),
+.st.st-measure .st-pic [data-say]:not(.st-off),
+.st.st-measure .st-pic [data-anim]:not(.st-off),
+.st.st-measure .st-pic [data-motion]:not(.st-off),
+.st.st-measure .st-pic [data-focus]:not(.st-off),
+.st.st-measure .st-pic .st-draw:not(.st-off),
 .st-pic .st-replay-reset * {
   transition: none !important;
   animation: none !important;
@@ -1436,6 +1442,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     return moved;
   }
+  function resetSvgViewBox(svg) {
+    if (!svg || !svg.dataset || svg.dataset.origViewBox === undefined) return;
+    svg.setAttribute('viewBox', svg.dataset.origViewBox);
+    const vb = parseViewBox(svg);
+    if (vb) svg.style.maxWidth = vb[2] + 'px';
+  }
   // 图形或公式超出声明的 viewBox 时，自动加一点留白扩开 viewBox，不让边界把图切掉
   function fitSvgViewBox(svg) {
     if (!svgVisible(svg)) return;
@@ -1467,6 +1479,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const nw = nx2 - nx1;
     const nh = ny2 - ny1;
     if (nw > 0 && nh > 0) {
+      if (svg.dataset.origViewBox === undefined) svg.dataset.origViewBox = svg.getAttribute('viewBox') || '';
       svg.setAttribute('viewBox', nx1 + ' ' + ny1 + ' ' + nw + ' ' + nh);
       svg.style.maxWidth = nw + 'px';
     }
@@ -1496,6 +1509,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       enforceSvgMinWidth(svg);
       return;
     }
+    resetSvgViewBox(svg);
     resetTextNudges(svg);
     resolveTextCollisions(svg);
     fitSvgViewBox(svg);
@@ -3732,6 +3746,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!(opts && opts.keepPlay)) stopPlay(st);
     const frames = st.querySelectorAll('.st-frame');
     k = Math.max(0, Math.min(frames.length - 1, k));
+    st.querySelectorAll('.st-replay-reset').forEach((el) => el.classList.remove('st-replay-reset'));
+    const seq = String((+st.dataset.stepSeq || 0) + 1);
+    st.dataset.stepSeq = seq;
+    const wasOff = new Set(st.querySelectorAll('.st-pic [data-step].st-off, .st-pic [data-say].st-off'));
     if (quiet) st.classList.add('st-instant');
     prepMotion(st);
     frames.forEach((f, i) => f.classList.toggle('on', i === k));
@@ -3788,8 +3806,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       el.classList.toggle('st-pulse-on', active);
     });
     const stepSvgs = [...st.querySelectorAll('.st-pic .dw > svg, .st-frame.on .dw > svg')];
+    const hasHiddenSvg = stepSvgs.some((svg) => !svgVisible(svg));
+    const hasVisibleSvg = stepSvgs.length === 0 || stepSvgs.some(svgVisible);
     const settleStepSvgs = () => {
-      stepSvgs.forEach(resetTextNudges);
+      stepSvgs.forEach((svg) => {
+        resetSvgViewBox(svg);
+        resetTextNudges(svg);
+      });
       hideCoveredSteps(st, k);
       hideCoveredSays(st, k);
       stepSvgs.forEach((svg) => {
@@ -3798,9 +3821,44 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         enforceSvgMinWidth(svg);
       });
     };
-    settleStepSvgs();
-    if (quiet) { void st.offsetWidth; st.classList.remove('st-instant'); }
-    requestAnimationFrame(() => { if (stepOf(st) === k) { prepMotion(st); settleStepSvgs(); } }); // 刚画进页面时量不到位置，下一帧再量一次
+    if (quiet) {
+      settleStepSvgs();
+      void st.offsetWidth;
+      st.classList.remove('st-instant');
+    } else {
+      st.classList.add('st-measure');
+      void st.offsetWidth;
+      settleStepSvgs();
+      const entering = !reducedMotion() && hasVisibleSvg
+        ? [...wasOff].filter((el) => !el.classList.contains('st-off'))
+        : [];
+      if (entering.length) {
+        entering.forEach((el) => el.classList.add('st-replay-reset'));
+        st.classList.remove('st-measure');
+        void st.offsetWidth;
+        let cleared = false;
+        const clearReset = () => {
+          if (cleared) return;
+          cleared = true;
+          if (st.dataset.stepSeq !== seq || stepOf(st) !== k) return;
+          entering.forEach((el) => el.classList.remove('st-replay-reset'));
+        };
+        requestAnimationFrame(clearReset);
+        setTimeout(clearReset, 34);
+      } else {
+        st.classList.remove('st-measure');
+      }
+    }
+    if (quiet || hasHiddenSvg) {
+      requestAnimationFrame(() => {
+        if (st.dataset.stepSeq !== seq || stepOf(st) !== k) return;
+        prepMotion(st);
+        st.classList.add('st-measure');
+        void st.offsetWidth;
+        settleStepSvgs();
+        st.classList.remove('st-measure');
+      });
+    }
     if (st.dataset.key) S.stepAt[st.dataset.key] = k;
     if (!quiet) layoutRail();
   }

@@ -144,3 +144,91 @@ setTimeout(() => {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('headless Chrome measures static resting state on interactive step change and restores original viewBox', { skip: !CHROME }, () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-step-measure-test-'));
+  try {
+    const topicDir = path.join(tmpRoot, 'step-measure-test');
+    fs.mkdirSync(path.join(topicDir, 'data', 'qa'), { recursive: true });
+    fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({
+      slug: 'step-measure-test',
+      title: '静止态测量测试',
+      scope: '测试翻页静止态快照测量与原始 viewBox 恢复',
+      learner: '测试学习者',
+      starters: ['测试问题'],
+    }));
+    const qa = {
+      id: 'qa-step-measure',
+      at: '2026-12-22T00:00:00Z',
+      q: '静止态测量测试',
+      blocks: [{
+        t: 'view',
+        kind: 'steps',
+        title: '静止态测量',
+        alt: '三步滑入与恢复测试',
+        steps: [{ md: '第一步' }, { md: '第二步' }, { md: '第三步' }],
+        svg: '<svg viewBox="0 0 400 120">' +
+          '<text x="20" y="24" font-size="14" style="fill:var(--ink)">顶部标题</text>' +
+          '<text data-step="2" data-anim="slide" data-from="0,-78" data-delay="300ms" x="20" y="102" font-size="14" style="fill:var(--accent)">延迟滑入说明</text>' +
+          '<rect data-step="2" data-anim="slide" data-from="right" x="340" y="40" width="50" height="40" rx="6" style="fill:var(--accent-soft)"/>' +
+          '<rect data-step="3" x="380" y="40" width="40" height="40" rx="6" style="fill:var(--marker)"/>' +
+          '</svg>',
+      }],
+    };
+    const baseHtml = renderTopic(topicDir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
+    const dataJson = JSON.stringify({ qa: [qa] }).replace(/</g, '\\u003c');
+    const probe = `<script>window.__VL_DATA = ${dataJson}; window.__VL_ERRORS = []; window.addEventListener('error', (e) => window.__VL_ERRORS.push(String(e.message || e)));</script>`;
+    const runner = `<script>
+setTimeout(() => {
+  const res = {};
+  const st = document.querySelector('.st.layer');
+  const svg = st.querySelector('svg');
+  const slideText = st.querySelector('text[data-step="2"]');
+  const slideRect = st.querySelector('rect[data-step="2"]');
+  res.s1ViewBox = svg.getAttribute('viewBox');
+  // 交互点击下一步进入第二步（触发 data-from="0,-78" data-delay="300ms" 与 data-from="right"）
+  st.querySelector('[data-stmove="1"]').click();
+  res.s2SyncReplayReset = slideText.classList.contains('st-replay-reset');
+  setTimeout(() => {
+    res.s2ViewBox = svg.getAttribute('viewBox');
+    res.s2TextTransform = slideText.getAttribute('transform') || '';
+    res.s2ReplayCleared = !slideText.classList.contains('st-replay-reset') && !slideRect.classList.contains('st-replay-reset');
+    // 进入第三步：真实超界元素应扩开 viewBox
+    st.querySelector('[data-stmove="1"]').click();
+    res.s3ViewBox = svg.getAttribute('viewBox');
+    // 快速连点翻回第一步，校验原始 viewBox 恢复且无残留 .st-replay-reset
+    st.querySelector('[data-stmove="-1"]').click();
+    st.querySelector('[data-stgo="0"]').click();
+    setTimeout(() => {
+      res.backToS1ViewBox = svg.getAttribute('viewBox');
+      res.backToS1TextTransform = slideText.getAttribute('transform') || '';
+      res.leftoverReplayReset = st.querySelectorAll('.st-replay-reset').length;
+      res.errors = window.__VL_ERRORS;
+      const pre = document.createElement('pre');
+      pre.id = 'measure-result';
+      pre.textContent = JSON.stringify(res);
+      document.body.appendChild(pre);
+    }, 300);
+  }, 1200);
+}, 800);
+</script>`;
+    const file = path.join(tmpRoot, 'index.html');
+    fs.writeFileSync(file, baseHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
+    const dom = execFileSync(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1280,900', '--virtual-time-budget=6000', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+    const m = dom.match(/<pre id="measure-result">([\s\S]*?)<\/pre>/);
+    assert.ok(m, 'measure-result element should be rendered');
+    const res = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+    assert.equal(res.s1ViewBox, '0 0 400 120');
+    assert.equal(res.s2SyncReplayReset, true);
+    assert.equal(res.s2ViewBox, '0 0 400 120');
+    assert.equal(res.s2TextTransform, '');
+    assert.equal(res.s2ReplayCleared, true);
+    assert.notEqual(res.s3ViewBox, '0 0 400 120');
+    assert.equal(res.backToS1ViewBox, '0 0 400 120');
+    assert.equal(res.backToS1TextTransform, '');
+    assert.equal(res.leftoverReplayReset, 0);
+    assert.deepEqual(res.errors, []);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
