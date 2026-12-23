@@ -19,7 +19,7 @@ import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopic, codeRev, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
-import { fixEscapes, validateAnswer, validateBlocks, appendTelemetry, summarizeTelemetry } from './visual-validator.mjs';
+import { SVG_POLICY, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, summarizeTelemetry } from './visual-validator.mjs';
 import { repairAnswer } from './answer-repair.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, crumb, inRequest, routeOf, count, head, tail, hostOf } from './sentry.mjs';
 
@@ -283,6 +283,13 @@ async function handle(req, res) {
       return customSubmit(req, res, dir);
     case 'GET telemetry':
       return json(res, 200, summarizeTelemetry(dir));
+    case 'POST telemetry': {
+      const body = await readBody(req, res);
+      if (body === undefined) return;
+      if (!body || typeof body !== 'object') return json(res, 400, { error: 'telemetry' });
+      const rec = appendSvgStripTelemetry(dir, body);
+      return json(res, 200, { ok: true, recorded: !!rec });
+    }
     case 'GET files':
       return json(res, 200, { files: listFiles(dir) });
     case 'GET file': {
@@ -423,7 +430,7 @@ async function homePage(course) {
     fsp.readFile(path.join(HERE, 'home.html'), 'utf8'),
     getHomeSnapshot(),
   ]);
-  return tpl.replace('__HOME_JSON__', () => embed({ ...snap.data, ...(course ? { course } : {}) }));
+  return tpl.replace('__HOME_JSON__', () => embed({ ...snap.data, svgPolicy: SVG_POLICY, ...(course ? { course } : {}) }));
 }
 
 // ---------- 开新项目 ----------

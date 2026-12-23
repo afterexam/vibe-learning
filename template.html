@@ -558,19 +558,24 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .st-pic [data-step],
 .st-pic [data-anim],
 .st-pic [data-motion],
-.st-pic [data-focus] {
+.st-pic [data-focus],
+.dw [data-anim],
+.dw [data-motion] {
   transition: opacity var(--st-dur, .38s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
               transform var(--st-dur, .38s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
               filter .28s ease,
               visibility 0s linear 0s;
 }
 .st-pic [data-anim],
-.st-pic [data-motion] {
+.st-pic [data-motion],
+.dw [data-anim],
+.dw [data-motion] {
   transform-box: fill-box;
   transform-origin: center;
   will-change: transform, opacity;
 }
-.st-pic .st-draw {
+.st-pic .st-draw,
+.dw .st-draw {
   stroke-dasharray: var(--st-len);
   stroke-dashoffset: 0;
   transition: opacity var(--st-dur, .55s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
@@ -583,8 +588,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.06); }
 }
-.st-pic .st-pulse-on:not(.st-off) { animation: st-pulse var(--st-dur, 1.4s) ease-in-out var(--st-delay, 0s) 2; }
-.st-pic .st-off {
+.st-pic .st-pulse-on:not(.st-off),
+.dw .st-pulse-on:not(.st-off) { animation: st-pulse var(--st-dur, 1.4s) ease-in-out var(--st-delay, 0s) 2; }
+.st-pic .st-off,
+.dw .st-off {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -595,7 +602,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .st-pic .st-draw.st-off,
 .st-pic .st-off .st-draw,
 .st-pic .st-draw.st-replay-reset,
-.st-pic .st-replay-reset .st-draw {
+.st-pic .st-replay-reset .st-draw,
+.dw .st-draw.st-off,
+.dw .st-off .st-draw,
+.dw .st-draw.st-replay-reset,
+.dw .st-replay-reset .st-draw {
   stroke-dashoffset: var(--st-len);
   transition: opacity var(--st-exit, .22s) ease,
               stroke-dashoffset var(--st-exit, .22s) ease,
@@ -604,22 +615,35 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .st-pic [data-anim="slide"].st-off,
 .st-pic [data-motion="slide"].st-off,
 .st-pic [data-anim="slide"].st-replay-reset,
-.st-pic [data-motion="slide"].st-replay-reset {
+.st-pic [data-motion="slide"].st-replay-reset,
+.dw [data-anim="slide"].st-off,
+.dw [data-motion="slide"].st-off,
+.dw [data-anim="slide"].st-replay-reset,
+.dw [data-motion="slide"].st-replay-reset {
   transform: translate3d(var(--st-dx, 0px), var(--st-dy, 18px), 0);
 }
 .st-pic [data-anim="scale"].st-off,
 .st-pic [data-motion="scale"].st-off,
 .st-pic [data-anim="scale"].st-replay-reset,
-.st-pic [data-motion="scale"].st-replay-reset {
+.st-pic [data-motion="scale"].st-replay-reset,
+.dw [data-anim="scale"].st-off,
+.dw [data-motion="scale"].st-off,
+.dw [data-anim="scale"].st-replay-reset,
+.dw [data-motion="scale"].st-replay-reset {
   transform: scale(var(--st-scale, .84));
 }
 .st-pic [data-anim="rotate"].st-off,
 .st-pic [data-motion="rotate"].st-off,
 .st-pic [data-anim="rotate"].st-replay-reset,
-.st-pic [data-motion="rotate"].st-replay-reset {
+.st-pic [data-motion="rotate"].st-replay-reset,
+.dw [data-anim="rotate"].st-off,
+.dw [data-motion="rotate"].st-off,
+.dw [data-anim="rotate"].st-replay-reset,
+.dw [data-motion="rotate"].st-replay-reset {
   transform: rotate(var(--st-rot, -12deg));
 }
 .st-pic .st-replay-reset,
+.dw .st-replay-reset,
 .st-frame.st-replay-reset {
   opacity: 0 !important;
   transition: none !important;
@@ -730,6 +754,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 <script src="/_vendor/vl-custom-api.js"></script>
 <script type="application/json" id="topic-data">__TOPIC_JSON__</script>
 <script type="application/json" id="spec-data">__SPEC_JSON__</script>
+<script type="application/json" id="svg-policy-data">__SVG_POLICY_JSON__</script>
 <script>
 (() => {
   'use strict';
@@ -808,16 +833,104 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   };
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
+  const XHTML_NS = 'http://www.w3.org/1999/xhtml';
+  const SVG_POLICY = (() => {
+    try {
+      const el = $('svg-policy-data');
+      if (el && el.textContent && el.textContent.trim().startsWith('{')) return JSON.parse(el.textContent);
+    } catch { /* fallback below */ }
+    return {
+      forbidTags: ['style', 'image', 'foreignObject', 'a', 'script', 'iframe', 'use', 'set', 'discard', 'mpath', 'animateMotion', 'animateColor'],
+      smilTags: ['animate', 'animateTransform'],
+      addTags: ['animate'],
+      smilAttrs: ['attributeName', 'type', 'from', 'to', 'values', 'dur', 'begin', 'repeatCount', 'keyTimes', 'calcMode', 'fill'],
+      addAttrs: ['from', 'to', 'calcMode'],
+      allowedAttributeNames: ['opacity', 'fill-opacity', 'stroke-opacity', 'transform', 'stroke-dashoffset', 'stroke-width', 'cx', 'cy', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'r', 'rx', 'ry', 'width', 'height', 'fill', 'stroke', 'd', 'points'],
+      allowedTransformTypes: ['translate', 'scale', 'rotate', 'skewX', 'skewY'],
+      allowedSmilFills: ['freeze', 'remove'],
+      allowedCalcModes: ['discrete', 'linear', 'paced', 'spline'],
+      allowedDataAnims: ['draw', 'slide', 'scale', 'rotate', 'pulse'],
+      maxSmilNodes: 20,
+      minSmilDurMs: 200,
+    };
+  })();
+  const SMIL_TAG_SET = new Set((SVG_POLICY.smilTags || []).map((t) => t.toLowerCase()));
+  const SMIL_ATTR_SET = new Set((SVG_POLICY.smilAttrs || []).map((a) => a.toLowerCase()));
+  const ALLOWED_SMIL_ATTR_NAME_SET = new Set((SVG_POLICY.allowedAttributeNames || []).map((a) => a.toLowerCase()));
+  const ALLOWED_TRANSFORM_TYPE_SET = new Set((SVG_POLICY.allowedTransformTypes || []).map((t) => t.toLowerCase()));
+  const ALLOWED_SMIL_FILL_SET = new Set((SVG_POLICY.allowedSmilFills || []).map((f) => f.toLowerCase()));
+  const ALLOWED_CALC_MODE_SET = new Set((SVG_POLICY.allowedCalcModes || []).map((c) => c.toLowerCase()));
+  const ALLOWED_DATA_ANIM_SET = new Set((SVG_POLICY.allowedDataAnims || []).map((a) => a.toLowerCase()));
+  const SAFE_SMIL_BEGIN_RE = /^(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?)(?:\s*;\s*(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?))*$/i;
+  function parseSmilDurMs(raw) {
+    const s = String(raw == null ? '' : raw).trim().toLowerCase();
+    if (!s) return null;
+    if (s === 'indefinite') return Infinity;
+    const m = /^(\d+(?:\.\d+)?|\.\d+)\s*(ms|s|min|h)?$/.exec(s);
+    if (m) {
+      const n = parseFloat(m[1]);
+      if (!Number.isFinite(n) || n <= 0) return null;
+      const u = m[2] || 's';
+      return u === 'ms' ? n : u === 's' ? n * 1000 : u === 'min' ? n * 60000 : n * 3600000;
+    }
+    const clk = /^(?:(\d+):)?(\d{1,2}):(\d{1,2}(?:\.\d+)?)$/.exec(s);
+    if (clk) {
+      const ms = ((clk[1] ? Number(clk[1]) : 0) * 3600 + Number(clk[2]) * 60 + Number(clk[3])) * 1000;
+      return Number.isFinite(ms) && ms > 0 ? ms : null;
+    }
+    return null;
+  }
+  const svgSanitizeState = { smilCount: 0, extraRemoved: [] };
+  const reportedSvgStrips = new Set();
+  function reportSvgStrip(payload) {
+    try {
+      if (!/^https?:$/.test(location.protocol)) return;
+      const sig = JSON.stringify([payload.viewKind, payload.title, payload.removedTags, payload.removedAttrs, payload.removedCount]);
+      if (reportedSvgStrips.has(sig)) return;
+      if (reportedSvgStrips.size > 200) reportedSvgStrips.clear();
+      reportedSvgStrips.add(sig);
+      fetch('api/telemetry', {
+        method: 'POST',
+        cache: 'no-store',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).catch(() => {});
+    } catch { /* 静态导出或离线模式下静默容错 */ }
+  }
   if (window.DOMPurify) {
     DOMPurify.addHook('afterSanitizeAttributes', (el) => {
       if (el.tagName === 'A' && /^https?:/i.test(el.getAttribute('href') || '')) { el.setAttribute('target', '_blank'); el.setAttribute('rel', 'noopener'); }
+      if (el.namespaceURI === SVG_NS && SMIL_TAG_SET.has(el.tagName.toLowerCase())) {
+        const attrName = (el.getAttribute('attributeName') || '').trim().toLowerCase();
+        if (!attrName || !ALLOWED_SMIL_ATTR_NAME_SET.has(attrName) || ++svgSanitizeState.smilCount > (SVG_POLICY.maxSmilNodes || 20)) {
+          svgSanitizeState.extraRemoved.push({ tag: el.tagName });
+          el.remove();
+        }
+      }
     });
-    // Claude 画的图只能引用图里自己的东西：链接只留 #id，样式里不许 url(外面的地址)
+    // 与服务端 visual-validator.mjs 共享同一 SVG 安全契约：限制非 # 链接、外部 url()、非法 data-anim 与受控 SMIL 属性
     DOMPurify.addHook('uponSanitizeAttribute', (node, data) => {
       if (node.namespaceURI !== SVG_NS) return;
-      const v = String(data.attrValue || '');
-      if ((data.attrName === 'href' || data.attrName === 'xlink:href') && !v.startsWith('#')) data.keepAttr = false;
-      else if (/url\(\s*['"]?(?!#)/i.test(v)) data.keepAttr = false;
+      const attrLower = String(data.attrName || '').toLowerCase();
+      const v = String(data.attrValue || '').trim();
+      if ((attrLower === 'href' || attrLower === 'xlink:href') && !v.startsWith('#')) { data.keepAttr = false; return; }
+      if (/url\(\s*['"]?(?!#)/i.test(v) || /\bjavascript\s*:/i.test(v)) { data.keepAttr = false; return; }
+      if ((attrLower === 'data-anim' || attrLower === 'data-motion') && (!v || !ALLOWED_DATA_ANIM_SET.has(v.toLowerCase()))) { data.keepAttr = false; return; }
+      const tagLower = String(node.tagName || '').toLowerCase();
+      if (SMIL_TAG_SET.has(tagLower)) {
+        if (!SMIL_ATTR_SET.has(attrLower)) { data.keepAttr = false; return; }
+        const vl = v.toLowerCase();
+        if (attrLower === 'attributename' && !ALLOWED_SMIL_ATTR_NAME_SET.has(vl)) { data.keepAttr = false; return; }
+        if (attrLower === 'type' && tagLower === 'animatetransform' && !ALLOWED_TRANSFORM_TYPE_SET.has(vl)) { data.keepAttr = false; return; }
+        if (attrLower === 'dur') {
+          const ms = parseSmilDurMs(v);
+          if (ms == null || ms < (SVG_POLICY.minSmilDurMs || 200)) { data.keepAttr = false; return; }
+        }
+        if (attrLower === 'begin' && v && !SAFE_SMIL_BEGIN_RE.test(v)) { data.keepAttr = false; return; }
+        if (attrLower === 'fill' && v && !ALLOWED_SMIL_FILL_SET.has(vl)) { data.keepAttr = false; return; }
+        if (attrLower === 'calcmode' && v && !ALLOWED_CALC_MODE_SET.has(vl)) { data.keepAttr = false; return; }
+      }
     });
   }
   // 普通文字里的数学公式：$$..$$、\\[..\\]（独占一行），$..$、\\(..\\)（行内）。先抠出来换成占位符，
@@ -1016,7 +1129,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const ctl = '<span class="st-ctl"><button type="button" class="btn sm st-play" data-stplay aria-label="播放" aria-pressed="false" title="自动播放"' + (multi ? '' : ' disabled') + '>▶ 播放</button><button type="button" class="btn sm st-replay" data-streplay aria-label="重播" title="重播这一步">↻ 重播</button></span>';
       return '<div class="st' + (layer ? ' layer' : '') + (says ? ' says' : '') + '">' + frames + (layer ? '<div class="st-pic">' + RENDER.draw(v) + '</div>' : '') + '<div class="st-bar"><button type="button" class="btn sm" data-stmove="-1" disabled>上一步</button>' + ctl + '<span class="st-dots">' + dots + '</span><button type="button" class="btn sm" data-stmove="1"' + (multi ? '' : ' disabled') + '>下一步</button></div></div>';
     },
-    // 自己画的图：去掉开头的 BOM、XML 声明、DOCTYPE 和注释，再清理掉脚本、外部资源，只留 SVG 本身
+    // 自己画的图：去掉开头的 BOM、XML 声明、DOCTYPE 和注释，按统一 SVG_POLICY 清理脚本和外部资源，并检测上报 DOMPurify.removed
     draw(v) {
       const raw = String(v.svg || '');
       if (!raw.trim()) return '';
@@ -1026,7 +1139,43 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         console.warn('SVG 格式不对，已跳过', raw.slice(0, 120));
         return '';
       }
-      const svg = DOMPurify.sanitize(src, { USE_PROFILES: { svg: true, svgFilters: true }, FORBID_TAGS: ['style', 'image', 'foreignObject', 'a', 'script'] });
+      svgSanitizeState.smilCount = 0;
+      svgSanitizeState.extraRemoved = [];
+      const svg = DOMPurify.sanitize(src, {
+        USE_PROFILES: { svg: true, svgFilters: true },
+        ADD_TAGS: SVG_POLICY.addTags,
+        ADD_ATTR: SVG_POLICY.addAttrs,
+        FORBID_TAGS: SVG_POLICY.forbidTags,
+      });
+      const removedRaw = Array.isArray(DOMPurify.removed) ? DOMPurify.removed : [];
+      const removedTags = [];
+      const removedAttrs = [];
+      for (const item of removedRaw) {
+        if (item && item.element) {
+          // DOMPurify 在纯 SVG profile 下会把内部临时 XHTML <body> 包装节点记入 removed，需过滤
+          if (item.element.tagName === 'BODY' && item.element.namespaceURI === XHTML_NS) continue;
+          removedTags.push(String(item.element.tagName || '').toLowerCase());
+        } else if (item && item.attribute) {
+          const fromTag = item.from && item.from.tagName ? String(item.from.tagName).toLowerCase() + '@' : '';
+          removedAttrs.push(fromTag + String(item.attribute.name || '').toLowerCase());
+        }
+      }
+      for (const ex of svgSanitizeState.extraRemoved) {
+        if (ex && ex.tag) removedTags.push(String(ex.tag).toLowerCase());
+      }
+      const removedCount = removedTags.length + removedAttrs.length;
+      if (removedCount > 0) {
+        const uniqTags = [...new Set(removedTags)];
+        const uniqAttrs = [...new Set(removedAttrs)];
+        console.warn('SVG 净化剥离了不合规内容:', { count: removedCount, removedTags: uniqTags, removedAttrs: uniqAttrs, title: v.title || '' });
+        reportSvgStrip({
+          viewKind: v.kind || 'draw',
+          title: v.title || '',
+          removedCount,
+          removedTags: uniqTags,
+          removedAttrs: uniqAttrs,
+        });
+      }
       if (!svg.trim()) {
         console.warn('SVG 清理后为空，已跳过', raw.slice(0, 120));
         return '';
@@ -1344,6 +1493,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       }
       if (svg.closest('.st.layer')) enforceSvgMinWidth(svg);
       else fitSvgLayout(svg);
+      syncSmilMotion(svg);
     });
   }
   // 课程的截图在项目的 media/ 里，只认这个目录里的相对地址
@@ -3314,10 +3464,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const ms = m[2] === 'ms' ? n : m[2] === 's' ? n * 1000 : (n > 10 ? n : n * 1000);
     return Math.max(minMs, Math.min(maxMs, Math.round(ms)));
   }
-  function prepMotion(st) {
-    const pic = st.querySelector('.st-pic');
-    if (!pic) return;
-    pic.querySelectorAll('[data-anim], [data-motion], [data-delay], [data-dur]').forEach((el) => {
+  function prepMotionIn(container) {
+    if (!container) return;
+    container.querySelectorAll('[data-anim], [data-motion], [data-delay], [data-dur]').forEach((el) => {
       const kind = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
       if (!el.dataset.stPrep) {
         const delayMs = parseTimeMs(el.getAttribute('data-delay'), 0, 5000);
@@ -3360,6 +3509,56 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           } catch { /* 非几何元素或尚未布局 */ }
         }
       }
+    });
+  }
+  function prepMotion(st) {
+    prepMotionIn(st.querySelector('.st-pic'));
+  }
+  // 无障碍降级：系统开启 prefers-reduced-motion: reduce 时自动暂停所有 SVG 的 SMIL 动画并复位到清晰静止状态
+  function syncSmilMotion(svg) {
+    if (!svg || !svg.querySelector('animate, animateTransform')) return;
+    const reduce = reducedMotion();
+    try {
+      if (reduce) {
+        if (typeof svg.pauseAnimations === 'function') svg.pauseAnimations();
+        if (typeof svg.setCurrentTime === 'function') svg.setCurrentTime(0);
+        svg.dataset.smilPaused = '1';
+      } else if (svg.dataset.smilPaused === '1') {
+        if (typeof svg.unpauseAnimations === 'function') svg.unpauseAnimations();
+        delete svg.dataset.smilPaused;
+      }
+    } catch { /* 浏览器不支持 SMIL 控制接口时忽略 */ }
+  }
+  function syncAllSmilMotion(root = document) {
+    root.querySelectorAll('.dw > svg').forEach(syncSmilMotion);
+  }
+  if (window.matchMedia) {
+    const rmq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onRmChange = () => syncAllSmilMotion(document);
+    if (typeof rmq.addEventListener === 'function') rmq.addEventListener('change', onRmChange);
+    else if (typeof rmq.addListener === 'function') rmq.addListener(onRmChange);
+  }
+  // 独立 draw 视图动效初始化：支持声明式 data-anim / data-motion 与受控 SMIL 动画无障碍控制
+  function applyDrawMotion(root) {
+    root.querySelectorAll('.dw').forEach((dw) => {
+      const svg = dw.querySelector(':scope > svg');
+      if (svg) syncSmilMotion(svg);
+      if (dw.closest('.st-pic')) return;
+      prepMotionIn(dw);
+      dw.querySelectorAll('[data-anim="pulse"], [data-motion="pulse"]').forEach((el) => {
+        el.classList.toggle('st-pulse-on', !reducedMotion());
+      });
+      if (dw.dataset.dwMotionInit) return;
+      dw.dataset.dwMotionInit = '1';
+      if (reducedMotion()) return;
+      const targets = [...dw.querySelectorAll('[data-anim], [data-motion]')].filter((el) => {
+        const k = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
+        return k && k !== 'pulse';
+      });
+      if (!targets.length) return;
+      targets.forEach((el) => el.classList.add('st-replay-reset'));
+      void dw.offsetWidth;
+      requestAnimationFrame(() => { targets.forEach((el) => el.classList.remove('st-replay-reset')); });
     });
   }
   function stopPlay(st) {
@@ -3443,13 +3642,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     void st.offsetWidth;
     requestAnimationFrame(() => { targets.forEach((el) => el.classList.remove('st-replay-reset')); });
   }
-  // 画进页面以后：翻回记着的那一页；一张图分几页亮的，第一页也要先把后面的东西藏起来
+  // 画进页面以后：翻回记着的那一页；一张图分几页亮的，第一页也要先把后面的东西藏起来；同时初始化独立 draw 图动效与 SMIL 无障碍策略
   function applySteps(root) {
     root.querySelectorAll('.st').forEach((st) => {
       prepMotion(st);
       const k = st.dataset.key ? S.stepAt[st.dataset.key] : 0;
       if (k || st.classList.contains('layer')) setStep(st, k || 0, true);
     });
+    applyDrawMotion(root);
   }
   function setStep(st, k, quiet, opts) {
     if (!(opts && opts.keepPlay)) stopPlay(st);
