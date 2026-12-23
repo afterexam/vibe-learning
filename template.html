@@ -161,7 +161,9 @@ button.trail-i:hover { color: var(--accent); }
 .qa { margin: 0 0 36px; scroll-margin-top: 16px; }
 .q { font: 600 20px/1.45 var(--f-display); margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .a { background: var(--sheet); border: 1px solid var(--rule); border-radius: var(--r); box-shadow: var(--shadow); padding: 20px 22px; display: flex; flex-direction: column; gap: 18px; }
-.a > .a-text:first-child { font-size: 16.5px; }
+.a > .a-text:first-child, .a > .pend-done > .a-text:first-child, .a > .pend-done:empty + .pend-tail > .a-text:first-child { font-size: 16.5px; }
+.pend-done, .pend-tail { display: flex; flex-direction: column; gap: inherit; }
+.pend-done:empty, .pend-tail:empty, .pend-drop:empty { display: none; }
 .status { font-size: 13px; color: var(--ink-3); display: flex; align-items: center; gap: 8px; }
 .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .25; } }
@@ -1448,6 +1450,57 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     return { objs, tail: depth > 0 ? start : -1, dropped };
   }
+  // 增量扫描：记住上次扫到的位置和括号/字符串状态，每次只扫新到的那一段；写完一个对象只解析一次并转成块
+  function createScan() {
+    return { pos: 0, depth: 0, start: -1, inStr: false, escp: false, objs: [], blocks: [], dropped: 0 };
+  }
+  function scanStep(st, text) {
+    const s = String(text || '');
+    if (s.length < st.pos) {
+      st.pos = 0; st.depth = 0; st.start = -1; st.inStr = false; st.escp = false; st.objs = []; st.blocks = []; st.dropped = 0;
+    }
+    let { pos, depth, start, inStr, escp } = st;
+    const len = s.length;
+    for (let i = pos; i < len; i++) {
+      const ch = s[i];
+      if (inStr) {
+        if (escp) escp = false;
+        else if (ch === '\\') escp = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { if (depth > 0) inStr = true; continue; }
+      if (ch === '{') { if (depth === 0) start = i; depth++; }
+      else if (ch === '}' && depth > 0) {
+        depth--;
+        if (depth === 0) {
+          const seg = s.slice(start, i + 1);
+          let o;
+          try {
+            o = parseLoose(seg);
+          } catch {
+            try {
+              o = parseLoose(fixQuotes(seg));
+            } catch (e) {
+              st.dropped++;
+              console.warn('JSON 块解析失败，已跳过', e.message, seg.slice(0, 120));
+            }
+          }
+          if (o !== undefined) {
+            st.objs.push(o);
+            for (const b of toBlocks([o], '')) st.blocks.push(b);
+          }
+          start = -1;
+        }
+      }
+    }
+    st.pos = len;
+    st.depth = depth;
+    st.start = start;
+    st.inStr = inStr;
+    st.escp = escp;
+    return { objs: st.objs, blocks: st.blocks, tail: depth > 0 ? start : -1, dropped: st.dropped };
+  }
   // 模型漏了转义、字符串里直接写了 " 的一行：串里的 " 后面不是 , } ] : 的，当成内容补上反斜杠
   function fixQuotes(s) {
     let o = '';
@@ -1730,7 +1783,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     for (const x of imgs) if (x.file) fnames[x.name] = x.fname;
     const fn = Object.keys(fnames).length ? fnames : undefined;
     const draft = S.draft && S.draft.t === t ? S.draft : null;
-    const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, images: images.length ? images : undefined, fnames: fn, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now() };
+    const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, images: images.length ? images : undefined, fnames: fn, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now(), scan: createScan(), renderedDone: 0, lastTailHTML: '', lastDropped: 0 };
     S.pends.set(t || '', p);
     const dropP = () => { if (S.pends.get(t || '') === p) S.pends.delete(t || ''); };
     if (p.card) { delete S.inputs[t]; S.active = t; } else if (!opt.bg) { $('ask-input').value = ''; autosize(); S.imgs = []; renderImgs(); }
@@ -1754,7 +1807,23 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         onStatus: (st, reset) => {
           p.status = st;
           if (st && window.VLA11y) window.VLA11y.announce(st, { key: 'ask:' + p.qid });
-          if (reset) { p.text = ''; renderPending(p); } else renderPendingStatus(p);
+          if (reset) {
+            p.text = '';
+            p.scan = createScan();
+            p.renderedDone = 0;
+            p.lastTailHTML = '';
+            p.lastDropped = 0;
+            p.phase = '';
+            p._announcedPhase = '';
+            const el = pendEl(p);
+            const doneEl = el && el.querySelector(':scope > .pend-done');
+            const tailEl = el && el.querySelector(':scope > .pend-tail');
+            const dropEl = el && el.querySelector(':scope > .pend-drop');
+            if (doneEl) doneEl.innerHTML = '';
+            if (tailEl) tailEl.innerHTML = '';
+            if (dropEl) dropEl.innerHTML = '';
+            renderPending(p);
+          } else renderPendingStatus(p);
         },
       });
       const objs = parseObjects(r.text);
@@ -1908,22 +1977,82 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const secs = Math.round((L.elapsed + Date.now() - S.liveAt) / 1000);
     return (L.status || (L.text ? '在写' : '在想')) + ' · ' + secs + ' 秒';
   }
+  const liveScans = new Map();
+  function getLiveScan(L) {
+    const rst = L.reset || 0;
+    let st = liveScans.get(L.id);
+    if (!st || st.reset !== rst || (L.text || '').length < st.scan.pos) {
+      st = { reset: rst, scan: createScan(), renderedDone: 0, lastTailHTML: '', lastDropped: 0 };
+      liveScans.set(L.id, st);
+    }
+    return st;
+  }
+  function liveTailHTML(L, tail) {
+    const o = tail >= 0 ? repair((L.text || '').slice(tail)) : null;
+    if (o && o.t === 'text' && str(o.md)) return '<div class="md a-text typing">' + md(o.md) + '</div>';
+    if (o && o.t === 'view' && RENDER[o.kind]) return viewHTML(o, true);
+    return '';
+  }
   function liveInner(L) {
-    const { objs, tail, dropped } = scan(L.text || '');
-    let h = toBlocks(objs, '').map((b) => blockHTML(b)).join('');
-    const o = tail >= 0 ? repair(L.text.slice(tail)) : null;
-    if (o && o.t === 'text' && str(o.md)) h += '<div class="md a-text typing">' + md(o.md) + '</div>';
-    else if (o && o.t === 'view' && RENDER[o.kind]) h += viewHTML(o, true);
-    return h + dropWarn(dropped) + '<div class="status" id="live-status" aria-hidden="true">' + esc(liveStatus(L)) + '</div>';
+    const st = getLiveScan(L);
+    const { blocks, tail, dropped } = scanStep(st.scan, L.text || '');
+    const doneHTML = blocks.map((b) => blockHTML(b)).join('');
+    const tailHTML = liveTailHTML(L, tail);
+    st.renderedDone = blocks.length;
+    st.lastTailHTML = tailHTML;
+    st.lastDropped = dropped;
+    return '<div class="pend-done">' + doneHTML + '</div><div class="pend-tail">' + tailHTML + '</div><div class="pend-drop">' + dropWarn(dropped) + '</div><div class="status" id="live-status" aria-hidden="true">' + esc(liveStatus(L)) + '</div>';
   }
   function liveHTML(L) {
     return '<article class="qa live-qa"><div class="q">' + esc(L.q) + '</div><div class="a" id="live" data-id="' + esc(L.id) + '" aria-busy="true">' + liveInner(L) + '</div></article>';
   }
   function liveChanged() {
+    const activeIds = new Set(S.lives.map((x) => x && x.id).filter(Boolean));
+    for (const id of liveScans.keys()) if (!activeIds.has(id)) liveScans.delete(id);
     const L = liveOn(S.page);
     if (L && window.VLA11y) window.VLA11y.announce('正在回答：' + (L.status || (L.text ? '在写' : '在想')), { key: 'live:' + L.id });
     const el = $('live');
-    if (L && el && el.dataset.id === L.id) { el.innerHTML = liveInner(L); fixDrawings(el); applySteps(el); return; }
+    if (L && el && el.dataset.id === L.id) {
+      const prevSt = liveScans.get(L.id);
+      const rst = L.reset || 0;
+      const wasReset = !prevSt || prevSt.reset !== rst || (L.text || '').length < prevSt.scan.pos;
+      const st = getLiveScan(L);
+      const doneEl = el.querySelector(':scope > .pend-done');
+      const tailEl = el.querySelector(':scope > .pend-tail');
+      const dropEl = el.querySelector(':scope > .pend-drop');
+      const statusEl = el.querySelector(':scope > #live-status');
+      if (!doneEl || !tailEl || !dropEl || !statusEl || wasReset) {
+        el.innerHTML = liveInner(L);
+        fixDrawings(el);
+        applySteps(el);
+        return;
+      }
+      const { blocks, tail, dropped } = scanStep(st.scan, L.text || '');
+      const startIdx = st.renderedDone || 0;
+      if (blocks.length > startIdx) {
+        const tpl = document.createElement('template');
+        for (let i = startIdx; i < blocks.length; i++) {
+          tpl.innerHTML = blockHTML(blocks[i]);
+          for (const n of [...tpl.content.childNodes]) {
+            doneEl.appendChild(n);
+            if (n.nodeType === 1) { fixDrawings(n); applySteps(n); }
+          }
+        }
+        st.renderedDone = blocks.length;
+      }
+      const tailHTML = liveTailHTML(L, tail);
+      if (tailHTML !== st.lastTailHTML) {
+        tailEl.innerHTML = tailHTML;
+        st.lastTailHTML = tailHTML;
+        if (tailHTML) { fixDrawings(tailEl); applySteps(tailEl); }
+      }
+      if (dropped !== st.lastDropped) {
+        dropEl.innerHTML = dropWarn(dropped);
+        st.lastDropped = dropped;
+      }
+      statusEl.textContent = liveStatus(L);
+      return;
+    }
     if (!L && !el) return;
     if (S.pends.size) renderCrumbs(); else renderStream();
     renderComposer();
@@ -2277,18 +2406,28 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       '<div class="card-foot"><textarea class="card-input" rows="1" data-t="' + esc(n.t) + '" aria-label="' + (count ? '追问这条备注' : '针对选中内容提问') + '" placeholder="' + (count ? '追问…' : '想问这段什么？') + '">' + esc(S.inputs[n.t] || '') + '</textarea>' +
       '<div class="card-btns">' + btns + '</div></div></div>';
   }
-  // 正在回答：写完的块照常画，最后一块边收边画；文字后面跟一个闪烁的光标
-  function pendingInner(p) {
-    const { objs, tail, dropped } = scan(p.text);
-    // 一步步的图边写边翻：记在 pending:第几块 上，写完换成回答的 id（settle）
-    const done = toBlocks(objs, '');
-    let h = done.map((b, i) => (b.t === 'view' && b.kind === 'steps' ? keySteps(blockHTML(b), 'pending:' + p.qid + ':' + i) : blockHTML(b))).join('');
+  // 正在回答：写完的块只追加进 .pend-done 不重建，最后一块在 .pend-tail 里边收边画；文字后面跟一个闪烁的光标
+  function pendingBlockHTML(p, b, i) {
+    return b.t === 'view' && b.kind === 'steps' ? keySteps(blockHTML(b), 'pending:' + p.qid + ':' + i) : blockHTML(b);
+  }
+  function pendingTailHTML(p, tail) {
     const o = tail >= 0 ? repair(p.text.slice(tail)) : null;
-    if (o && o.t === 'text' && str(o.md)) h += '<div class="md a-text typing">' + md(o.md) + '</div>';
-    else if (o && o.t === 'view' && RENDER[o.kind]) h += o.kind === 'steps' ? keySteps(viewHTML(o, true), 'pending:' + p.qid + ':' + done.length) : viewHTML(o, true);
     p.phase = o && o.t === 'view' ? '在画图' : '';
     if (p.phase && p.phase !== p._announcedPhase) { p._announcedPhase = p.phase; if (window.VLA11y) window.VLA11y.announce(p.phase, { key: 'ask:' + p.qid }); }
-    return h + dropWarn(dropped) + '<div class="status pend-status" aria-hidden="true">' + esc(statusText(p)) + '</div>';
+    if (o && o.t === 'text' && str(o.md)) return '<div class="md a-text typing">' + md(o.md) + '</div>';
+    if (o && o.t === 'view' && RENDER[o.kind]) return o.kind === 'steps' ? keySteps(viewHTML(o, true), 'pending:' + p.qid + ':' + p.scan.blocks.length) : viewHTML(o, true);
+    return '';
+  }
+  function pendingInner(p) {
+    if (!p.scan) p.scan = createScan();
+    const { blocks, tail, dropped } = scanStep(p.scan, p.text);
+    // 一步步的图边写边翻：记在 pending:第几块 上，写完换成回答的 id（settle）
+    const doneHTML = blocks.map((b, i) => pendingBlockHTML(p, b, i)).join('');
+    const tailHTML = pendingTailHTML(p, tail);
+    p.renderedDone = blocks.length;
+    p.lastTailHTML = tailHTML;
+    p.lastDropped = dropped;
+    return '<div class="pend-done">' + doneHTML + '</div><div class="pend-tail">' + tailHTML + '</div><div class="pend-drop">' + dropWarn(dropped) + '</div><div class="status pend-status" aria-hidden="true">' + esc(statusText(p)) + '</div>';
   }
   function statusText(p) {
     if (!p) return '';
@@ -2374,9 +2513,45 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!el) { renderComposer(); return; } // 正在回答的那一页没打开着
     const box = $('stream-scroll');
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-    el.innerHTML = pendingInner(p);
-    fixDrawings(el);
-    applySteps(el);
+    if (!p.scan) p.scan = createScan();
+    const doneEl = el.querySelector(':scope > .pend-done');
+    const tailEl = el.querySelector(':scope > .pend-tail');
+    const dropEl = el.querySelector(':scope > .pend-drop');
+    const statusEl = el.querySelector(':scope > .pend-status');
+    if (!doneEl || !tailEl || !dropEl || !statusEl) {
+      el.innerHTML = pendingInner(p);
+      fixDrawings(el);
+      applySteps(el);
+    } else {
+      const { blocks, tail, dropped } = scanStep(p.scan, p.text);
+      if (p.renderedDone > blocks.length) {
+        doneEl.innerHTML = '';
+        p.renderedDone = 0;
+      }
+      const startIdx = p.renderedDone || 0;
+      if (blocks.length > startIdx) {
+        const tpl = document.createElement('template');
+        for (let i = startIdx; i < blocks.length; i++) {
+          tpl.innerHTML = pendingBlockHTML(p, blocks[i], i);
+          for (const n of [...tpl.content.childNodes]) {
+            doneEl.appendChild(n);
+            if (n.nodeType === 1) { fixDrawings(n); applySteps(n); }
+          }
+        }
+        p.renderedDone = blocks.length;
+      }
+      const tailHTML = pendingTailHTML(p, tail);
+      if (tailHTML !== p.lastTailHTML) {
+        tailEl.innerHTML = tailHTML;
+        p.lastTailHTML = tailHTML;
+        if (tailHTML) { fixDrawings(tailEl); applySteps(tailEl); }
+      }
+      if (dropped !== p.lastDropped) {
+        dropEl.innerHTML = dropWarn(dropped);
+        p.lastDropped = dropped;
+      }
+      statusEl.textContent = statusText(p);
+    }
     if (!el.closest('.card') && atBottom) box.scrollTop = box.scrollHeight;
     renderComposer();
   }
