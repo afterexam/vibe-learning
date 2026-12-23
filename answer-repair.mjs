@@ -95,7 +95,7 @@ function slotText(s) {
 const RULES_VIEW = [
   '- svg 是完整的 `<svg viewBox=\'0 0 宽 高\'>…</svg>`（写 viewBox，不写 width/height），体积小于 30KB，所有标签严格闭合。',
   '- 不用 `<style>`、`<script>`、`<image>`、`<foreignObject>`、`<a>`、外部链接和 onclick 之类的事件属性；颜色写在 style 里，用 var(--ink)、var(--accent) 这些配色变量。',
-  '- 用位置、包含、箭头和颜色表达结构：几何图形（rect/circle/line/path 等）配短标签，标签 2–5 个词，一个 `<text>` 不超过 25 个词，不写成文字幻灯片。',
+  '- 用位置、包含、箭头和颜色表达结构：移除平铺的纯文字矩形卡片框，补充关系连线（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的嵌套包含结构；每个 `<text>` 标签不超过 8 个词（约 12–15 个汉字），整图不超过 120 词，分步解说放图外 steps[].md，不写成文字幻灯片。',
   '- steps 图：steps 数组 2–7 步，每步有 md（或 say）；svg 里的 data-step 写成「2」或「2-3」，data-say 写正整数页码，页码都在 1 到 steps 步数之间。',
   '- 公式写 `$…$`，JSON 里反斜杠写两个；字符串里的双引号要转义（svg 属性用单引号最省事）。',
 ].join('\n');

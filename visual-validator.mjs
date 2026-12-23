@@ -4,11 +4,22 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const MAX_SVG_BYTES = 30000;
-export const MAX_WORDS_PER_TEXT = 25;
+export const MAX_WORDS_PER_TEXT = 8;
+export const MAX_TOTAL_WORDS = 120;
+export const MAX_DATA_SAY_TOTAL_WORDS = 40;
 export const MIN_PRIMITIVE_RATIO = 0.25;
+export const MIN_STRUCTURAL_TEXT_COUNT = 4;
+export const HIGH_DENSITY_TEXT_WORDS = 40;
 export const FORBIDDEN_SVG_TAGS = Object.freeze(['style', 'image', 'foreignObject', 'a', 'script']);
 export const FORBIDDEN_SVG_TAG_SET = new Set(FORBIDDEN_SVG_TAGS.map((t) => t.toLowerCase()));
-export const GEOMETRIC_PRIMITIVE_TAGS = new Set(['rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'path']);
+export const CONNECTOR_PRIMITIVE_TAGS = new Set(['line', 'polyline', 'path']);
+export const NON_RECT_SHAPE_TAGS = new Set(['circle', 'ellipse', 'polygon']);
+export const RECT_CONTAINER_TAGS = new Set(['rect']);
+export const GEOMETRIC_PRIMITIVE_TAGS = new Set([
+  ...RECT_CONTAINER_TAGS,
+  ...NON_RECT_SHAPE_TAGS,
+  ...CONNECTOR_PRIMITIVE_TAGS,
+]);
 
 export const QUALITY_GATES = Object.freeze([
   'json_format',
@@ -161,7 +172,7 @@ function tokenizeSvg(svg) {
     if (raw.startsWith('/')) {
       const m = /^\/\s*([A-Za-z_][\w:.-]*)\s*$/.exec(raw);
       if (!m) { tokens.push({ type: 'error', message: `SVG 结束标签格式错误：<${raw}>` }); continue; }
-      tokens.push({ type: 'close', tag: m[1], lower: m[1].toLowerCase() });
+      tokens.push({ type: 'close', tag: m[1], lower: m[1].toLowerCase(), start: lt, end: j + 1 });
     } else {
       const selfClose = raw.endsWith('/');
       const body = selfClose ? raw.slice(0, -1).trim() : raw;
@@ -172,6 +183,8 @@ function tokenizeSvg(svg) {
         tag: m[1],
         lower: m[1].toLowerCase(),
         attrs: m[2] || '',
+        start: lt,
+        end: j + 1,
       });
     }
   }
@@ -216,6 +229,89 @@ function stripSvgProlog(src) {
   return s.trim();
 }
 
+// 解析 SVG 属性中的数值（支持可选 px 单位与相对 viewBox 的百分比）
+function parseSvgNumberAttr(attrs, name, defaultVal = null, percentBase = null) {
+  const re = new RegExp(`(?:^|[\\s/])${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i');
+  const m = re.exec(attrs);
+  if (!m) return defaultVal;
+  const raw = (m[1] ?? m[2] ?? '').trim();
+  const pct = /^([+-]?(?:\d+\.?\d*|\.\d+))%$/.exec(raw);
+  if (pct && Number.isFinite(percentBase)) {
+    const val = (Number(pct[1]) / 100) * percentBase;
+    return Number.isFinite(val) ? val : defaultVal;
+  }
+  const num = /^([+-]?(?:\d+\.?\d*|\.\d+))(?:px)?$/i.exec(raw);
+  if (!num) return defaultVal;
+  const val = Number(num[1]);
+  return Number.isFinite(val) ? val : defaultVal;
+}
+
+// 解析 transform="translate(tx, ty)" 偏移（忽略旋转/缩放，保持纯确定性轻量解析）
+function parseTranslateOffset(attrs) {
+  const m = /\btransform\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+  if (!m) return { dx: 0, dy: 0 };
+  const raw = m[1] ?? m[2] ?? '';
+  let dx = 0;
+  let dy = 0;
+  const re = /translate\(\s*([+-]?(?:\d+\.?\d*|\.\d+))(?:\s*[\s,]\s*([+-]?(?:\d+\.?\d*|\.\d+)))?\s*\)/gi;
+  let t;
+  while ((t = re.exec(raw)) !== null) {
+    const tx = Number(t[1]);
+    const ty = t[2] != null ? Number(t[2]) : 0;
+    if (Number.isFinite(tx)) dx += tx;
+    if (Number.isFinite(ty)) dy += ty;
+  }
+  return { dx, dy };
+}
+
+// 解析 <rect> 的坐标、宽高与面积
+function parseRectGeometry(attrs, offset, viewBox) {
+  const x = parseSvgNumberAttr(attrs, 'x', 0, viewBox?.width);
+  const y = parseSvgNumberAttr(attrs, 'y', 0, viewBox?.height);
+  const width = parseSvgNumberAttr(attrs, 'width', null, viewBox?.width);
+  const height = parseSvgNumberAttr(attrs, 'height', null, viewBox?.height);
+  if (width == null || height == null || width <= 0 || height <= 0) return null;
+  const own = parseTranslateOffset(attrs);
+  const rx = x + offset.dx + own.dx;
+  const ry = y + offset.dy + own.dy;
+  return { x: rx, y: ry, width, height, area: width * height };
+}
+
+// 整幅画布背景框（覆盖 >= 95% viewBox 宽高）不视作语义层级容器，避免“全画布底框 + 平铺卡片”被误判为嵌套结构
+function isCanvasBackdropRect(rect, viewBox) {
+  if (!viewBox) return false;
+  return (
+    rect.width >= viewBox.width * 0.95 &&
+    rect.height >= viewBox.height * 0.95 &&
+    rect.x <= viewBox.minX + viewBox.width * 0.03 &&
+    rect.y <= viewBox.minY + viewBox.height * 0.03
+  );
+}
+
+// 识别满足坐标与面积包含关系的嵌套 <rect> 对数（如分层封装图）
+function countNestedRectPairs(rects, viewBox) {
+  const eps = 1;
+  let pairs = 0;
+  for (let i = 0; i < rects.length; i++) {
+    const outer = rects[i];
+    if (isCanvasBackdropRect(outer, viewBox)) continue;
+    for (let j = 0; j < rects.length; j++) {
+      if (i === j) continue;
+      const inner = rects[j];
+      // 忽略极细装饰条或微点，避免把卡片顶部的色条误判为嵌套结构
+      if (inner.width < 16 || inner.height < 16) continue;
+      if (inner.area >= outer.area * 0.92) continue;
+      const contained =
+        inner.x >= outer.x - eps &&
+        inner.y >= outer.y - eps &&
+        inner.x + inner.width <= outer.x + outer.width + eps &&
+        inner.y + inner.height <= outer.y + outer.height + eps;
+      if (contained) pairs++;
+    }
+  }
+  return pairs;
+}
+
 // 校验单张 SVG 的结构、大小、标签平衡、禁用标签、步骤一致性和文字密度
 export function validateSvgMarkup(svg, opts = {}) {
   const {
@@ -223,7 +319,11 @@ export function validateSvgMarkup(svg, opts = {}) {
     steps = null,
     maxBytes = MAX_SVG_BYTES,
     maxWordsPerText = MAX_WORDS_PER_TEXT,
+    maxTotalWords = MAX_TOTAL_WORDS,
+    maxDataSayWords = MAX_DATA_SAY_TOTAL_WORDS,
     minPrimitiveRatio = MIN_PRIMITIVE_RATIO,
+    minStructuralTextCount = MIN_STRUCTURAL_TEXT_COUNT,
+    highDensityTextWords = HIGH_DENSITY_TEXT_WORDS,
     checkDensity = true,
   } = opts;
   const prefix = where ? `${where}：` : '';
@@ -242,7 +342,14 @@ export function validateSvgMarkup(svg, opts = {}) {
     textCount: 0,
     maxTextWords: 0,
     totalWords: 0,
+    dataSayTextCount: 0,
+    dataSayWords: 0,
     primitiveCount: 0,
+    connectorCount: 0,
+    nonRectShapeCount: 0,
+    rectCount: 0,
+    nestedRectPairs: 0,
+    hasStructuralEncoding: false,
     dataSteps: [],
     dataSays: [],
   };
@@ -269,13 +376,16 @@ export function validateSvgMarkup(svg, opts = {}) {
     errors.push(`${prefix}svg 体积过大（${metrics.bytes} 字节，上限 ${maxBytes} 字节）`);
   }
 
-  // Tokenize for balanced tags, forbidden tags, and primitive counts
+  // Tokenize for balanced tags, forbidden tags, categorized primitives, rect geometry, and text spans
   const tokens = tokenizeSvg(src);
   const stack = [];
   const forbiddenFound = new Set();
   let eventHandlerFound = false;
   let jsUriFound = false;
-  let defsDepth = 0;
+  const rects = [];
+  const textEntries = [];
+  let activeText = null;
+  const DEFS_CONTAINERS = new Set(['defs', 'marker', 'clippath', 'mask']);
 
   for (const tok of tokens) {
     if (tok.type === 'error') {
@@ -283,6 +393,11 @@ export function validateSvgMarkup(svg, opts = {}) {
       errors.push(`${prefix}${tok.message}`);
       continue;
     }
+    const parentFrame = stack.length ? stack[stack.length - 1] : null;
+    const curDefsDepth = parentFrame ? parentFrame.defsDepth : 0;
+    const curDataSayDepth = parentFrame ? parentFrame.dataSayDepth : 0;
+    const curOffset = parentFrame ? { dx: parentFrame.dx, dy: parentFrame.dy } : { dx: 0, dy: 0 };
+
     if (tok.type === 'open' || tok.type === 'self') {
       if (FORBIDDEN_SVG_TAG_SET.has(tok.lower)) {
         forbiddenFound.add(tok.tag);
@@ -293,24 +408,56 @@ export function validateSvgMarkup(svg, opts = {}) {
       if (/(?:href|xlink:href)\s*=\s*(?:"\s*javascript:|'\s*javascript:)/i.test(tok.attrs)) {
         jsUriFound = true;
       }
-      if (defsDepth === 0 && GEOMETRIC_PRIMITIVE_TAGS.has(tok.lower)) {
-        metrics.primitiveCount++;
+      if (curDefsDepth === 0) {
+        if (CONNECTOR_PRIMITIVE_TAGS.has(tok.lower)) {
+          metrics.connectorCount++;
+          metrics.primitiveCount++;
+        } else if (NON_RECT_SHAPE_TAGS.has(tok.lower)) {
+          metrics.nonRectShapeCount++;
+          metrics.primitiveCount++;
+        } else if (RECT_CONTAINER_TAGS.has(tok.lower)) {
+          metrics.rectCount++;
+          metrics.primitiveCount++;
+          const geom = parseRectGeometry(tok.attrs, curOffset, metrics.viewBox);
+          if (geom) rects.push(geom);
+        }
       }
+      const hasDataSay = /\bdata-say\s*=/i.test(tok.attrs);
       if (tok.type === 'open') {
-        stack.push(tok.lower);
-        if (tok.lower === 'defs' || tok.lower === 'marker') defsDepth++;
+        const ownShift = parseTranslateOffset(tok.attrs);
+        const nextDefsDepth = curDefsDepth + (DEFS_CONTAINERS.has(tok.lower) ? 1 : 0);
+        const nextDataSayDepth = curDataSayDepth + (hasDataSay ? 1 : 0);
+        stack.push({
+          lower: tok.lower,
+          defsDepth: nextDefsDepth,
+          dataSayDepth: nextDataSayDepth,
+          dx: curOffset.dx + ownShift.dx,
+          dy: curOffset.dy + ownShift.dy,
+        });
+        if (curDefsDepth === 0 && tok.lower === 'text' && !activeText) {
+          activeText = { contentStart: tok.end, inDataSay: nextDataSayDepth > 0 };
+        }
       }
     } else if (tok.type === 'close') {
-      if (tok.lower === 'defs' || tok.lower === 'marker') defsDepth = Math.max(0, defsDepth - 1);
+      if (tok.lower === 'text' && activeText) {
+        textEntries.push({
+          raw: src.slice(activeText.contentStart, tok.start),
+          inDataSay: activeText.inDataSay,
+        });
+        activeText = null;
+      }
       if (!stack.length) {
         gates.svg_balanced_tags = false;
         errors.push(`${prefix}SVG 多出未匹配的结束标签 </${tok.tag}>`);
       } else {
         const top = stack[stack.length - 1];
-        if (top !== tok.lower) {
+        if (top.lower !== tok.lower) {
           gates.svg_balanced_tags = false;
-          errors.push(`${prefix}SVG 标签不匹配：期望 </${top}>，实际遇到 </${tok.tag}>`);
-          const idx = stack.lastIndexOf(tok.lower);
+          errors.push(`${prefix}SVG 标签不匹配：期望 </${top.lower}>，实际遇到 </${tok.tag}>`);
+          let idx = -1;
+          for (let k = stack.length - 1; k >= 0; k--) {
+            if (stack[k].lower === tok.lower) { idx = k; break; }
+          }
           if (idx >= 0) stack.splice(idx);
         } else {
           stack.pop();
@@ -320,7 +467,7 @@ export function validateSvgMarkup(svg, opts = {}) {
   }
   if (stack.length) {
     gates.svg_balanced_tags = false;
-    errors.push(`${prefix}SVG 存在未闭合标签：<${stack.join('>, <')}>`);
+    errors.push(`${prefix}SVG 存在未闭合标签：<${stack.map((f) => f.lower).join('>, <')}>`);
   }
 
   // Gate: svg_forbidden_tags
@@ -418,23 +565,48 @@ export function validateSvgMarkup(svg, opts = {}) {
 
   // Gate: svg_text_density
   if (checkDensity && gates.svg_root_and_viewbox) {
-    const textMatches = [...src.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text>/gi)];
     const overlong = [];
-    for (const m of textMatches) {
-      const words = countTextWords(m[1]);
+    for (const entry of textEntries) {
+      const words = countTextWords(entry.raw);
       if (words === 0) continue;
       metrics.textCount++;
       metrics.totalWords += words;
+      if (entry.inDataSay) {
+        metrics.dataSayTextCount++;
+        metrics.dataSayWords += words;
+      }
       if (words > metrics.maxTextWords) metrics.maxTextWords = words;
       if (words > maxWordsPerText) {
-        const preview = m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 24);
+        const preview = entry.raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 24);
         overlong.push(`「${preview}…」（${words} 词）`);
       }
     }
+
+    metrics.nestedRectPairs = countNestedRectPairs(rects, metrics.viewBox);
+    metrics.hasStructuralEncoding =
+      metrics.connectorCount > 0 ||
+      metrics.nonRectShapeCount > 0 ||
+      metrics.nestedRectPairs > 0;
+
+    // 1. 单 <text> 节点字数上限
     if (overlong.length) {
       gates.svg_text_density = false;
-      errors.push(`${prefix}单个 <text> 节点字数过多（上限 ${maxWordsPerText} 词）：${overlong.slice(0, 3).join('、')}`);
+      errors.push(`${prefix}单个 <text> 节点字数过多（上限 ${maxWordsPerText} 词，约 12–15 汉字）：${overlong.slice(0, 3).join('、')}`);
     }
+
+    // 2. 独立总词数上限（无论 <text> 数量多少均强制生效）
+    if (metrics.totalWords > maxTotalWords) {
+      gates.svg_text_density = false;
+      errors.push(`${prefix}图内总文字量过大（${metrics.totalWords} 词，上限 ${maxTotalWords} 词），请精简文字并用视觉结构表达`);
+    }
+
+    // 3. 独立 data-say 旁白总字数上限（防止通过 data-say 堆叠长段落）
+    if (metrics.dataSayWords > maxDataSayWords) {
+      gates.svg_text_density = false;
+      errors.push(`${prefix}图内 data-say 旁白文字过多（共 ${metrics.dataSayWords} 词，上限 ${maxDataSayWords} 词），请将分步解说移至图外 steps[].md，不要在 SVG 内堆叠段落`);
+    }
+
+    // 4. 几何图元存在性与比例校验
     if (metrics.textCount > 0 && metrics.primitiveCount === 0) {
       gates.svg_text_density = false;
       errors.push(`${prefix}图里只有文字没有几何图形（rect/circle/line/path 等），不能用纯文字幻灯片代替示意图`);
@@ -444,9 +616,18 @@ export function validateSvgMarkup(svg, opts = {}) {
         gates.svg_text_density = false;
         errors.push(`${prefix}图里文字过多而几何图形过少（${metrics.textCount} 个 <text>，仅 ${metrics.primitiveCount} 个图形，至少需要 ${minNeeded} 个），疑似文字幻灯片`);
       }
-    } else if (metrics.totalWords > 180 && metrics.primitiveCount < 3) {
+    }
+
+    // 5. 结构编码存在性校验：拦截仅由平铺 <rect> + <text> 组成的卡片网格
+    if (
+      metrics.primitiveCount > 0 &&
+      (metrics.textCount >= minStructuralTextCount || metrics.totalWords >= highDensityTextWords) &&
+      !metrics.hasStructuralEncoding
+    ) {
       gates.svg_text_density = false;
-      errors.push(`${prefix}图内总文字量过大（${metrics.totalWords} 词）且图形元素不足（${metrics.primitiveCount} 个），请用视觉结构而非大段文字表达`);
+      errors.push(
+        `${prefix}图内仅有 ${metrics.rectCount} 个平铺矩形框与 ${metrics.textCount} 段文字，缺少关系连线（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或层级嵌套包含结构，疑似纯文字矩形卡片幻灯片`,
+      );
     }
   }
 
@@ -603,8 +784,9 @@ export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt 
     '- 只输出完整的 JSON 行（每行一个 JSON 对象），不要代码块，不要道歉或解释。\n' +
     '- 必须包含至少一个合法的 view 块（如 draw 或 steps），严禁退回纯文字回答。\n' +
     '- SVG 必须有完整 <svg viewBox="...">…</svg>、体积小于 30KB、标签严格闭合、不使用 <style>/<image>/<foreignObject>/<a>/<script> 或事件属性。\n' +
-    '- steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应。\n' +
-    '- 图内用清晰的几何图形与短标签表达结构，不要写成大段纯文字幻灯片。\n' +
+    '- steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应，分步解说请放图外 steps[].md，不要在 SVG 的 data-say 中堆叠长段落。\n' +
+    '- 严禁使用平铺的纯文字矩形卡片框做文字幻灯片：请移除纯文字卡片框，将每个 <text> 节点标签缩短至 8 词（约 12–15 个汉字）以内、整张 SVG 总字数控制在 120 词以内。\n' +
+    '- 必须补充有效的视觉结构编码：至少包含关系连线/箭头（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的层级嵌套 <rect> 包含结构。\n' +
     (snippet ? `\n【你上一次的无效输出（供参考定位问题）】\n${snippet}` : '')
   );
 }
