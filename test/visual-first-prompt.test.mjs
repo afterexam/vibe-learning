@@ -7,6 +7,7 @@ import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { checkTopic } from '../render.mjs';
+import { validateSvgMarkup } from '../visual-validator.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SPEC_PATH = path.join(REPO, 'answer-spec.md');
@@ -33,10 +34,12 @@ test('answer-spec.md is under 20 KB, visual-first, and embeds 3 valid canonical 
     assert.ok(!spec.includes(banned), `answer-spec.md must not include legacy rule: ${banned}`);
   }
 
-  // Required rules: concise label budget, steps[].md narration, security restrictions
+  // Required rules: concise label budget, steps[].md narration, highlight ink pairing, security restrictions
   assert.match(spec, /2–5 个词/);
   assert.match(spec, /steps\[\]\.md/);
   assert.match(spec, /\.st-frame/);
+  assert.ok(spec.includes('--marker-ink'), 'answer-spec.md must document --marker-ink');
+  assert.ok(spec.includes('--accent-ink'), 'answer-spec.md must document --accent-ink');
   for (const tag of ['<script>', '<style>', '<image>', '<foreignObject>', '<a>', '外部链接']) {
     assert.ok(spec.includes(tag), `answer-spec.md must preserve security restriction for ${tag}`);
   }
@@ -62,6 +65,10 @@ test('answer-spec.md is under 20 KB, visual-first, and embeds 3 valid canonical 
     assert.ok(v.svg.includes('var(--'), 'Canonical SVG must use CSS color variables');
     assert.ok(!/<(script|style|image|foreignObject|a)\b/i.test(v.svg), 'Canonical SVG must obey security restrictions');
     assert.ok(!/data-say=/i.test(v.svg), 'Canonical SVG must not stack data-say prose paragraphs');
+    assert.ok(!/fill:var\(--marker\)[^>]*><text[^>]*fill:var\(--ink\)/.test(v.svg), `Canonical SVG「${v.title}」must not pair --marker with --ink`);
+    const vr = validateSvgMarkup(v.svg, v.kind === 'steps' ? { steps: v.steps } : {});
+    assert.equal(vr.ok, true, `Canonical SVG「${v.title}」must pass validateSvgMarkup: ${vr.errors.join('; ')}`);
+    assert.equal(vr.metrics.highlightInkMismatches, 0, `Canonical SVG「${v.title}」must have 0 highlight ink mismatches`);
   }
 
   for (const s of steps) {
