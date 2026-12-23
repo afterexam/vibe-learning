@@ -21,7 +21,8 @@ import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopic, codeRev, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
 import { SVG_POLICY, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, summarizeTelemetry } from './visual-validator.mjs';
 import { repairAnswer } from './answer-repair.mjs';
-import { initSentry, setStateProvider, sentryOn, capture, report, crumb, inRequest, routeOf, count, head, tail, hostOf } from './sentry.mjs';
+import { initSentry, setStateProvider, sentryOn, capture, report, reportFeedback, crumb, inRequest, routeOf, count, head, tail, hostOf } from './sentry.mjs';
+import { recordFeedback, FEEDBACK_MAX_BODY } from './feedback.mjs';
 
 // 报错上报：只在前台跑服务（run）且设了 SENTRY_DSN 时才加载 @sentry/node；没设或没装这个包都照常启动
 if (process.argv[2] === 'run') await initSentry({ here: HERE });
@@ -234,6 +235,13 @@ async function handle(req, res) {
       return json(res, 200, readJson(path.join(dir, 'last.json')) || {});
     case 'POST at':
       return saveAt(req, res, dir);
+    // 回答下面的赞 / 踩（和可选的原因）：追加进数据目录的 feedback.jsonl，赞、踩各报一条 Sentry
+    case 'POST feedback': {
+      const body = await readBody(req, res, FEEDBACK_MAX_BODY);
+      if (body === undefined) return;
+      const r = recordFeedback({ root: ROOT, dir, slug, body, report: reportFeedback });
+      return json(res, r.code, r.body);
+    }
     case 'GET topic':
       return json(res, 200, { topic: servedTopic(readJson(path.join(dir, 'topic.json'))) });
     case 'GET doc': {
@@ -2900,20 +2908,20 @@ function errorCode(msg) {
 }
 
 // ---------- 小工具 ----------
-function readBody(req, res) {
+function readBody(req, res, max = MAX_BODY) {
   return new Promise((resolve) => {
     let size = 0;
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > MAX_BODY) {
+      if (size > max) {
         json(res, 413, { error: 'too_large' });
         req.destroy();
         resolve(undefined);
       } else chunks.push(c);
     });
     req.on('end', () => {
-      if (size > MAX_BODY) return;
+      if (size > max) return;
       try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch {
         json(res, 400, { error: 'json' });
         resolve(undefined);
