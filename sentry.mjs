@@ -209,6 +209,28 @@ export function report(message, o = {}) {
   if (!S) return;
   try { if (throttled(o)) return; S.withScope((scope) => { scopeFor(scope, { level: 'error', ...o }); S.captureMessage(String(message).slice(0, 300)); }); } catch { /* 同上 */ }
 }
+// 回答下的赞 / 踩：每一票都报（不走上面的每小时限额，限速在 feedback.mjs 里做），按票分成两个 issue：
+// 「answer feedback: up」（info）和「answer feedback: down」（warning）。补写的原因再报一条，同标题同分组，tag feedback.kind=reason。
+// 带回答 id、所在页、问题开头（≤200 字）和原因（≤500 字）；不带任何学习者身份、IP、cookie。
+export function reportFeedback(vote, o = {}) {
+  if (!S || (vote !== 'up' && vote !== 'down')) return false;
+  try {
+    const level = vote === 'down' ? 'warning' : 'info';
+    const kind = o.kind === 'reason' ? 'reason' : 'vote';
+    S.withScope((scope) => {
+      scopeFor(scope, {
+        level,
+        tags: { 'feedback.vote': vote, 'feedback.page': (o.slug || '') + (o.page ? '#' + o.page : ''), 'feedback.kind': kind },
+        extra: { answer_id: o.answerId, page: o.page || '', slug: o.slug, question_key: o.questionKey ? String(o.questionKey).slice(0, 200) : undefined, reason: o.reason ? String(o.reason).slice(0, 500) : undefined },
+        fingerprint: ['answer-feedback', vote],
+      });
+      S.captureMessage('answer feedback: ' + vote, level);
+    });
+    return true;
+  } catch { return false; }
+}
+// 只给测试用：换上一个假的 Sentry
+export function __setSentryForTest(mod) { S = mod || null; }
 export function crumb(category, message, data, level = 'info') {
   if (!S) return;
   try { S.addBreadcrumb({ category, message: String(message).slice(0, 300), data, level }); } catch { /* 同上 */ }
