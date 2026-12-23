@@ -38,8 +38,9 @@ test('template.html defines all 6 declarative motion primitives and keeps DOMPur
   assert.match(html, /data-stplay/);
   assert.match(html, /data-streplay/);
   assert.match(html, /prefers-reduced-motion:\s*reduce/);
-  // Security guardrail: DOMPurify FORBID_TAGS unchanged
-  assert.match(html, /FORBID_TAGS:\s*\['style',\s*'image',\s*'foreignObject',\s*'a',\s*'script'\]/);
+  // Security guardrail: DOMPurify uses unified SVG_POLICY.forbidTags (including all 5 original forbidden tags + use/set/discard/mpath/iframe)
+  assert.match(html, /FORBID_TAGS:\s*SVG_POLICY\.forbidTags/);
+  assert.match(html, /forbidTags:\s*\['style',\s*'image',\s*'foreignObject',\s*'a',\s*'script'/);
 });
 
 test('headless Chrome verifies draw-on, transforms, focus, smooth exit, playback, and DOMPurify security', { skip: !CHROME }, () => {

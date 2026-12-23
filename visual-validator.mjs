@@ -6,8 +6,66 @@ import path from 'node:path';
 export const MAX_SVG_BYTES = 30000;
 export const MAX_WORDS_PER_TEXT = 25;
 export const MIN_PRIMITIVE_RATIO = 0.25;
-export const FORBIDDEN_SVG_TAGS = Object.freeze(['style', 'image', 'foreignObject', 'a', 'script']);
-export const FORBIDDEN_SVG_TAG_SET = new Set(FORBIDDEN_SVG_TAGS.map((t) => t.toLowerCase()));
+
+// 前后端单一来源的 SVG 安全白名单契约（经 render.mjs / serve.mjs 注入到 template.html 与 home.html）
+export const SVG_POLICY = Object.freeze({
+  // 禁用标签：包含既有 5 项 + iframe + DOMPurify 剥离或非受控 SMIL/复用标签
+  forbidTags: Object.freeze([
+    'style', 'image', 'foreignObject', 'a', 'script',
+    'iframe', 'use', 'set', 'discard', 'mpath', 'animateMotion', 'animateColor',
+  ]),
+  // 受控 SMIL 动效标签
+  smilTags: Object.freeze(['animate', 'animateTransform']),
+  // DOMPurify 3.2.3 svg profile 额外放行标签（animateTransform 已在默认 profile 中）
+  addTags: Object.freeze(['animate']),
+  // 受控 SMIL 标签允许的属性白名单
+  smilAttrs: Object.freeze([
+    'attributeName', 'type', 'from', 'to', 'values', 'dur',
+    'begin', 'repeatCount', 'keyTimes', 'calcMode', 'fill',
+  ]),
+  // DOMPurify 3.2.3 默认 SVG 属性集缺失、需要显式 ADD_ATTR 的受控 SMIL 属性
+  addAttrs: Object.freeze(['from', 'to', 'calcMode']),
+  // 受控 SMIL attributeName 仅允许视觉几何与样式属性，严禁 href/xlink:href/事件/外部请求
+  allowedAttributeNames: Object.freeze([
+    'opacity', 'fill-opacity', 'stroke-opacity', 'transform',
+    'stroke-dashoffset', 'stroke-width',
+    'cx', 'cy', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'r', 'rx', 'ry',
+    'width', 'height', 'fill', 'stroke', 'd', 'points',
+  ]),
+  allowedTransformTypes: Object.freeze(['translate', 'scale', 'rotate', 'skewX', 'skewY']),
+  allowedSmilFills: Object.freeze(['freeze', 'remove']),
+  allowedCalcModes: Object.freeze(['discrete', 'linear', 'paced', 'spline']),
+  allowedDataAnims: Object.freeze(['draw', 'slide', 'scale', 'rotate', 'pulse']),
+  // 与 DOMPurify 3.2.3 (svg + svgFilters + addTags - forbidTags) 严格对齐的允许标签全集
+  allowedTags: Object.freeze([
+    'svg', 'g', 'defs', 'symbol', 'title', 'desc', 'metadata', 'switch', 'view',
+    'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon',
+    'text', 'tspan', 'textPath', 'tref',
+    'clipPath', 'mask', 'pattern', 'marker',
+    'linearGradient', 'radialGradient', 'stop',
+    'filter', 'feBlend', 'feColorMatrix', 'feComponentTransfer', 'feComposite',
+    'feConvolveMatrix', 'feDiffuseLighting', 'feDisplacementMap', 'feDistantLight',
+    'feDropShadow', 'feFlood', 'feFuncA', 'feFuncB', 'feFuncG', 'feFuncR',
+    'feGaussianBlur', 'feImage', 'feMerge', 'feMergeNode', 'feMorphology',
+    'feOffset', 'fePointLight', 'feSpecularLighting', 'feSpotLight', 'feTile', 'feTurbulence',
+    'altGlyph', 'altGlyphDef', 'altGlyphItem', 'font', 'glyph', 'glyphRef', 'hkern', 'vkern',
+    'animate', 'animateTransform',
+  ]),
+  // 性能与渲染护栏：单张 SVG 最多 20 个 SMIL 动画节点，单次周期不低于 200ms (0.2s)
+  maxSmilNodes: 20,
+  minSmilDurMs: 200,
+});
+
+export const FORBIDDEN_SVG_TAGS = SVG_POLICY.forbidTags;
+export const FORBIDDEN_SVG_TAG_SET = new Set(SVG_POLICY.forbidTags.map((t) => t.toLowerCase()));
+export const ALLOWED_SVG_TAG_SET = new Set(SVG_POLICY.allowedTags.map((t) => t.toLowerCase()));
+export const SMIL_TAG_SET = new Set(SVG_POLICY.smilTags.map((t) => t.toLowerCase()));
+export const SMIL_ATTR_SET = new Set(SVG_POLICY.smilAttrs.map((a) => a.toLowerCase()));
+export const ALLOWED_SMIL_ATTR_NAME_SET = new Set(SVG_POLICY.allowedAttributeNames.map((a) => a.toLowerCase()));
+export const ALLOWED_TRANSFORM_TYPE_SET = new Set(SVG_POLICY.allowedTransformTypes.map((t) => t.toLowerCase()));
+export const ALLOWED_SMIL_FILL_SET = new Set(SVG_POLICY.allowedSmilFills.map((f) => f.toLowerCase()));
+export const ALLOWED_CALC_MODE_SET = new Set(SVG_POLICY.allowedCalcModes.map((c) => c.toLowerCase()));
+export const ALLOWED_DATA_ANIM_SET = new Set(SVG_POLICY.allowedDataAnims.map((a) => a.toLowerCase()));
 export const GEOMETRIC_PRIMITIVE_TAGS = new Set(['rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'path']);
 
 export const QUALITY_GATES = Object.freeze([
@@ -216,6 +274,50 @@ function stripSvgProlog(src) {
   return s.trim();
 }
 
+// 解析标签属性列表，返回 [{ name, lower, value }]
+export function parseSvgAttributes(attrStr) {
+  const attrs = [];
+  const s = String(attrStr || '');
+  const re = /([A-Za-z_:][\w:.-]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  for (let m; (m = re.exec(s));) {
+    const name = m[1];
+    const value = m[2] ?? m[3] ?? m[4] ?? '';
+    attrs.push({ name, lower: name.toLowerCase(), value });
+  }
+  return attrs;
+}
+
+// 解析 SMIL 时长字符串（如 2s / 500ms / 1.5 / 00:02）为毫秒数；非法返回 null
+export function parseSmilDurationMs(raw) {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (!s) return null;
+  if (s === 'indefinite') return Infinity;
+  const m = /^(\d+(?:\.\d+)?|\.\d+)\s*(ms|s|min|h)?$/.exec(s);
+  if (m) {
+    const n = parseFloat(m[1]);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    const unit = m[2] || 's';
+    if (unit === 'ms') return n;
+    if (unit === 's') return n * 1000;
+    if (unit === 'min') return n * 60000;
+    if (unit === 'h') return n * 3600000;
+  }
+  // 支持 mm:ss 或 hh:mm:ss(.ms)
+  const clk = /^(?:(\d+):)?(\d{1,2}):(\d{1,2}(?:\.\d+)?)$/.exec(s);
+  if (clk) {
+    const h = clk[1] ? Number(clk[1]) : 0;
+    const min = Number(clk[2]);
+    const sec = Number(clk[3]);
+    const ms = (h * 3600 + min * 60 + sec) * 1000;
+    return Number.isFinite(ms) && ms > 0 ? ms : null;
+  }
+  return null;
+}
+
+const SAFE_SMIL_BEGIN_RE = /^(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?)(?:\s*;\s*(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?))*$/i;
+const EXTERNAL_URL_RE = /url\(\s*['"]?(?!#)/i;
+const JS_URI_RE = /\bjavascript\s*:/i;
+
 // 校验单张 SVG 的结构、大小、标签平衡、禁用标签、步骤一致性和文字密度
 export function validateSvgMarkup(svg, opts = {}) {
   const {
@@ -269,12 +371,17 @@ export function validateSvgMarkup(svg, opts = {}) {
     errors.push(`${prefix}svg 体积过大（${metrics.bytes} 字节，上限 ${maxBytes} 字节）`);
   }
 
-  // Tokenize for balanced tags, forbidden tags, and primitive counts
+  // Tokenize for balanced tags, forbidden tags, SMIL/attribute policy, and primitive counts
   const tokens = tokenizeSvg(src);
   const stack = [];
   const forbiddenFound = new Set();
+  const disallowedFound = new Set();
+  const invalidDataAnims = new Set();
+  const smilViolations = [];
   let eventHandlerFound = false;
   let jsUriFound = false;
+  let externalRefFound = false;
+  let smilCount = 0;
   let defsDepth = 0;
 
   for (const tok of tokens) {
@@ -286,13 +393,73 @@ export function validateSvgMarkup(svg, opts = {}) {
     if (tok.type === 'open' || tok.type === 'self') {
       if (FORBIDDEN_SVG_TAG_SET.has(tok.lower)) {
         forbiddenFound.add(tok.tag);
+      } else if (!ALLOWED_SVG_TAG_SET.has(tok.lower)) {
+        disallowedFound.add(tok.tag);
       }
-      if (/\son[a-z]+\s*=/i.test(tok.attrs)) {
-        eventHandlerFound = true;
+      const attrs = parseSvgAttributes(tok.attrs);
+      const isSmil = SMIL_TAG_SET.has(tok.lower);
+      if (isSmil) smilCount++;
+      let smilAttrName = null;
+
+      for (const a of attrs) {
+        const val = String(a.value || '').trim();
+        if (/^on[a-z]+$/i.test(a.lower)) {
+          eventHandlerFound = true;
+          continue;
+        }
+        if (a.lower === 'href' || a.lower === 'xlink:href') {
+          if (JS_URI_RE.test(val)) jsUriFound = true;
+          else if (!val.startsWith('#')) externalRefFound = true;
+        }
+        if (EXTERNAL_URL_RE.test(val)) {
+          externalRefFound = true;
+        }
+        if (JS_URI_RE.test(val)) {
+          jsUriFound = true;
+        }
+        if (a.lower === 'data-anim' || a.lower === 'data-motion') {
+          if (!val || !ALLOWED_DATA_ANIM_SET.has(val.toLowerCase())) {
+            invalidDataAnims.add(`${a.name}="${val}"`);
+          }
+        }
+        if (isSmil) {
+          if (!SMIL_ATTR_SET.has(a.lower)) {
+            smilViolations.push(`<${tok.tag}> 包含非白名单属性 ${a.name}`);
+            continue;
+          }
+          if (a.lower === 'attributename') {
+            smilAttrName = val;
+            if (!ALLOWED_SMIL_ATTR_NAME_SET.has(val.toLowerCase())) {
+              smilViolations.push(`<${tok.tag}> 的 attributeName="${val}" 不在安全视觉属性白名单中`);
+            }
+          } else if (a.lower === 'type' && tok.lower === 'animatetransform') {
+            if (!ALLOWED_TRANSFORM_TYPE_SET.has(val.toLowerCase())) {
+              smilViolations.push(`<${tok.tag}> 的 type="${val}" 不合法`);
+            }
+          } else if (a.lower === 'dur') {
+            const ms = parseSmilDurationMs(val);
+            if (ms == null || ms < SVG_POLICY.minSmilDurMs) {
+              smilViolations.push(`<${tok.tag}> 的 dur="${val}" 非法或低于最小周期 ${SVG_POLICY.minSmilDurMs}ms`);
+            }
+          } else if (a.lower === 'begin' && val) {
+            if (!SAFE_SMIL_BEGIN_RE.test(val)) {
+              smilViolations.push(`<${tok.tag}> 的 begin="${val}" 仅允许安全时钟值（如 0s/0.5s/200ms/indefinite）`);
+            }
+          } else if (a.lower === 'fill' && val) {
+            if (!ALLOWED_SMIL_FILL_SET.has(val.toLowerCase())) {
+              smilViolations.push(`<${tok.tag}> 的 fill="${val}" 仅允许 freeze 或 remove`);
+            }
+          } else if (a.lower === 'calcmode' && val) {
+            if (!ALLOWED_CALC_MODE_SET.has(val.toLowerCase())) {
+              smilViolations.push(`<${tok.tag}> 的 calcMode="${val}" 不合法`);
+            }
+          }
+        }
       }
-      if (/(?:href|xlink:href)\s*=\s*(?:"\s*javascript:|'\s*javascript:)/i.test(tok.attrs)) {
-        jsUriFound = true;
+      if (isSmil && !smilAttrName) {
+        smilViolations.push(`<${tok.tag}> 缺少合法的 attributeName 属性`);
       }
+
       if (defsDepth === 0 && GEOMETRIC_PRIMITIVE_TAGS.has(tok.lower)) {
         metrics.primitiveCount++;
       }
@@ -322,18 +489,42 @@ export function validateSvgMarkup(svg, opts = {}) {
     gates.svg_balanced_tags = false;
     errors.push(`${prefix}SVG 存在未闭合标签：<${stack.join('>, <')}>`);
   }
+  if (smilCount > SVG_POLICY.maxSmilNodes) {
+    smilViolations.push(`SMIL 动画节点数量过多（${smilCount} 个，上限 ${SVG_POLICY.maxSmilNodes} 个）`);
+  }
+  metrics.smilCount = smilCount;
 
   // Gate: svg_forbidden_tags
-  if (forbiddenFound.size || eventHandlerFound || jsUriFound) {
+  if (
+    forbiddenFound.size ||
+    disallowedFound.size ||
+    eventHandlerFound ||
+    jsUriFound ||
+    externalRefFound ||
+    invalidDataAnims.size ||
+    smilViolations.length
+  ) {
     gates.svg_forbidden_tags = false;
     if (forbiddenFound.size) {
       errors.push(`${prefix}svg 包含被 DOMPurify 清除的禁用标签：${[...forbiddenFound].join(', ')}`);
     }
+    if (disallowedFound.size) {
+      errors.push(`${prefix}svg 包含不在白名单中的标签（会被 DOMPurify 清除）：${[...disallowedFound].join(', ')}`);
+    }
     if (eventHandlerFound) {
-      errors.push(`${prefix}svg 包含禁用的内联事件属性（如 onclick/onload）`);
+      errors.push(`${prefix}svg 包含禁用的内联事件属性（如 onclick/onload/onbegin）`);
     }
     if (jsUriFound) {
-      errors.push(`${prefix}svg 包含禁用的 javascript: 链接`);
+      errors.push(`${prefix}svg 包含禁用的 javascript: 链接或表达式`);
+    }
+    if (externalRefFound) {
+      errors.push(`${prefix}svg 包含外部 href/xlink:href 或外部 url(...) 引用（仅允许文档内 #id 引用）`);
+    }
+    if (invalidDataAnims.size) {
+      errors.push(`${prefix}svg 包含非法的声明式动效属性：${[...invalidDataAnims].join(', ')}（仅允许 ${SVG_POLICY.allowedDataAnims.join('/')}）`);
+    }
+    for (const v of smilViolations.slice(0, 5)) {
+      errors.push(`${prefix}${v}`);
     }
   }
 
@@ -587,7 +778,7 @@ export function validateAnswer(text, opts = {}) {
   };
 }
 
-// 构造发回模型的定向修复提示词
+// 整段重答用的修复提示词。api/ask 已改成只修出问题的块（answer-repair.mjs），这个留给要整段重答的调用方
 export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt = 1) {
   const errs = arr(validation?.errors);
   const failedGates = Object.entries(validation?.gates || {})
@@ -602,7 +793,9 @@ export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt 
     '\n\n严格要求：\n' +
     '- 只输出完整的 JSON 行（每行一个 JSON 对象），不要代码块，不要道歉或解释。\n' +
     '- 必须包含至少一个合法的 view 块（如 draw 或 steps），严禁退回纯文字回答。\n' +
-    '- SVG 必须有完整 <svg viewBox="...">…</svg>、体积小于 30KB、标签严格闭合、不使用 <style>/<image>/<foreignObject>/<a>/<script> 或事件属性。\n' +
+    '- SVG 必须有完整 <svg viewBox="...">…</svg>、体积小于 30KB、标签严格闭合；严禁使用 <use>/<set>/<discard>/<mpath>/<style>/<image>/<foreignObject>/<a>/<script>/<iframe>、外部 href/url(...) 引用或任何 on* 内联事件属性。\n' +
+    '- 连续动效仅允许受控 SMIL 标签 <animate> 与 <animateTransform>（单图 ≤ 20 个、dur ≥ 0.2s），仅使用安全属性（attributeName/type/from/to/values/dur/begin/repeatCount/keyTimes/calcMode/fill），且 attributeName 仅限视觉几何与样式属性（如 opacity/transform/stroke-dashoffset/cx/cy/x/y/r/width/height/fill/stroke），严禁修改 href/xlink:href。\n' +
+    '- 声明式动效 data-anim / data-motion 仅允许 draw/slide/scale/rotate/pulse。\n' +
     '- steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应。\n' +
     '- 图内用清晰的几何图形与短标签表达结构，不要写成大段纯文字幻灯片。\n' +
     (snippet ? `\n【你上一次的无效输出（供参考定位问题）】\n${snippet}` : '')
@@ -629,6 +822,39 @@ export function appendTelemetry(dir, entry) {
     errors: arr(entry.errors).slice(0, 10),
     detached: !!entry.detached,
   };
+  // 定向修图（answer-repair.mjs）的统计：有才写，老记录没有这些字段
+  for (const k of ['repairTargets', 'repairCalls', 'repairedBlocks', 'bestEffortBlocks', 'droppedBlocks', 'insertedBlocks']) {
+    if (entry[k] != null) record[k] = Math.max(0, Number(entry[k]) || 0);
+  }
+  if (entry.kept != null) record.kept = !!entry.kept;
+  try {
+    const file = telemetryFilePath(dir);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, JSON.stringify(record) + '\n', 'utf8');
+  } catch { /* 写遥测失败不影响主流程 */ }
+  return record;
+}
+
+export function appendSvgStripTelemetry(dir, entry) {
+  if (!dir) return null;
+  const cleanList = (v) => arr(v).map((x) => String(x || '').trim().slice(0, 64)).filter(Boolean).slice(0, 32);
+  const removedTags = cleanList(entry?.removedTags);
+  const removedAttrs = cleanList(entry?.removedAttrs);
+  const removedCount = Math.max(
+    removedTags.length + removedAttrs.length,
+    Math.min(500, Math.max(0, Math.round(Number(entry?.removedCount || 0)))),
+  );
+  if (!removedCount) return null;
+  const record = {
+    at: new Date().toISOString(),
+    event: 'svg_strip',
+    endpoint: 'client_render',
+    viewKind: String(entry?.viewKind || 'draw').slice(0, 32),
+    title: String(entry?.title || '').slice(0, 120),
+    removedCount,
+    removedTags,
+    removedAttrs,
+  };
   try {
     const file = telemetryFilePath(dir);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -641,6 +867,13 @@ export function summarizeTelemetry(dir) {
   const file = telemetryFilePath(dir);
   const gates = {};
   for (const g of QUALITY_GATES) gates[g] = { pass: 0, fail: 0, passRate: 1 };
+  const svgStrips = {
+    total: 0,
+    removedNodesTotal: 0,
+    byTag: {},
+    byAttr: {},
+    recent: [],
+  };
   const summary = {
     total: 0,
     passed: 0,
@@ -648,9 +881,14 @@ export function summarizeTelemetry(dir) {
     initialPassed: 0,
     repaired: 0,
     repairAttemptsTotal: 0,
+    repairCallsTotal: 0,
+    repairedBlocksTotal: 0,
+    droppedBlocksTotal: 0,
+    insertedBlocksTotal: 0,
     avgLatencyMs: 0,
     gates,
     byMode: {},
+    svgStrips,
   };
   if (!dir || !fs.existsSync(file)) return summary;
   let latencySum = 0;
@@ -658,12 +896,36 @@ export function summarizeTelemetry(dir) {
   for (const line of lines) {
     let rec;
     try { rec = JSON.parse(line); } catch { continue; }
+    if (rec.event === 'svg_strip') {
+      svgStrips.total++;
+      svgStrips.removedNodesTotal += Number(rec.removedCount || 0);
+      for (const t of arr(rec.removedTags)) {
+        svgStrips.byTag[t] = (svgStrips.byTag[t] || 0) + 1;
+      }
+      for (const a of arr(rec.removedAttrs)) {
+        svgStrips.byAttr[a] = (svgStrips.byAttr[a] || 0) + 1;
+      }
+      svgStrips.recent.push({
+        at: rec.at,
+        viewKind: rec.viewKind || 'draw',
+        title: rec.title || '',
+        removedCount: Number(rec.removedCount || 0),
+        removedTags: arr(rec.removedTags),
+        removedAttrs: arr(rec.removedAttrs),
+      });
+      if (svgStrips.recent.length > 10) svgStrips.recent.shift();
+      continue;
+    }
     summary.total++;
     if (rec.ok) summary.passed++;
     else summary.failed++;
     if (rec.initialOk) summary.initialPassed++;
     if (rec.ok && !rec.initialOk && rec.repairAttempts > 0) summary.repaired++;
     summary.repairAttemptsTotal += Number(rec.repairAttempts || 0);
+    summary.repairCallsTotal += Number(rec.repairCalls || 0);
+    summary.repairedBlocksTotal += Number(rec.repairedBlocks || 0);
+    summary.droppedBlocksTotal += Number(rec.droppedBlocks || 0);
+    summary.insertedBlocksTotal += Number(rec.insertedBlocks || 0);
     latencySum += Number(rec.latencyMs || 0);
     const m = rec.mode || 'unknown';
     if (!summary.byMode[m]) summary.byMode[m] = { total: 0, passed: 0, failed: 0, repaired: 0 };

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validateViewBlock } from './visual-validator.mjs';
+import { SVG_POLICY, validateViewBlock } from './visual-validator.mjs';
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const SLUG = /^[a-z0-9][a-z0-9-]*$/;
@@ -40,11 +40,12 @@ export function renderTopic(dir, serve = (t) => t) {
   return '<!DOCTYPE html>\n<html lang="zh-CN">\n' + template
     .replace('__TITLE__', () => escapeHtml(topic.title || 'Vibe Learning'))
     .replace('__TOPIC_JSON__', () => embed(topic))
-    .replace('__SPEC_JSON__', () => embed(spec)) + '\n</html>\n';
+    .replace('__SPEC_JSON__', () => embed(spec))
+    .replace('__SVG_POLICY_JSON__', () => embed(SVG_POLICY)) + '\n</html>\n';
 }
 
-// 页面代码最后改动的时间：模板或回答格式改了，开着的页面就刷新
-const CODE_REV_FILES = ['template.html', 'answer-spec.md', 'home.html', 'vendor/vl-theme.css', 'vendor/vl-a11y.js', 'vendor/vl-a11y.css'];
+// 页面代码最后改动的时间：模板、回答格式、无障碍资源或 SVG 白名单契约改了，开着的页面就刷新
+const CODE_REV_FILES = ['template.html', 'answer-spec.md', 'home.html', 'vendor/vl-theme.css', 'vendor/vl-a11y.js', 'vendor/vl-a11y.css', 'visual-validator.mjs'];
 export function codeRev() {
   const m = (f) => { try { return fs.statSync(path.join(HERE, f)).mtimeMs; } catch { return 0; } };
   return Math.max(...CODE_REV_FILES.map(m));

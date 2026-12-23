@@ -19,7 +19,8 @@ import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopic, codeRev, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
-import { fixEscapes, validateAnswer, validateBlocks, buildRepairPrompt, appendTelemetry, summarizeTelemetry } from './visual-validator.mjs';
+import { SVG_POLICY, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, summarizeTelemetry } from './visual-validator.mjs';
+import { repairAnswer } from './answer-repair.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, crumb, inRequest, routeOf, count, head, tail, hostOf } from './sentry.mjs';
 
 // 报错上报：只在前台跑服务（run）且设了 SENTRY_DSN 时才加载 @sentry/node；没设或没装这个包都照常启动
@@ -282,6 +283,13 @@ async function handle(req, res) {
       return customSubmit(req, res, dir);
     case 'GET telemetry':
       return json(res, 200, summarizeTelemetry(dir));
+    case 'POST telemetry': {
+      const body = await readBody(req, res);
+      if (body === undefined) return;
+      if (!body || typeof body !== 'object') return json(res, 400, { error: 'telemetry' });
+      const rec = appendSvgStripTelemetry(dir, body);
+      return json(res, 200, { ok: true, recorded: !!rec });
+    }
     case 'GET files':
       return json(res, 200, { files: listFiles(dir) });
     case 'GET file': {
@@ -422,7 +430,7 @@ async function homePage(course) {
     fsp.readFile(path.join(HERE, 'home.html'), 'utf8'),
     getHomeSnapshot(),
   ]);
-  return tpl.replace('__HOME_JSON__', () => embed({ ...snap.data, ...(course ? { course } : {}) }));
+  return tpl.replace('__HOME_JSON__', () => embed({ ...snap.data, svgPolicy: SVG_POLICY, ...(course ? { course } : {}) }));
 }
 
 // ---------- 开新项目 ----------
@@ -1241,25 +1249,49 @@ function listCol(data, col, orderBy) {
 // ---------- 资料：files/ 下 AI 存的东西 ----------
 function listFiles(dir) {
   const base = path.join(dir, 'files');
+  let realBase;
+  try {
+    const realDir = fs.realpathSync(dir);
+    realBase = fs.realpathSync(base);
+    if (!realBase.startsWith(realDir + path.sep)) return [];
+  } catch {
+    return [];
+  }
   const out = [];
   const walk = (d, rel) => {
     let names = [];
     try { names = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
     for (const e of names) {
-      if (e.name.startsWith('.') || out.length >= 300) continue;
+      if (e.name.startsWith('.') || e.isSymbolicLink() || out.length >= 300) continue;
       const r = rel ? rel + '/' + e.name : e.name;
       if (e.isDirectory()) walk(path.join(d, e.name), r);
-      else if (e.isFile()) { const st = fs.statSync(path.join(d, e.name)); out.push({ name: r, size: st.size, mtime: st.mtimeMs }); }
+      else if (e.isFile()) {
+        try {
+          const st = fs.statSync(path.join(d, e.name));
+          out.push({ name: r, size: st.size, mtime: st.mtimeMs });
+        } catch { /* skip unreadable/vanished entry */ }
+      }
     }
   };
-  walk(base, '');
+  walk(realBase, '');
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
 function filePath(dir, name) {
-  const base = path.join(dir, 'files');
-  const f = path.resolve(base, String(name ?? ''));
-  return name && f.startsWith(base + path.sep) ? f : null;
+  if (!name) return null;
+  const base = path.resolve(dir, 'files');
+  const f = path.resolve(base, String(name));
+  if (!f.startsWith(base + path.sep)) return null;
+  try {
+    const realDir = fs.realpathSync(dir);
+    const realBase = fs.realpathSync(base);
+    if (!realBase.startsWith(realDir + path.sep)) return null;
+    const realFile = fs.realpathSync(f);
+    if (!realFile.startsWith(realBase + path.sep)) return null;
+    return realFile;
+  } catch {
+    return null;
+  }
 }
 
 // ---------- 密码门（可选）----------
@@ -1845,10 +1877,12 @@ async function ask(req, res, dir) {
   let detached = false;
   let cancelled = false;
   let activeRun = null;
+  const activeRuns = new Set(); // 定向修图时可能几张图同时在修
   const controller = {
     kill: () => {
       cancelled = true;
       if (activeRun) activeRun.kill();
+      for (const run of activeRuns) run.kill();
     },
   };
   if (qa) LIVE_ASKS.set(key, controller);
@@ -1871,22 +1905,22 @@ async function ask(req, res, dir) {
   let initialValidation = null;
   let lastValidation = null;
   let repairAttempts = 0;
+  let rep = null; // 定向修图的结果（answer-repair.mjs）
 
+  // 先答一遍（照旧流给页面）。只有一个字都没答出来时才整段再问（页面上本来就没东西，不会「答案消失」）
   for (let attempt = 0; attempt <= MAX_REPAIR_ATTEMPTS; attempt++) {
     if (cancelled) {
       finalResult = { error: 'cancelled', text: '' };
       break;
     }
-    let prompt = basePrompt;
     if (attempt > 0) {
       repairAttempts = attempt;
-      const repairStatus = `图或格式有问题，正在修正（第 ${attempt}/${MAX_REPAIR_ATTEMPTS} 次）`;
+      const repairStatus = `没有收到回答，正在重新回答（第 ${attempt}/${MAX_REPAIR_ATTEMPTS} 次）`;
       if (live) { live.status = repairStatus; live.text = ''; live.reset++; }
       send({ status: repairStatus, reset: true });
-      prompt = buildRepairPrompt(basePrompt, finalResult?.text || '', lastValidation, attempt);
     }
     activeRun = runAgent({
-      prompt,
+      prompt: basePrompt,
       images,
       cwd: dir,
       tools: useTools ? 'learn' : 'none',
@@ -1906,8 +1940,57 @@ async function ask(req, res, dir) {
     const validation = validateAnswer(r.text || '', { requireView: true });
     if (attempt === 0) initialValidation = validation;
     lastValidation = validation;
-    if (validation.ok) break;
-    console.log(new Date().toISOString(), '视觉校验未通过', path.basename(dir), qa?.id || '-', `attempt=${attempt}`, validation.errors.join('；'));
+    if (validation.ok || String(r.text || '').trim()) break;
+    console.log(new Date().toISOString(), '模型没有回答任何内容', path.basename(dir), qa?.id || '-', `attempt=${attempt}`);
+  }
+
+  // 没过视觉校验：只修出问题的那几张图（或补一张图），已经写好的字和合格的图都留着，页面上的字不清空
+  if (!cancelled && finalResult && !finalResult.error && lastValidation && !lastValidation.ok && String(finalResult.text || '').trim()) {
+    console.log(new Date().toISOString(), '视觉校验未通过，定向修图', path.basename(dir), qa?.id || '-', lastValidation.errors.join('；'));
+    const t0 = Date.now();
+    rep = await repairAnswer({
+      text: finalResult.text,
+      question: qa0 ? qa0.q : '',
+      maxAttempts: Math.max(0, MAX_REPAIR_ATTEMPTS - repairAttempts),
+      onStatus: (s) => { if (live) live.status = s; send({ status: s }); },
+      run: (prompt, meta) => {
+        if (cancelled) return Promise.resolve({ error: 'cancelled', text: '' });
+        // 修图只要这一块：不带附件、不给工具、不流给页面；模型自己的进度（在想多少字）接在状态后面
+        const run = runAgent({
+          prompt,
+          images: [],
+          cwd: dir,
+          tools: 'none',
+          mode,
+          phase: 'repair',
+          node: qa0 ? qa0.id : '',
+          thread: th,
+          attempt: meta.attempt,
+          onDelta: () => {},
+          onStatus: (s) => { if (s) { const st = meta.status + ' · ' + s; if (live) live.status = st; send({ status: st }); } },
+        });
+        activeRuns.add(run);
+        return run.done.finally(() => activeRuns.delete(run));
+      },
+    });
+    repairAttempts += rep.rounds;
+    if (rep.cancelled || cancelled) finalResult = { error: 'cancelled', text: finalResult.text };
+    else {
+      if (rep.changed) {
+        finalResult = { ...finalResult, text: rep.text };
+        // 别的页面（别的设备）看的那份也一次换成拼好的整段
+        if (live) { live.text = rep.text; live.reset++; }
+      }
+      lastValidation = rep.validation;
+    }
+    console.log(new Date().toISOString(), '定向修图结束', path.basename(dir), qa?.id || '-', `targets=${rep.targets} repaired=${rep.repaired} best_effort=${rep.bestEffort} dropped=${rep.dropped} inserted=${rep.inserted} calls=${rep.calls} ${Date.now() - t0}ms`, rep.validation?.ok ? 'ok' : (rep.validation?.errors || []).join('；'));
+    if (sentryOn()) {
+      const info = { slug: path.basename(dir), node_id: qa0 ? qa0.id : '', thread: th, targets: rep.targets, repaired_blocks: rep.repaired, best_effort_blocks: rep.bestEffort, dropped_blocks: rep.dropped, inserted_blocks: rep.inserted, repair_calls: rep.calls, repair_rounds: rep.rounds, repair_ms: Date.now() - t0, initial_errors: (initialValidation?.errors || []).slice(0, 10), final_errors: (rep.validation?.errors || []).slice(0, 10), details: rep.details.slice(0, 12) };
+      crumb('repair', 'targeted repair ' + (rep.validation?.ok ? 'ok' : 'partial'), info);
+      if (!rep.cancelled && (!rep.validation?.ok || rep.dropped || rep.bestEffort)) {
+        report('定向修图没全修好：修好 ' + rep.repaired + '，照原样留 ' + rep.bestEffort + '，去掉 ' + rep.dropped, { level: 'warning', tags: { phase: 'repair', mode, error_code: rep.dropped ? 'repair_dropped' : 'repair_partial' }, extra: info, fingerprint: ['answer-repair', mode, rep.dropped ? 'dropped' : 'partial'] });
+      }
+    }
   }
 
   finished = true;
@@ -1925,6 +2008,9 @@ async function ask(req, res, dir) {
   // 上报：答完了，但回答格式不对（页面会丢字丢图）。在下一轮事件循环里查，不耽误回答
   if (sentryOn() && !r.error && r.text) setImmediate(() => answerFormatCheck(r, { mode, dir, qa: qa0, thread: th, detached }));
   const validationOk = !r.error && !!lastValidation?.ok;
+  // 有字就留着：图修不好的只去掉那一块（dropped），不再因为一张图丢整段回答；一个字都没有才算没答出来
+  const kept = !r.error && !!String(r.text || '').trim();
+  const dropped = rep ? rep.dropped : 0;
   if (!r.error || r.error !== 'cancelled') {
     appendTelemetry(dir, {
       endpoint: 'ask',
@@ -1937,6 +2023,13 @@ async function ask(req, res, dir) {
       gates: lastValidation?.gates || {},
       errors: r.error ? [r.error] : (lastValidation?.errors || []),
       detached,
+      repairTargets: rep ? rep.targets : 0,
+      repairCalls: rep ? rep.calls : 0,
+      repairedBlocks: rep ? rep.repaired : 0,
+      bestEffortBlocks: rep ? rep.bestEffort : 0,
+      droppedBlocks: dropped,
+      insertedBlocks: rep ? rep.inserted : 0,
+      kept,
     });
   }
 
@@ -1946,17 +2039,20 @@ async function ask(req, res, dir) {
     if (r.error === 'cancelled') { removePending(f); return; }
     const text = r.text || '';
     const out = { ...qa, raw: text };
+    if (dropped) out.dropped = dropped;
     if (r.error) {
       out.interrupted = true;
       if (!text) { delete out.raw; out.blocks = [{ t: 'text', md: '（这次没答完：' + r.error + '。可以再问一次。）' }]; }
-    } else if (!validationOk) {
+    } else if (!kept) {
       out.interrupted = true;
       out.validationErrors = lastValidation?.errors || ['视觉校验未通过'];
       delete out.raw;
       out.blocks = [{ t: 'text', md: '（回答未通过视觉校验：' + out.validationErrors.join('；') + '。可以再问一次。）' }];
+    } else if (!validationOk) {
+      out.validationErrors = (lastValidation?.errors || []).slice(0, 10);
     }
     try { writeJson(f, out); } catch { /* 写不了就算了 */ }
-    console.log(new Date().toISOString(), '后台答完，已存', path.basename(dir), qa.id, r.error || (validationOk ? 'ok' : 'validation_failed'), text.length + ' 字');
+    console.log(new Date().toISOString(), '后台答完，已存', path.basename(dir), qa.id, r.error || (validationOk ? 'ok' : kept ? 'kept_with_issues' : 'validation_failed'), text.length + ' 字');
     return;
   }
   if (res.destroyed || res.writableEnded) return;
@@ -1964,7 +2060,7 @@ async function ask(req, res, dir) {
     res.end(JSON.stringify({ error: r.error, message: r.message, text: r.text }) + '\n');
     return;
   }
-  if (!validationOk) {
+  if (!kept) {
     const errs = lastValidation?.errors || ['回答未通过视觉质量校验'];
     res.end(JSON.stringify({
       error: 'visual_validation_failed',
@@ -1976,7 +2072,15 @@ async function ask(req, res, dir) {
     }) + '\n');
     return;
   }
-  res.end(JSON.stringify({ done: true, text: r.text, model: r.model, repairAttempts, gates: lastValidation.gates }) + '\n');
+  res.end(JSON.stringify({
+    done: true,
+    text: r.text,
+    model: r.model,
+    repairAttempts,
+    gates: lastValidation?.gates || {},
+    ...(rep ? { repairedBlocks: rep.repaired, droppedBlocks: dropped, bestEffortBlocks: rep.bestEffort, insertedBlocks: rep.inserted } : {}),
+    ...(validationOk ? {} : { validationErrors: (lastValidation?.errors || []).slice(0, 10) }),
+  }) + '\n');
 }
 
 function answerFormatCheck(r, { mode, dir, qa, thread, detached }) {
