@@ -19,7 +19,7 @@ import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopic, codeRev, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
-import { fixEscapes, validateAnswer, validateBlocks, appendTelemetry, summarizeTelemetry } from './visual-validator.mjs';
+import { SVG_POLICY, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, summarizeTelemetry } from './visual-validator.mjs';
 import { repairAnswer } from './answer-repair.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, crumb, inRequest, routeOf, count, head, tail, hostOf } from './sentry.mjs';
 
@@ -283,6 +283,13 @@ async function handle(req, res) {
       return customSubmit(req, res, dir);
     case 'GET telemetry':
       return json(res, 200, summarizeTelemetry(dir));
+    case 'POST telemetry': {
+      const body = await readBody(req, res);
+      if (body === undefined) return;
+      if (!body || typeof body !== 'object') return json(res, 400, { error: 'telemetry' });
+      const rec = appendSvgStripTelemetry(dir, body);
+      return json(res, 200, { ok: true, recorded: !!rec });
+    }
     case 'GET files':
       return json(res, 200, { files: listFiles(dir) });
     case 'GET file': {
@@ -423,7 +430,7 @@ async function homePage(course) {
     fsp.readFile(path.join(HERE, 'home.html'), 'utf8'),
     getHomeSnapshot(),
   ]);
-  return tpl.replace('__HOME_JSON__', () => embed({ ...snap.data, ...(course ? { course } : {}) }));
+  return tpl.replace('__HOME_JSON__', () => embed({ ...snap.data, svgPolicy: SVG_POLICY, ...(course ? { course } : {}) }));
 }
 
 // ---------- 开新项目 ----------
@@ -1242,25 +1249,49 @@ function listCol(data, col, orderBy) {
 // ---------- 资料：files/ 下 AI 存的东西 ----------
 function listFiles(dir) {
   const base = path.join(dir, 'files');
+  let realBase;
+  try {
+    const realDir = fs.realpathSync(dir);
+    realBase = fs.realpathSync(base);
+    if (!realBase.startsWith(realDir + path.sep)) return [];
+  } catch {
+    return [];
+  }
   const out = [];
   const walk = (d, rel) => {
     let names = [];
     try { names = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
     for (const e of names) {
-      if (e.name.startsWith('.') || out.length >= 300) continue;
+      if (e.name.startsWith('.') || e.isSymbolicLink() || out.length >= 300) continue;
       const r = rel ? rel + '/' + e.name : e.name;
       if (e.isDirectory()) walk(path.join(d, e.name), r);
-      else if (e.isFile()) { const st = fs.statSync(path.join(d, e.name)); out.push({ name: r, size: st.size, mtime: st.mtimeMs }); }
+      else if (e.isFile()) {
+        try {
+          const st = fs.statSync(path.join(d, e.name));
+          out.push({ name: r, size: st.size, mtime: st.mtimeMs });
+        } catch { /* skip unreadable/vanished entry */ }
+      }
     }
   };
-  walk(base, '');
+  walk(realBase, '');
   return out.sort((a, b) => b.mtime - a.mtime);
 }
 
 function filePath(dir, name) {
-  const base = path.join(dir, 'files');
-  const f = path.resolve(base, String(name ?? ''));
-  return name && f.startsWith(base + path.sep) ? f : null;
+  if (!name) return null;
+  const base = path.resolve(dir, 'files');
+  const f = path.resolve(base, String(name));
+  if (!f.startsWith(base + path.sep)) return null;
+  try {
+    const realDir = fs.realpathSync(dir);
+    const realBase = fs.realpathSync(base);
+    if (!realBase.startsWith(realDir + path.sep)) return null;
+    const realFile = fs.realpathSync(f);
+    if (!realFile.startsWith(realBase + path.sep)) return null;
+    return realFile;
+  } catch {
+    return null;
+  }
 }
 
 // ---------- 密码门（可选）----------

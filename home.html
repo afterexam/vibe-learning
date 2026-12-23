@@ -306,18 +306,64 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
   }
   render();
 
-  // 思维模型：图和学习页里一样清理（去掉脚本和外部资源，链接只留图里自己的 #id），再给每张图里的 id 加前缀，几张图都叫 arrow 也不会串
+  // 思维模型：图和学习页里一样按统一 SVG_POLICY 清理（去掉脚本和外部资源，放行受控 SMIL），再给每张图里的 id 加前缀
   const SVG_NS = 'http://www.w3.org/2000/svg';
+  const SVG_POLICY = data.svgPolicy || {
+    forbidTags: ['style', 'image', 'foreignObject', 'a', 'script', 'iframe', 'use', 'set', 'discard', 'mpath', 'animateMotion', 'animateColor'],
+    smilTags: ['animate', 'animateTransform'],
+    addTags: ['animate'],
+    smilAttrs: ['attributeName', 'type', 'from', 'to', 'values', 'dur', 'begin', 'repeatCount', 'keyTimes', 'calcMode', 'fill'],
+    addAttrs: ['from', 'to', 'calcMode'],
+    allowedAttributeNames: ['opacity', 'fill-opacity', 'stroke-opacity', 'transform', 'stroke-dashoffset', 'stroke-width', 'cx', 'cy', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'r', 'rx', 'ry', 'width', 'height', 'fill', 'stroke', 'd', 'points'],
+    allowedTransformTypes: ['translate', 'scale', 'rotate', 'skewX', 'skewY'],
+    allowedSmilFills: ['freeze', 'remove'],
+    allowedCalcModes: ['discrete', 'linear', 'paced', 'spline'],
+    allowedDataAnims: ['draw', 'slide', 'scale', 'rotate', 'pulse'],
+    maxSmilNodes: 20,
+    minSmilDurMs: 200,
+  };
+  const SMIL_TAG_SET = new Set((SVG_POLICY.smilTags || []).map((t) => t.toLowerCase()));
+  const SMIL_ATTR_SET = new Set((SVG_POLICY.smilAttrs || []).map((a) => a.toLowerCase()));
+  const ALLOWED_SMIL_ATTR_NAME_SET = new Set((SVG_POLICY.allowedAttributeNames || []).map((a) => a.toLowerCase()));
+  const ALLOWED_TRANSFORM_TYPE_SET = new Set((SVG_POLICY.allowedTransformTypes || []).map((t) => t.toLowerCase()));
+  const ALLOWED_SMIL_FILL_SET = new Set((SVG_POLICY.allowedSmilFills || []).map((f) => f.toLowerCase()));
+  const ALLOWED_CALC_MODE_SET = new Set((SVG_POLICY.allowedCalcModes || []).map((c) => c.toLowerCase()));
+  const ALLOWED_DATA_ANIM_SET = new Set((SVG_POLICY.allowedDataAnims || []).map((a) => a.toLowerCase()));
+  const SAFE_SMIL_BEGIN_RE = /^(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?)(?:\s*;\s*(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?))*$/i;
+  let homeSmilCount = 0;
   if (window.DOMPurify) {
+    DOMPurify.addHook('afterSanitizeAttributes', (el) => {
+      if (el.namespaceURI === SVG_NS && SMIL_TAG_SET.has(el.tagName.toLowerCase())) {
+        const attrName = (el.getAttribute('attributeName') || '').trim().toLowerCase();
+        if (!attrName || !ALLOWED_SMIL_ATTR_NAME_SET.has(attrName) || ++homeSmilCount > (SVG_POLICY.maxSmilNodes || 20)) el.remove();
+      }
+    });
     DOMPurify.addHook('uponSanitizeAttribute', (node, d) => {
       if (node.namespaceURI !== SVG_NS) return;
-      const v = String(d.attrValue || '');
-      if ((d.attrName === 'href' || d.attrName === 'xlink:href') && !v.startsWith('#')) d.keepAttr = false;
-      else if (/url\(\s*['"]?(?!#)/i.test(v)) d.keepAttr = false;
+      const attrLower = String(d.attrName || '').toLowerCase();
+      const v = String(d.attrValue || '').trim();
+      if ((attrLower === 'href' || attrLower === 'xlink:href') && !v.startsWith('#')) { d.keepAttr = false; return; }
+      if (/url\(\s*['"]?(?!#)/i.test(v) || /\bjavascript\s*:/i.test(v)) { d.keepAttr = false; return; }
+      if ((attrLower === 'data-anim' || attrLower === 'data-motion') && (!v || !ALLOWED_DATA_ANIM_SET.has(v.toLowerCase()))) { d.keepAttr = false; return; }
+      const tagLower = String(node.tagName || '').toLowerCase();
+      if (SMIL_TAG_SET.has(tagLower)) {
+        if (!SMIL_ATTR_SET.has(attrLower)) { d.keepAttr = false; return; }
+        const vl = v.toLowerCase();
+        if (attrLower === 'attributename' && !ALLOWED_SMIL_ATTR_NAME_SET.has(vl)) { d.keepAttr = false; return; }
+        if (attrLower === 'type' && tagLower === 'animatetransform' && !ALLOWED_TRANSFORM_TYPE_SET.has(vl)) { d.keepAttr = false; return; }
+        if (attrLower === 'begin' && v && !SAFE_SMIL_BEGIN_RE.test(v)) { d.keepAttr = false; return; }
+        if (attrLower === 'fill' && v && !ALLOWED_SMIL_FILL_SET.has(vl)) { d.keepAttr = false; return; }
+        if (attrLower === 'calcmode' && v && !ALLOWED_CALC_MODE_SET.has(vl)) { d.keepAttr = false; return; }
+      }
     });
   }
-  const drawing = (src) => (window.DOMPurify && /^\s*<svg[\s>]/i.test(src || '') ? DOMPurify.sanitize(src, { USE_PROFILES: { svg: true, svgFilters: true }, FORBID_TAGS: ['style', 'image', 'foreignObject', 'a', 'script'] }) : '');
+  const drawing = (src) => {
+    if (!window.DOMPurify || !/^\s*<svg[\s>]/i.test(src || '')) return '';
+    homeSmilCount = 0;
+    return DOMPurify.sanitize(src, { USE_PROFILES: { svg: true, svgFilters: true }, ADD_TAGS: SVG_POLICY.addTags, ADD_ATTR: SVG_POLICY.addAttrs, FORBID_TAGS: SVG_POLICY.forbidTags });
+  };
   function fixIds(root, models) {
+    const reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     root.querySelectorAll('.dw svg').forEach((svg, k) => {
       svg.removeAttribute('width');
       svg.removeAttribute('height');
@@ -335,9 +381,13 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
       const pre = 'm' + k + '-';
       const map = {};
       svg.querySelectorAll('[id]').forEach((el) => { map[el.id] = pre + el.id; el.id = pre + el.id; });
-      if (!Object.keys(map).length) return;
-      const fix = (v) => v.replace(/url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/g, (m, id) => (map[id] ? 'url(#' + map[id] + ')' : m)).replace(/^#(.+)$/, (m, id) => (map[id] ? '#' + map[id] : m));
-      svg.querySelectorAll('*').forEach((el) => { for (const a of [...el.attributes]) { const v = fix(a.value); if (v !== a.value) el.setAttribute(a.name, v); } });
+      if (Object.keys(map).length) {
+        const fix = (v) => v.replace(/url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/g, (m, id) => (map[id] ? 'url(#' + map[id] + ')' : m)).replace(/^#(.+)$/, (m, id) => (map[id] ? '#' + map[id] : m));
+        svg.querySelectorAll('*').forEach((el) => { for (const a of [...el.attributes]) { const v = fix(a.value); if (v !== a.value) el.setAttribute(a.name, v); } });
+      }
+      if (reduce && svg.querySelector('animate, animateTransform')) {
+        try { if (typeof svg.pauseAnimations === 'function') svg.pauseAnimations(); if (typeof svg.setCurrentTime === 'function') svg.setCurrentTime(0); } catch { /* ignore */ }
+      }
     });
   }
   let modelSig = '';

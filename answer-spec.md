@@ -28,7 +28,7 @@
 - `title` 点题；`alt` 一句话记画面与比喻，供后续回答和总结延续。
 - 技术规范：完整 `<svg viewBox='0 0 720 高'>`（无 `width`/`height`，高 220–460，≤12KB）；主标签 15–16px，短注 13–14px，标题 18px，不压字、不压线、不出界；换行用 `<text>`/`<tspan>`；含 `$…$` 的 `<text>` 单行留宽；箭头用 `<marker>`。
 - 配色（写 `style`）：`--ink` 正文 · `--ink-2` 次要 · `--ink-3` 淡色 · `--rule` 浅线 · `--sheet` 白底 · `--paper` 浅灰 · `--code-bg` 灰块 · `--accent` 主蓝 · `--accent-soft` 浅蓝 · `--marker` 黄 · `--ok` 绿 · `--r-causes` 橙 · `--r-contrast` 红。
-- 安全限制：禁用 `<script>`、`<style>`、`<image>`、`<foreignObject>`、`<a>`、外部链接、事件属性。
+- 安全限制：严禁 `<script>`、`<style>`、`<image>`、`<foreignObject>`、`<a>`、`<iframe>`、`<use>`、`<set>`、`<discard>`、`<mpath>`、外部链接（`href`/`xlink:href`/`url(...)` 仅限 `#id`）及内联事件（`on*`）。
 
 ## 一步步翻（steps）
 只画一张完整图，每页揭示一个视觉变化（3–7 页，`steps` 写在 `svg` 前）。
@@ -43,7 +43,7 @@
 - 图里公式也写 `$…$`；带公式的 `<text>` 只放一行，多留位置。
 - 颜色用页面的颜色变量，写在 style 里，比如 `style="fill:var(--accent-soft);stroke:var(--accent)"`。可用：`--ink` 正文字 · `--ink-2` 次要字 · `--ink-3` 淡字、细线 · `--rule` 浅线 · `--sheet` 白底 · `--paper` 浅灰底 · `--code-bg` 灰块 · `--accent` 主色蓝 · `--accent-soft` 浅蓝块 · `--marker` 黄，强调 · `--ok` 绿 · `--r-causes` 橙 · `--r-contrast` 红。不写颜色的字是正文色。
 - 箭头用 `<marker>`，id 随便起，页面会自动改名，不会和别的图冲突。
-- 不能用 `<script>`、`<style>`、`<image>`、`<foreignObject>`、`<a>`、外部链接、事件属性，会被去掉。
+- 严禁 `<script>`、`<style>`、`<image>`、`<foreignObject>`、`<a>`、`<iframe>`、`<use>`、`<set>`、`<discard>`、`<mpath>`、外部链接、内联事件属性（`on*`），会被拦截或清除。
 - svg 不要超过 12KB（一步步翻的那张也是）。
 
 **1. 空间状态对比（draw）**
@@ -82,11 +82,10 @@
 - 每页的话放在图里还空着的地方，接着前一页的话往下排，和前面几页的话互不重叠；翻过去的话不会消失，只是变淡，所以每句都要有自己的位置。
 - 换到新的场景、前面的图后面不再用时，给它标上结束页（比如 `data-step="4-5"`），别让旧图留着和新图挤在一起。
 - 让眼睛一下落到新东西上：给它加一圈只在这一页出现的黄色（圈标 `data-step="3-3"`），翻到下一页圈就没了；也可以用 `data-focus="dim"` 让旧步骤翻过去后平滑变淡，或 `data-focus="2"` 只在第 2 页高亮、其余页变淡。
-- 动效编排（可选，写在 `<g>`、`<path>`、`<line>` 等 SVG 元素上，不写 `<style>` 和 `<animate>`）：
-  - `data-anim="draw"`：给箭头、连线（`<path>` / `<line>`）用，翻到这一页时沿路径画出来。
-  - `data-anim="slide"`（配 `data-from="left|right|up|down"`）、`data-anim="scale"`、`data-anim="rotate"`、`data-anim="pulse"`：让新节点滑入、放大、旋转或轻脉动，不要和元素自带的 `transform` 属性冲突（需要时包一层 `<g>`）。
-  - `data-delay="120ms"`、`data-dur="450ms"`：同一页里几个元素错峰依次出现（比如先画连线，150ms 后目标框滑入）。
-  - 示例：`<path data-step="2" data-anim="draw" d="M120 80 L260 80" style="fill:none;stroke:var(--accent);stroke-width:2"/><g data-step="2" data-anim="slide" data-from="left" data-delay="180ms" data-focus="dim"><rect x="260" y="55" width="120" height="50" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/></g>`
+- 动效编排（可选，`draw` 与 `steps` 均支持；严禁 `<style>`、`<use>`、`<set>`、`<discard>`、`<mpath>` 与内联 `on*` 事件）：
+  - 声明式入场（写在 `<g>`、`<path>`、`<line>` 等上）：`data-anim="draw"`（沿路径画出）、`data-anim="slide"`（配 `data-from="left|right|up|down"`）、`data-anim="scale"`、`data-anim="rotate"`、`data-anim="pulse"`，配 `data-delay="120ms"`、`data-dur="450ms"` 错峰出现（避免与自带 `transform` 冲突，需要时包一层 `<g>`）。
+  - 受控 SMIL 连续动效（用于信号传播、齿轮转动、队列流动等持续过程）：仅允许 `<animate>` 与 `<animateTransform>`（单图 ≤ 20 个，周期 `dur ≥ 0.2s`）；仅允许安全属性 `attributeName`、`type`、`from`、`to`、`values`、`dur`、`begin`、`repeatCount`、`keyTimes`、`calcMode`、`fill`；`attributeName` 仅限视觉几何与样式属性（如 `opacity`、`transform`、`stroke-dashoffset`、`cx`、`cy`、`x`、`y`、`r`、`width`、`height`、`fill`、`stroke`），严禁修改 `href`/`xlink:href`。
+  - 示例：`<path data-step="2" data-anim="draw" d="M120 80 L260 80" style="fill:none;stroke:var(--accent);stroke-width:2"/><circle cx="120" cy="80" r="5" style="fill:var(--accent)"><animate attributeName="cx" from="120" to="260" dur="1.6s" repeatCount="indefinite"/></circle>`
 - 每样东西等到讲它的那一页才出来；先出来的放左边或上面，翻页时眼睛往右、往下走。不写「第 1 步」这类编号，翻页本身就是顺序。
 - steps 写在 svg 前面。
 
