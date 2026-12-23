@@ -464,7 +464,7 @@ test('buildRepairPrompt includes actionable guidance for removing card grids, sh
   assert.ok(prompt.includes('嵌套'));
 });
 
-test('render.mjs checkTopic uses shared validator for SVG warnings without breaking existing checks', () => {
+test('render.mjs checkTopic splits SVG gateErrors from warnings without breaking existing checks', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-render-check-'));
   try {
     const dir = path.join(tmp, 'demo');
@@ -487,7 +487,8 @@ test('render.mjs checkTopic uses shared validator for SVG warnings without break
     );
     const res = checkTopic(dir);
     assert.equal(res.errors.length, 0);
-    assert.ok(res.warnings.some((w) => w.includes('DOMPurify') || w.includes('style')), `Expected forbidden tag warning, got: ${res.warnings.join('; ')}`);
+    assert.equal(res.warnings.length, 0);
+    assert.ok(res.gateErrors.some((w) => w.includes('DOMPurify') || w.includes('style')), `Expected forbidden tag gateError, got: ${res.gateErrors.join('; ')}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

@@ -15,7 +15,10 @@ import { pathToFileURL } from 'node:url';
 import { renderTopic, checkTopic, HERE } from './render.mjs';
 import { checkAnswer } from './serve.mjs';
 import { validateBlocks } from './visual-validator.mjs';
-const dir = path.resolve(process.argv[2] ?? '.');
+const cliArgs = process.argv.slice(2);
+const strictGates = !cliArgs.includes('--warn-gates') && process.env.VL_CHECK_STRICT_GATES !== '0';
+const dirArg = cliArgs.find((a) => !a.startsWith('--'));
+const dir = path.resolve(dirArg ?? '.');
 const lint = checkTopic(dir);
 for (const w of lint.warnings) console.warn('提醒：' + w);
 if (lint.errors.length) {
@@ -29,10 +32,16 @@ if (caRes.error || !caRes.repaired || !caRes.objs?.length) {
   process.exit(1);
 }
 // 使用共享视觉校验器汇总项目内已保存问答的 SVG 质量门禁状态
+const gateIssues = [];
 for (const qa of (() => { try { return fs.readdirSync(path.join(dir, 'data', 'qa')).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(fs.readFileSync(path.join(dir, 'data', 'qa', n), 'utf8'))).filter(Boolean); } catch { return []; } })()) {
   if (!Array.isArray(qa.blocks) || qa.lesson) continue;
   const vr = validateBlocks(qa.blocks, { requireView: false });
-  if (!vr.ok) for (const err of vr.errors) console.warn(`视觉校验提醒（${qa.id}）：${err}`);}
+  if (!vr.ok) {
+    for (const err of vr.errors) {
+      gateIssues.push({ where: `视觉门禁 ${qa.id}`, kind: '视觉质量门禁未通过', detail: err });
+    }
+  }
+}
 // 页面从本机服务的 /_vendor/ 取开源库；这里用 file:// 打开，换成 vendor/ 的文件地址
 const pageHtml = renderTopic(dir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
 const chrome = process.env.CHROME || [
@@ -137,79 +146,141 @@ const runner = `<script>
     const toc = document.querySelector('#stream > .toc');
     if (toc && getComputedStyle(toc).display !== 'none' && parseFloat(getComputedStyle(toc).maxHeight) * (toc.currentCSSZoom || 1) > innerHeight - 150) out.push({ where, kind: '左边的目录放大后会超出窗口', detail: '' });
   };
+  function checkSvgGeometry(svg, fig, whereLabel) {
+    const svgRect = svg.getBoundingClientRect();
+    if (svgRect.width <= 0 || svgRect.height <= 0) return;
+    const figBox = fig.getBoundingClientRect();
+    // 窄屏上图可以在 .dw 里横向滚动（为了保住最小字号）：水平方向与 svgRect 对比，垂直方向仍与 figBox 对比
+    const dw = svg.closest('.dw');
+    const canScrollX = !!dw && /auto|scroll/.test(getComputedStyle(dw).overflowX) && dw.scrollWidth > dw.clientWidth;
+    const figRect = canScrollX ? { left: svgRect.left, right: svgRect.right, top: figBox.top, bottom: figBox.bottom } : figBox;
+    const vbRaw = (svg.getAttribute('viewBox') || '').trim().split(/[\\s,]+/).map(Number);
+    const hasVb = vbRaw.length === 4 && vbRaw.every((n) => Number.isFinite(n)) && vbRaw[2] > 0 && vbRaw[3] > 0;
+    if (!hasVb) {
+      out.push({ where: whereLabel, kind: 'SVG 缺少合法 viewBox', detail: text(fig) });
+      return;
+    }
+    const [minX, minY, vbW, vbH] = vbRaw;
+    const svgCTM = svg.getScreenCTM && svg.getScreenCTM();
+    const invSvgCTM = svgCTM ? svgCTM.inverse() : null;
+    const boxes = [];
+    for (const t of svg.querySelectorAll('text')) {
+      if (t.closest('defs, clipPath, mask, pattern, marker, symbol, .st-off')) continue;
+      const tcs = getComputedStyle(t);
+      if (tcs.display === 'none' || tcs.visibility === 'hidden') continue;
+      const label = text(t);
+      if (!label) continue;
+      let bb;
+      try { bb = t.getBBox(); } catch { continue; }
+      if (!bb || bb.width <= 0 || bb.height <= 0) continue;
+      let left = bb.x, top = bb.y, right = bb.x + bb.width, bottom = bb.y + bb.height;
+      const tCTM = t.getScreenCTM && t.getScreenCTM();
+      if (invSvgCTM && tCTM) {
+        const m = invSvgCTM.multiply(tCTM);
+        const pts = [
+          [bb.x, bb.y],
+          [bb.x + bb.width, bb.y],
+          [bb.x, bb.y + bb.height],
+          [bb.x + bb.width, bb.y + bb.height],
+        ].map(([px, py]) => ({ x: m.a * px + m.c * py + m.e, y: m.b * px + m.d * py + m.f }));
+        left = Math.min(...pts.map((p) => p.x));
+        right = Math.max(...pts.map((p) => p.x));
+        top = Math.min(...pts.map((p) => p.y));
+        bottom = Math.max(...pts.map((p) => p.y));
+      }
+      if (left < minX - 2 || top < minY - 2 || right > minX + vbW + 2 || bottom > minY + vbH + 2) {
+        out.push({ where: whereLabel, kind: 'SVG 文字超出 viewBox', detail: '「' + label + '」超出 viewBox(' + minX + ',' + minY + ',' + vbW + ',' + vbH + ')' });
+      }
+      const tr = t.getBoundingClientRect();
+      if (tr.width > 0 && tr.height > 0 && (tr.left < figRect.left - 2 || tr.right > figRect.right + 2 || tr.top < figRect.top - 2 || tr.bottom > figRect.bottom + 2)) {
+        out.push({ where: whereLabel, kind: 'SVG 文字超出图框', detail: '「' + label + '」超出 .view-fig' });
+      }
+      boxes.push({ label, left, top, right, bottom });
+    }
+    for (let ai = 0; ai < boxes.length; ai++) {
+      const a = boxes[ai];
+      const areaA = (a.right - a.left) * (a.bottom - a.top);
+      for (let bi = ai + 1; bi < boxes.length; bi++) {
+        const b = boxes[bi];
+        const ovW = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        const ovH = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        if (ovW > 2 && ovH > 2) {
+          const areaB = (b.right - b.left) * (b.bottom - b.top);
+          const minArea = Math.min(areaA, areaB);
+          if (minArea > 0 && (ovW * ovH) / minArea > 0.12) {
+            out.push({ where: whereLabel, kind: 'SVG 文字重叠', detail: '「' + a.label + '」与「' + b.label + '」重叠' });
+          }
+        }
+      }
+    }
+  }
+  function checkSvgOverlap(svg, whereLabel) {
+    const boxes = [];
+    for (const el of svg.querySelectorAll('text, foreignObject.vlm-fo')) {
+      if (el.closest('defs, clipPath, mask, pattern, marker, symbol, .st-off')) continue;
+      if (el.tagName.toLowerCase() === 'text' && !(el.textContent || '').trim()) continue;
+      if (getComputedStyle(el).display === 'none' || getComputedStyle(el).visibility === 'hidden') continue;
+      const r = el.tagName.toLowerCase() === 'foreignobject' ? (el.querySelector('.vlm') || el).getBoundingClientRect() : el.getBoundingClientRect();
+      if (r.width > 1 && r.height > 1) boxes.push({ r, t: text(el) });
+    }
+    for (let a = 0; a < boxes.length; a++) {
+      for (let b = a + 1; b < boxes.length; b++) {
+        const ox = Math.min(boxes[a].r.right, boxes[b].r.right) - Math.max(boxes[a].r.left, boxes[b].r.left);
+        const oy = Math.min(boxes[a].r.bottom, boxes[b].r.bottom) - Math.max(boxes[a].r.top, boxes[b].r.top);
+        if (ox > 2 && oy > 2) out.push({ where: whereLabel, kind: '画的图里文字重叠', detail: boxes[a].t + ' 与 ' + boxes[b].t });
+      }
+    }
+  }
+  function checkRealSteps() {
+    const figs = [...document.querySelectorAll('#stream .qa:not([data-qa^="zz-"]) .view-fig.v-steps')];
+    for (const fig of figs) {
+      const st = fig.querySelector('.st');
+      if (!st) continue;
+      const qaId = fig.closest('.qa')?.dataset?.qa || '?';
+      const title = (fig.querySelector('.vt')?.textContent || '').trim();
+      let flipped = false;
+      for (let stepNum = 2; stepNum <= 8; stepNum++) {
+        const nextBtn = st.querySelector('.st-bar [data-stmove="1"]');
+        if (!nextBtn || nextBtn.disabled) break;
+        nextBtn.click();
+        flipped = true;
+        const whereLabel = '真实分步图 ' + qaId + (title ? '「' + title + '」' : '') + ' 第 ' + stepNum + ' 步';
+        for (const svg of fig.querySelectorAll('.dw > svg')) {
+          if (svg.closest('.st-frame:not(.on)')) continue;
+          const sr = svg.getBoundingClientRect();
+          if (sr.width < 1 || sr.height < 1) continue;
+          checkSvgGeometry(svg, fig, whereLabel);
+          checkSvgOverlap(svg, whereLabel);
+          for (const fo of svg.querySelectorAll('foreignObject.vlm-fo')) {
+            if (fo.closest('defs, clipPath, mask, pattern, marker, symbol, .st-off')) continue;
+            if (getComputedStyle(fo).display === 'none' || getComputedStyle(fo).visibility === 'hidden') continue;
+            const r = (fo.querySelector('.vlm') || fo).getBoundingClientRect();
+            if (r.width === 0 && r.height === 0) continue;
+            if (r.left < sr.left - 2 || r.right > sr.right + 2 || r.top < sr.top - 2 || r.bottom > sr.bottom + 2) {
+              out.push({ where: whereLabel, kind: '画的图里元素超出边界', detail: name(fo) + '「' + text(fo) + '」' });
+            }
+          }
+        }
+      }
+      if (flipped) {
+        const dot = st.querySelector('.st-bar [data-stgo="0"]');
+        if (dot) dot.click();
+        else {
+          for (let j = 0; j < 8; j++) {
+            const prevBtn = st.querySelector('.st-bar [data-stmove="-1"]');
+            if (!prevBtn || prevBtn.disabled) break;
+            prevBtn.click();
+          }
+        }
+      }
+    }
+  }
   function checkStream(where) {
     where = where || '学习流';
     layout(where);
     const box = document.getElementById('stream-scroll');
     if (box.scrollWidth > box.clientWidth + 2) out.push({ where: '学习流', kind: '横向溢出', detail: '内容宽 ' + box.scrollWidth + '，可见宽 ' + box.clientWidth });
     if (where === '学习流') for (const k of ${JSON.stringify(KINDS)}) if (!document.querySelector('#stream .v-' + k)) out.push({ where, kind: '图没画出来', detail: k });
-    function checkSvgGeometry(svg, fig, whereLabel) {
-      const svgRect = svg.getBoundingClientRect();
-      if (svgRect.width <= 0 || svgRect.height <= 0) return;
-      const figBox = fig.getBoundingClientRect();
-      // 窄屏上图可以在 .dw 里横向滚动（为了保住最小字号）：水平方向与 svgRect 对比，垂直方向仍与 figBox 对比
-      const dw = svg.closest('.dw');
-      const canScrollX = !!dw && /auto|scroll/.test(getComputedStyle(dw).overflowX) && dw.scrollWidth > dw.clientWidth;
-      const figRect = canScrollX ? { left: svgRect.left, right: svgRect.right, top: figBox.top, bottom: figBox.bottom } : figBox;
-      const vbRaw = (svg.getAttribute('viewBox') || '').trim().split(/[\\s,]+/).map(Number);
-      const hasVb = vbRaw.length === 4 && vbRaw.every((n) => Number.isFinite(n)) && vbRaw[2] > 0 && vbRaw[3] > 0;
-      if (!hasVb) {
-        out.push({ where: whereLabel, kind: 'SVG 缺少合法 viewBox', detail: text(fig) });
-        return;
-      }
-      const [minX, minY, vbW, vbH] = vbRaw;
-      const svgCTM = svg.getScreenCTM && svg.getScreenCTM();
-      const invSvgCTM = svgCTM ? svgCTM.inverse() : null;
-      const boxes = [];
-      for (const t of svg.querySelectorAll('text')) {
-        const tcs = getComputedStyle(t);
-        if (tcs.display === 'none' || tcs.visibility === 'hidden' || parseFloat(tcs.opacity) === 0) continue;
-        const label = text(t);
-        if (!label) continue;
-        let bb;
-        try { bb = t.getBBox(); } catch { continue; }
-        if (!bb || bb.width <= 0 || bb.height <= 0) continue;
-        let left = bb.x, top = bb.y, right = bb.x + bb.width, bottom = bb.y + bb.height;
-        const tCTM = t.getScreenCTM && t.getScreenCTM();
-        if (invSvgCTM && tCTM) {
-          const m = invSvgCTM.multiply(tCTM);
-          const pts = [
-            [bb.x, bb.y],
-            [bb.x + bb.width, bb.y],
-            [bb.x, bb.y + bb.height],
-            [bb.x + bb.width, bb.y + bb.height],
-          ].map(([px, py]) => ({ x: m.a * px + m.c * py + m.e, y: m.b * px + m.d * py + m.f }));
-          left = Math.min(...pts.map((p) => p.x));
-          right = Math.max(...pts.map((p) => p.x));
-          top = Math.min(...pts.map((p) => p.y));
-          bottom = Math.max(...pts.map((p) => p.y));
-        }
-        if (left < minX - 2 || top < minY - 2 || right > minX + vbW + 2 || bottom > minY + vbH + 2) {
-          out.push({ where: whereLabel, kind: 'SVG 文字超出 viewBox', detail: '「' + label + '」超出 viewBox(' + minX + ',' + minY + ',' + vbW + ',' + vbH + ')' });
-        }
-        const tr = t.getBoundingClientRect();
-        if (tr.width > 0 && tr.height > 0 && (tr.left < figRect.left - 2 || tr.right > figRect.right + 2 || tr.top < figRect.top - 2 || tr.bottom > figRect.bottom + 2)) {
-          out.push({ where: whereLabel, kind: 'SVG 文字超出图框', detail: '「' + label + '」超出 .view-fig' });
-        }
-        boxes.push({ label, left, top, right, bottom });
-      }
-      for (let ai = 0; ai < boxes.length; ai++) {
-        const a = boxes[ai];
-        const areaA = (a.right - a.left) * (a.bottom - a.top);
-        for (let bi = ai + 1; bi < boxes.length; bi++) {
-          const b = boxes[bi];
-          const ovW = Math.min(a.right, b.right) - Math.max(a.left, b.left);
-          const ovH = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-          if (ovW > 2 && ovH > 2) {
-            const areaB = (b.right - b.left) * (b.bottom - b.top);
-            const minArea = Math.min(areaA, areaB);
-            if (minArea > 0 && (ovW * ovH) / minArea > 0.12) {
-              out.push({ where: whereLabel, kind: 'SVG 文字重叠', detail: '「' + a.label + '」与「' + b.label + '」重叠' });
-            }
-          }
-        }
-      }
-    }
     for (const fig of document.querySelectorAll('#stream .view-fig')) {
       if (fig.scrollWidth > fig.clientWidth + 2) out.push({ where: '学习流', kind: '图比回答区宽', detail: name(fig) + '「' + text(fig) + '」' });
       for (const svg of fig.querySelectorAll('svg')) checkSvgGeometry(svg, fig, where);
@@ -236,23 +307,6 @@ const runner = `<script>
       }
       if (!sq.querySelector('.sq-arr')) out.push({ where: '学习流', kind: '时序图没画出箭头', detail: '' });
     }
-    const checkSvgOverlap = (svg, whereLabel) => {
-      const boxes = [];
-      for (const el of svg.querySelectorAll('text, foreignObject.vlm-fo')) {
-        if (el.closest('defs, clipPath, mask, pattern, marker, symbol, .st-off')) continue;
-        if (el.tagName.toLowerCase() === 'text' && !(el.textContent || '').trim()) continue;
-        if (getComputedStyle(el).display === 'none' || getComputedStyle(el).visibility === 'hidden') continue;
-        const r = el.tagName.toLowerCase() === 'foreignobject' ? (el.querySelector('.vlm') || el).getBoundingClientRect() : el.getBoundingClientRect();
-        if (r.width > 1 && r.height > 1) boxes.push({ r, t: text(el) });
-      }
-      for (let a = 0; a < boxes.length; a++) {
-        for (let b = a + 1; b < boxes.length; b++) {
-          const ox = Math.min(boxes[a].r.right, boxes[b].r.right) - Math.max(boxes[a].r.left, boxes[b].r.left);
-          const oy = Math.min(boxes[a].r.bottom, boxes[b].r.bottom) - Math.max(boxes[a].r.top, boxes[b].r.top);
-          if (ox > 2 && oy > 2) out.push({ where: whereLabel, kind: '画的图里文字重叠', detail: boxes[a].t + ' 与 ' + boxes[b].t });
-        }
-      }
-    };
     for (const svg of document.querySelectorAll('#stream .dw > svg')) {      if (svg.querySelector('script, image, foreignObject:not(.vlm-fo), [onclick]')) out.push({ where, kind: '画的图里脚本或外部资源没去掉', detail: '' });
       for (const m of svg.querySelectorAll('[marker-end]')) { const id = (m.getAttribute('marker-end').match(/#([^)]+)/) || [])[1]; if (!id || !svg.querySelector('[id="' + id + '"]')) out.push({ where, kind: '画的图里箭头找不到', detail: id || '' }); }
       const dw = svg.closest('.dw');
@@ -344,7 +398,7 @@ const runner = `<script>
     if (railVisible() && pageOf(cardSays()) !== 1) out.push({ where: '边讲边画', kind: when + '，侧栏卡片里的一步步的图跳回了第 ' + (pageOf(cardSays()) + 1) + ' 页', detail: '' });
   };
   const steps = [
-    () => checkStream(),
+    () => { checkStream(); checkRealSteps(); },
     () => {
       // XML 声明 SVG + 多行 tspan 公式回归检查
       const fig = [...sample().querySelectorAll('.view-fig.v-draw')].find((f) => (f.querySelector('.vt')?.textContent || '').trim() === 'XML 声明与多行公式');
@@ -950,6 +1004,11 @@ const file = path.join(tmp, 'index.html');
 fs.writeFileSync(file, pageHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
 
 let total = 0;
+if (gateIssues.length) {
+  console.log(`视觉门禁（data/qa）：${gateIssues.length} 处问题`);
+  for (const x of gateIssues) console.log(`- [${x.where}] ${x.kind}${x.detail ? '：' + x.detail : ''}`);
+  if (strictGates) total += gateIssues.length;
+}
 for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000'], ['大屏', '2048,1100'], ['手机', '390,844']]) {
   let dom = '';
   try {

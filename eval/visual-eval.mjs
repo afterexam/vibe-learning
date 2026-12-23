@@ -27,6 +27,8 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..');
 const { checkTopic } = await import(path.join(REPO, 'render.mjs'));
+const { SVG_POLICY, validateBlocks } = await import(path.join(REPO, 'visual-validator.mjs'));
+const SMIL_TAG_RE = new RegExp('<(?:' + SVG_POLICY.smilTags.join('|') + ')\\b', 'g');
 
 // ---------- 参数 ----------
 const argv = process.argv.slice(2);
@@ -178,33 +180,71 @@ async function openTab(chrome) {
 }
 
 // ---------- 打分要用的：页面里量 ----------
-const MEASURE = `(() => {
-  const main = document.getElementById('main');
-  const mw = main ? main.getBoundingClientRect().width : innerWidth;
-  const vis = (el, stop) => { for (let e = el; e && e !== stop; e = e.parentElement) { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false; } return true; };
-  const figs = [...document.querySelectorAll('#main .view-fig')].map((f, i) => {
-    const r = f.getBoundingClientRect();
-    const kind = ([...f.classList].find((c) => c.startsWith('v-')) || '').slice(2);
-    let svgs = 0, texts = 0, overlaps = 0, outside = 0;
-    for (const s of f.querySelectorAll('svg')) {
-      const sr = s.getBoundingClientRect();
-      if (sr.width < 40 || sr.height < 20) continue; // 图标之类的小 svg 不算
-      svgs++;
-      const ts = [...s.querySelectorAll('text')].filter((t) => (t.textContent || '').trim() && vis(t, s)).map((t) => t.getBoundingClientRect()).filter((b) => b.width > 0 && b.height > 0);
-      texts += ts.length;
-      for (let a = 0; a < ts.length; a++) {
-        const A = ts[a];
-        if (A.left < sr.left - 2 || A.right > sr.right + 2 || A.top < sr.top - 2 || A.bottom > sr.bottom + 2) outside++;
-        for (let b = a + 1; b < ts.length; b++) {
-          const B = ts[b];
-          const w = Math.min(A.right, B.right) - Math.max(A.left, B.left), h = Math.min(A.bottom, B.bottom) - Math.max(A.top, B.top);
-          if (w > 0 && h > 0 && w * h > 0.2 * Math.min(A.width * A.height, B.width * B.height)) overlaps++;
+const MEASURE_FIG_FN = `const measureFig = (f, i, mw) => {
+  const r = f.getBoundingClientRect();
+  const kind = ([...f.classList].find((c) => c.startsWith('v-')) || '').slice(2);
+  const vis = (el, stop) => {
+    if (el.closest('defs, clipPath, mask, pattern, marker, symbol, .st-off')) return false;
+    for (let e = el; e && e !== stop; e = e.parentElement) {
+      const cs = getComputedStyle(e);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+    }
+    return true;
+  };
+  let svgs = 0, texts = 0, formulas = 0, overlaps = 0, outside = 0;
+  const nodeKeys = [], formulaKeys = [], outsideKeys = [], overlapKeys = [];
+  const allSvgs = [...f.querySelectorAll('svg')];
+  allSvgs.forEach((s, si) => {
+    if (s.closest('.st-frame:not(.on)')) return;
+    const sr = s.getBoundingClientRect();
+    if (sr.width < 40 || sr.height < 20) return; // 图标之类的小 svg 不算
+    svgs++;
+    const rawNodes = [...s.querySelectorAll('text, foreignObject.vlm-fo')];
+    const ts = [];
+    rawNodes.forEach((el, ni) => {
+      const isFo = el.tagName.toLowerCase() === 'foreignobject';
+      if (!isFo && !(el.textContent || '').trim()) return;
+      if (!vis(el, s)) return;
+      const b = (isFo ? (el.querySelector('.vlm') || el) : el).getBoundingClientRect();
+      if (b.width <= 0 || b.height <= 0) return;
+      const key = si + ':' + ni;
+      ts.push({ b, key, isFo });
+      nodeKeys.push(key);
+      if (isFo) { formulas++; formulaKeys.push(key); }
+    });
+    texts += ts.length;
+    for (let a = 0; a < ts.length; a++) {
+      const A = ts[a].b;
+      if (A.left < sr.left - 2 || A.right > sr.right + 2 || A.top < sr.top - 2 || A.bottom > sr.bottom + 2) {
+        outside++;
+        outsideKeys.push(ts[a].key);
+      }
+      for (let b = a + 1; b < ts.length; b++) {
+        const B = ts[b].b;
+        const w = Math.min(A.right, B.right) - Math.max(A.left, B.left), h = Math.min(A.bottom, B.bottom) - Math.max(A.top, B.top);
+        if (w > 0 && h > 0 && w * h > 0.2 * Math.min(A.width * A.height, B.width * B.height)) {
+          overlaps++;
+          overlapKeys.push(ts[a].key + '|' + ts[b].key);
         }
       }
     }
-    return { i, kind, width: Math.round(r.width), tooWide: r.width > mw + 2, svgs, texts, overlaps, outside };
   });
+  return { i, kind, width: Math.round(r.width), tooWide: r.width > mw + 2, svgs, texts, formulas, overlaps, outside, nodeKeys, formulaKeys, outsideKeys, overlapKeys };
+};`;
+const MEASURE = `(() => {
+  const main = document.getElementById('main');
+  const mw = main ? main.getBoundingClientRect().width : innerWidth;
+  ${MEASURE_FIG_FN}
+  const figs = [...document.querySelectorAll('#main .view-fig')].map((f, i) => measureFig(f, i, mw));
   return JSON.stringify({ figs, mainWidth: Math.round(mw), title: document.title, status: (document.getElementById('ask-status') || {}).textContent || '' });
+})()`;
+const MEASURE_ONE = (k) => `(() => {
+  const main = document.getElementById('main');
+  const mw = main ? main.getBoundingClientRect().width : innerWidth;
+  const f = document.querySelectorAll('#main .view-fig')[${k}];
+  if (!f) return 'null';
+  ${MEASURE_FIG_FN}
+  return JSON.stringify(measureFig(f, ${k}, mw));
 })()`;
 const SVG_PARSE = (svgs) => `(() => { const P = new DOMParser(); return JSON.stringify(${JSON.stringify(svgs)}.map((s) => { const d = P.parseFromString(s, 'image/svg+xml'); const e = d.querySelector('parsererror'); return e ? (e.textContent || 'parsererror').slice(0, 200) : ''; })); })()`;
 
@@ -237,7 +277,7 @@ function animStats(blocks) {
     for (const s of svgStrings([b])) {
       dataStep += (s.match(/data-step=/g) || []).length;
       dataSay += (s.match(/data-say=/g) || []).length;
-      smil += (s.match(/<(animate|animateTransform|animateMotion|set)\b/g) || []).length;
+      smil += (s.match(SMIL_TAG_RE) || []).length;
     }
   }
   return { stepsViews: steps, dataStep, dataSay, smil, any: steps + dataStep + dataSay + smil > 0 };
@@ -270,7 +310,8 @@ function makeTopic(slug, q, learner) {
 function score(r) {
   // 简单的客观分（满分 100），只当趋势看，不是质量的全部：
   // 答出来且格式过 render.mjs 的 checkTopic 30；至少一张图 15；有 SVG 且都能解析 15；字不压字 15（每处重叠扣 3）；
-  // 字不出图、图不超宽 10（每处扣 2）；用了一步步翻 / data-step / data-say / SMIL 动画 10；check.mjs 没有新问题 5。
+  // 字不出图、图不超宽 10（每处扣 2）；用了一步步翻 / data-step / data-say / 受控 SMIL 动画 10；check.mjs 没有新问题 5；
+  // 视觉质量门禁每失败 1 项扣 10（最多扣 30）；修图丢块每块扣 10（最多扣 20）。
   if (!r.answered) return 0;
   let s = 0;
   if (!r.format.errors.length) s += 30;
@@ -280,13 +321,22 @@ function score(r) {
   s += Math.max(0, 10 - 2 * (r.layout.outside + r.layout.tooWide));
   if (r.anim.any) s += 10;
   if (r.check && r.check.newIssues.length === 0) s += 5;
-  return s;
+  const gateFailed = r.gates ? Math.max(r.gates.failed?.length || 0, (r.gates.errors?.length || 0) > 0 ? 1 : 0) : 0;
+  if (gateFailed > 0) s -= Math.min(30, 10 * gateFailed);
+  const dropped = Number(r.dropped) || 0;
+  if (dropped > 0) s -= Math.min(20, 10 * dropped);
+  return Math.max(0, s);
+}
+
+function stripMeasureKeys(f) {
+  const { nodeKeys, formulaKeys, outsideKeys, overlapKeys, ...clean } = f;
+  return clean;
 }
 
 async function evalOne(chrome, serve, item, idx, baseline) {
   const slug = 'eval-' + item.id;
   const dir = makeTopic(slug, item.q, qdoc.learner || '评测用的学习者');
-  const r = { id: item.id, q: item.q, expect: item.expect || '', answered: false, seconds: null, status: '', views: 0, kinds: [], format: { errors: [], warnings: [] }, svg: { count: 0, invalid: 0, errors: [] }, layout: { overlaps: 0, outside: 0, tooWide: 0, figs: [] }, anim: {}, check: null, pageErrors: [], screens: [] };
+  const r = { id: item.id, q: item.q, expect: item.expect || '', answered: false, seconds: null, status: '', views: 0, kinds: [], format: { errors: [], warnings: [], gateErrors: [] }, gates: { ok: true, failed: [], errors: [], count: 0 }, dropped: 0, svg: { count: 0, invalid: 0, errors: [] }, layout: { overlaps: 0, outside: 0, tooWide: 0, figs: [] }, anim: {}, check: null, pageErrors: [], screens: [] };
   const tab = await openTab(chrome);
   try {
     await tab.send('Page.navigate', { url: serve.base + '/' + slug + '/' });
@@ -335,7 +385,11 @@ async function evalOne(chrome, serve, item, idx, baseline) {
     if (disk) {
       write(path.join(OUT, 'answers', item.id + '.json'), JSON.stringify(disk.qa, null, 2));
       const lint = checkTopic(dir);
-      r.format = { errors: lint.errors, warnings: lint.warnings };
+      r.format = { errors: lint.errors, warnings: lint.warnings, gateErrors: lint.gateErrors || [] };
+      const vr = validateBlocks(disk.blocks, { requireView: true });
+      const failedGates = Object.entries(vr.gates || {}).filter(([, ok]) => ok === false).map(([k]) => k);
+      r.gates = { ok: vr.ok, failed: failedGates, errors: vr.errors || [], count: (vr.errors || []).length };
+      r.dropped = Number(disk.qa?.dropped) || 0;
       const views = disk.blocks.filter((b) => b?.t === 'view');
       r.views = views.length;
       r.kinds = [...new Set(views.map((b) => b.kind))];
@@ -345,21 +399,74 @@ async function evalOne(chrome, serve, item, idx, baseline) {
       r.anim = animStats(disk.blocks);
     }
     const m = JSON.parse(await tab.ev(MEASURE) || '{"figs":[]}');
-    r.layout = { overlaps: m.figs.reduce((a, f) => a + f.overlaps, 0), outside: m.figs.reduce((a, f) => a + f.outside, 0), tooWide: m.figs.filter((f) => f.tooWide).length, figs: m.figs };
-    // 每张图单独截一张
-    const nfig = Math.min(m.figs.length, 6);
-    for (let k = 0; k < nfig; k++) {
-      const rect = JSON.parse(await tab.ev(`(()=>{const f=document.querySelectorAll('#main .view-fig')[${k}];f.scrollIntoView({block:'start'});const b=f.getBoundingClientRect();return JSON.stringify({x:Math.max(0,b.left),y:Math.max(0,b.top),width:Math.min(b.width,innerWidth),height:Math.min(b.height,innerHeight)})})()`) || 'null');
-      await sleep(400);
-      if (rect && rect.width > 4 && rect.height > 4 && await tab.shot(path.join(OUT, 'screens', `${item.id}-fig${k + 1}.png`), rect)) r.screens.push(`${item.id}-fig${k + 1}.png`);
-      // 一步步的图：点「下一步」一页页截下来（最多 8 页），看翻页时图怎么变
-      for (let st = 2; st <= 8; st++) {
-        const moved = await tab.ev(`(()=>{const b=document.querySelectorAll('#main .view-fig')[${k}].querySelector('.st-bar [data-stmove="1"]');if(!b||b.disabled)return 0;b.click();return 1})()`);
-        if (!moved) break;
-        await sleep(700);
-        if (await tab.shot(path.join(OUT, 'screens', `${item.id}-fig${k + 1}-step${st}.png`), rect)) r.screens.push(`${item.id}-fig${k + 1}-step${st}.png`);
+    const rawFigs = Array.isArray(m.figs) ? m.figs : [];
+    const nShot = Math.min(rawFigs.length, 6);
+    const measuredFigs = [];
+    for (let k = 0; k < rawFigs.length; k++) {
+      const f0 = rawFigs[k];
+      let rect = null;
+      if (k < nShot) {
+        rect = JSON.parse(await tab.ev(`(()=>{const f=document.querySelectorAll('#main .view-fig')[${k}];f.scrollIntoView({block:'start'});const b=f.getBoundingClientRect();return JSON.stringify({x:Math.max(0,b.left),y:Math.max(0,b.top),width:Math.min(b.width,innerWidth),height:Math.min(b.height,innerHeight)})})()`) || 'null');
+        await sleep(400);
+        if (rect && rect.width > 4 && rect.height > 4 && await tab.shot(path.join(OUT, 'screens', `${item.id}-fig${k + 1}.png`), rect)) r.screens.push(`${item.id}-fig${k + 1}.png`);
       }
+      const hasStepBar = !!(await tab.ev(`(()=>{const f=document.querySelectorAll('#main .view-fig')[${k}];return !!(f&&f.querySelector('.st-bar [data-stmove="1"]'))})()`));
+      if (!hasStepBar) {
+        measuredFigs.push(stripMeasureKeys(f0));
+        continue;
+      }
+      // 一步步的图：逐页翻看第 1 至末步（上限 8 步），每页执行几何测量，并截前 6 张图的各步画面，完成后恢复第 1 步
+      const stepRecords = [{ step: 1, svgs: f0.svgs, texts: f0.texts, formulas: f0.formulas, overlaps: f0.overlaps, outside: f0.outside, tooWide: f0.tooWide }];
+      const seenNodes = new Set(f0.nodeKeys || []);
+      const seenFormulas = new Set(f0.formulaKeys || []);
+      const seenOutside = new Set(f0.outsideKeys || []);
+      const seenOverlaps = new Set(f0.overlapKeys || []);
+      let maxSvgs = f0.svgs;
+      let maxWidth = f0.width;
+      let anyTooWide = f0.tooWide;
+      let flipped = false;
+      for (let st = 2; st <= 8; st++) {
+        const moved = await tab.ev(`(()=>{const b=document.querySelectorAll('#main .view-fig')[${k}]?.querySelector('.st-bar [data-stmove="1"]');if(!b||b.disabled)return 0;b.click();return 1})()`);
+        if (!moved) break;
+        flipped = true;
+        await sleep(700);
+        if (k < nShot && rect && rect.width > 4 && rect.height > 4 && await tab.shot(path.join(OUT, 'screens', `${item.id}-fig${k + 1}-step${st}.png`), rect)) {
+          r.screens.push(`${item.id}-fig${k + 1}-step${st}.png`);
+        }
+        const fm = JSON.parse(await tab.ev(MEASURE_ONE(k)) || 'null');
+        if (fm) {
+          stepRecords.push({ step: st, svgs: fm.svgs, texts: fm.texts, formulas: fm.formulas, overlaps: fm.overlaps, outside: fm.outside, tooWide: fm.tooWide });
+          for (const key of fm.nodeKeys || []) seenNodes.add(key);
+          for (const key of fm.formulaKeys || []) seenFormulas.add(key);
+          for (const key of fm.outsideKeys || []) seenOutside.add(key);
+          for (const key of fm.overlapKeys || []) seenOverlaps.add(key);
+          if (fm.svgs > maxSvgs) maxSvgs = fm.svgs;
+          if (fm.width > maxWidth) maxWidth = fm.width;
+          if (fm.tooWide) anyTooWide = true;
+        }
+      }
+      if (flipped) {
+        await tab.ev(`(()=>{const f=document.querySelectorAll('#main .view-fig')[${k}];if(!f)return 0;const dot=f.querySelector('.st-bar [data-stgo="0"]');if(dot){dot.click();return 1}for(let i=0;i<8;i++){const b=f.querySelector('.st-bar [data-stmove="-1"]');if(!b||b.disabled)break;b.click()}return 1})()`);
+        await sleep(150);
+      }
+      measuredFigs.push({
+        ...stripMeasureKeys(f0),
+        width: maxWidth,
+        tooWide: anyTooWide,
+        svgs: maxSvgs,
+        texts: seenNodes.size,
+        formulas: seenFormulas.size,
+        overlaps: seenOverlaps.size,
+        outside: seenOutside.size,
+        steps: stepRecords,
+      });
     }
+    r.layout = {
+      overlaps: measuredFigs.reduce((a, f) => a + f.overlaps, 0),
+      outside: measuredFigs.reduce((a, f) => a + f.outside, 0),
+      tooWide: measuredFigs.filter((f) => f.tooWide).length,
+      figs: measuredFigs,
+    };
     r.pageErrors = tab.errors.slice(0, 10);
   } catch (e) {
     r.status = '出错：' + e.message;
@@ -370,7 +477,7 @@ async function evalOne(chrome, serve, item, idx, baseline) {
     r.check = { exit: c.exit, issues: c.issues.length, newIssues: c.issues.filter((x) => !base.has(x)).slice(0, 20) };
   }
   r.score = score(r);
-  log(`[${item.id}] ${r.answered ? '答完' : '没答完'} ${r.seconds}s 图 ${r.views}（${r.kinds.join('/')}） SVG ${r.svg.count}/坏 ${r.svg.invalid} 重叠 ${r.layout.overlaps} 出界 ${r.layout.outside} 动画 ${r.anim.any ? '有' : '无'} 分 ${r.score}`);
+  log(`[${item.id}] ${r.answered ? '答完' : '没答完'} ${r.seconds}s 图 ${r.views}（${r.kinds.join('/')}） SVG ${r.svg.count}/坏 ${r.svg.invalid} 重叠 ${r.layout.overlaps} 出界 ${r.layout.outside} 动画 ${r.anim.any ? '有' : '无'} 门禁失败 ${r.gates.count} 丢块 ${r.dropped} 分 ${r.score}`);
   return r;
 }
 
@@ -383,15 +490,26 @@ function summaryMd(res) {
   L.push(`- 模式：\`${res.mode}\`${res.model ? ` · 模型：\`${esc(res.model)}\`` : ''} · 提交：\`${res.commit || '?'}\` · ${res.finishedAt}`);
   L.push(`- 平均分：**${avg} / 100** · 答出来 ${res.results.filter((r) => r.answered).length}/${res.results.length} · check.mjs 空项目基线 ${res.baseline ? res.baseline.issues.length + ' 处' : '没跑'}（只算多出来的）`);
   L.push('');
-  L.push('| 题 | 答出 | 秒 | 图（种类） | SVG 数/坏 | 字重叠 | 出界/超宽 | 一步步/动画 | check 新问题 | 格式错误 | 分 |');
-  L.push('|---|---|---|---|---|---|---|---|---|---|---|');
+  L.push('| 题 | 答出 | 秒 | 图（种类） | SVG 数/坏 | 字重叠 | 出界/超宽 | 一步步/动画 | 门禁失败 | 丢块 | check 新问题 | 格式错误 | 分 |');
+  L.push('|---|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const r of res.results) {
     const anim = r.anim?.any ? `steps ${r.anim.stepsViews} · data-step ${r.anim.dataStep} · data-say ${r.anim.dataSay}${r.anim.smil ? ' · SMIL ' + r.anim.smil : ''}` : '—';
-    L.push(`| ${esc(r.id)} | ${r.answered ? '✅' : '❌ ' + esc(r.status).slice(0, 60)} | ${r.seconds ?? '—'} | ${r.views}（${esc(r.kinds.join('/'))}） | ${r.svg.count}/${r.svg.invalid} | ${r.layout.overlaps} | ${r.layout.outside}/${r.layout.tooWide} | ${anim} | ${r.check ? r.check.newIssues.length : '—'} | ${r.format.errors.length} | **${r.score}** |`);
+    const gateCount = r.gates ? r.gates.count : 0;
+    const dropped = Number(r.dropped) || 0;
+    L.push(`| ${esc(r.id)} | ${r.answered ? '✅' : '❌ ' + esc(r.status).slice(0, 60)} | ${r.seconds ?? '—'} | ${r.views}（${esc(r.kinds.join('/'))}） | ${r.svg.count}/${r.svg.invalid} | ${r.layout.overlaps} | ${r.layout.outside}/${r.layout.tooWide} | ${anim} | ${gateCount} | ${dropped} | ${r.check ? r.check.newIssues.length : '—'} | ${r.format.errors.length} | **${r.score}** |`);
   }
   const notes = [];
   for (const r of res.results) {
     for (const e of r.format.errors) notes.push(`- \`${r.id}\` 格式：${esc(e)}`);
+    for (const e of (r.gates?.errors || []).slice(0, 8)) notes.push(`- \`${r.id}\` 门禁：${esc(e)}`);
+    if (Number(r.dropped) > 0) notes.push(`- \`${r.id}\` 丢块：修图丢弃 ${r.dropped} 块`);
+    for (const fig of r.layout?.figs || []) {
+      for (const st of fig.steps || []) {
+        if (st.overlaps > 0 || st.outside > 0 || st.tooWide) {
+          notes.push(`- \`${r.id}\` 图 ${fig.i + 1} 第 ${st.step} 步：重叠 ${st.overlaps}、出界 ${st.outside}${st.tooWide ? '、超宽' : ''}`);
+        }
+      }
+    }
     for (const e of r.svg.errors || []) notes.push(`- \`${r.id}\` SVG 解析：${esc(e)}`);
     for (const e of (r.check?.newIssues || []).slice(0, 8)) notes.push(`- \`${r.id}\` check.mjs：${esc(e)}`);
     for (const e of r.format.warnings.slice(0, 5)) notes.push(`- \`${r.id}\` 提醒：${esc(e)}`);
@@ -399,7 +517,7 @@ function summaryMd(res) {
   }
   if (notes.length) { L.push(''); L.push('<details><summary>细节</summary>'); L.push(''); L.push(...notes.slice(0, 80)); L.push(''); L.push('</details>'); }
   L.push('');
-  L.push('截图（每题整页 + 每张图）、回答原文、results.json 在本次运行的 artifact `live-visual-eval` 里。分数是启发式：格式 30 · 有图 15 · SVG 能解析 15 · 字不重叠 15 · 不出界 10 · 一步步/动画 10 · check.mjs 无新问题 5。');
+  L.push('截图（每题整页 + 每张图）、回答原文、results.json 在本次运行的 artifact `live-visual-eval` 里。分数是启发式：格式 30 · 有图 15 · SVG 能解析 15 · 字不重叠 15 · 不出界 10 · 一步步/动画 10 · check.mjs 无新问题 5；视觉门禁每项扣 10（上限 30）、修图丢块每块扣 10（上限 20）。');
   return L.join('\n') + '\n';
 }
 

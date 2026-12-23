@@ -171,9 +171,10 @@ const WREL = ['contains', 'partOf', 'isa', 'kind', 'needs', 'usedBy', 'causes', 
 export function checkTopic(dir) {
   const errors = [];
   const warnings = [];
+  const gateErrors = [];
   const need = (cond, msg) => { if (!cond) errors.push(msg); };
   const topic = readJson(path.join(dir, 'topic.json'));
-  if (!topic) return { errors: [`读不了 ${path.join(dir, 'topic.json')}`], warnings, count: 0 };
+  if (!topic) return { errors: [`读不了 ${path.join(dir, 'topic.json')}`], warnings, gateErrors, count: 0 };
   need(SLUG.test(topic.slug ?? ''), 'slug 只能用小写字母、数字和连字符');
   need(path.basename(dir) === topic.slug, `slug「${topic.slug}」要和目录名「${path.basename(dir)}」一样`);
   need(str(topic.title), '缺 title');
@@ -198,12 +199,12 @@ export function checkTopic(dir) {
     const blocks = Array.isArray(qa.blocks) ? qa.blocks : [];
     if (!blocks.length) errors.push(`${at}：blocks 是空的`);
     if (!blocks.some((b) => b?.t === 'view') && !qa.lesson) warnings.push(`${at}：没有可视化（view）`);
-    blocks.forEach((b, i) => checkBlock(b, `${at} 第 ${i + 1} 块`, warnings));
+    blocks.forEach((b, i) => checkBlock(b, `${at} 第 ${i + 1} 块`, warnings, gateErrors));
   }
-  return { errors, warnings, count: files.length };
+  return { errors, warnings, gateErrors, count: files.length };
 }
 
-function checkBlock(b, at, warnings) {
+function checkBlock(b, at, warnings, gateErrors) {
   if (!b || !['text', 'view', 'saved', 'img', 'fold'].includes(b.t)) { warnings.push(`${at}：t 只能是 text / view / saved / img / fold`); return; }
   if (b.t === 'text' && !str(b.md)) warnings.push(`${at}：text 缺 md`);
   if (b.t === 'img' && !(Array.isArray(b.items) && b.items.length && b.items.every((it) => str(it?.src)))) warnings.push(`${at}：img 要有 items，每一项要有 src`);
@@ -215,7 +216,7 @@ function checkBlock(b, at, warnings) {
   const k = b.kind;
   if (k === 'draw' || k === 'steps') {
     const vr = validateViewBlock(b, { where: at });
-    for (const err of vr.errors) warnings.push(err);
+    for (const err of vr.errors) gateErrors.push(err);
   }
   if (k === 'tree' && !str(b.root?.name)) bad('root 要有 name');
   if (k === 'web') {
