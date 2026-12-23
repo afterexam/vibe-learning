@@ -1444,9 +1444,15 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   function resetSvgViewBox(svg) {
     if (!svg || !svg.dataset || svg.dataset.origViewBox === undefined) return;
-    svg.setAttribute('viewBox', svg.dataset.origViewBox);
-    const vb = parseViewBox(svg);
-    if (vb) svg.style.maxWidth = vb[2] + 'px';
+    const orig = svg.dataset.origViewBox.trim();
+    if (orig) {
+      svg.setAttribute('viewBox', orig);
+      const vb = parseViewBox(svg);
+      if (vb) svg.style.maxWidth = vb[2] + 'px';
+    } else {
+      svg.removeAttribute('viewBox');
+      svg.style.maxWidth = '';
+    }
   }
   // 图形或公式超出声明的 viewBox 时，自动加一点留白扩开 viewBox，不让边界把图切掉
   function fitSvgViewBox(svg) {
@@ -1479,7 +1485,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const nw = nx2 - nx1;
     const nh = ny2 - ny1;
     if (nw > 0 && nh > 0) {
-      if (svg.dataset.origViewBox === undefined) svg.dataset.origViewBox = svg.getAttribute('viewBox') || '';
+      const origVb = (svg.getAttribute('viewBox') || '').trim();
+      if (svg.dataset.origViewBox === undefined && origVb) svg.dataset.origViewBox = origVb;
       svg.setAttribute('viewBox', nx1 + ' ' + ny1 + ' ' + nw + ' ' + nh);
       svg.style.maxWidth = nw + 'px';
     }

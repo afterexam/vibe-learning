@@ -173,6 +173,16 @@ test('headless Chrome measures static resting state on interactive step change a
           '<rect data-step="2" data-anim="slide" data-from="right" x="340" y="40" width="50" height="40" rx="6" style="fill:var(--accent-soft)"/>' +
           '<rect data-step="3" x="380" y="40" width="40" height="40" rx="6" style="fill:var(--marker)"/>' +
           '</svg>',
+      }, {
+        t: 'view',
+        kind: 'steps',
+        title: '无 viewBox 图',
+        alt: '无 viewBox 的分步 SVG',
+        steps: [{ md: '第一步' }, { md: '第二步' }],
+        svg: '<svg data-orig-view-box="">' +
+          '<rect data-step="1" x="10" y="10" width="80" height="40" style="fill:var(--accent-soft)"/>' +
+          '<rect data-step="2" x="110" y="10" width="80" height="40" style="fill:var(--marker)"/>' +
+          '</svg>',
       }],
     };
     const baseHtml = renderTopic(topicDir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
@@ -181,11 +191,15 @@ test('headless Chrome measures static resting state on interactive step change a
     const runner = `<script>
 setTimeout(() => {
   const res = {};
-  const st = document.querySelector('.st.layer');
+  const [st, stNoVb] = document.querySelectorAll('.st.layer');
   const svg = st.querySelector('svg');
+  const noVbSvg = stNoVb.querySelector('svg');
   const slideText = st.querySelector('text[data-step="2"]');
   const slideRect = st.querySelector('rect[data-step="2"]');
   res.s1ViewBox = svg.getAttribute('viewBox');
+  stNoVb.querySelector('[data-stmove="1"]').click();
+  res.noVbHasAttrAfterStep = noVbSvg.hasAttribute('viewBox');
+  res.noVbAttrAfterStep = noVbSvg.getAttribute('viewBox');
   // 交互点击下一步进入第二步（触发 data-from="0,-78" data-delay="300ms" 与 data-from="right"）
   st.querySelector('[data-stmove="1"]').click();
   res.s2SyncReplayReset = slideText.classList.contains('st-replay-reset');
@@ -219,6 +233,8 @@ setTimeout(() => {
     assert.ok(m, 'measure-result element should be rendered');
     const res = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
     assert.equal(res.s1ViewBox, '0 0 400 120');
+    assert.equal(res.noVbHasAttrAfterStep, false);
+    assert.equal(res.noVbAttrAfterStep, null);
     assert.equal(res.s2SyncReplayReset, true);
     assert.equal(res.s2ViewBox, '0 0 400 120');
     assert.equal(res.s2TextTransform, '');
