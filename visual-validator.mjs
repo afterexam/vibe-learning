@@ -4,9 +4,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export const MAX_SVG_BYTES = 30000;
-export const MAX_WORDS_PER_TEXT = 8;
-export const MAX_TOTAL_WORDS = 120;
-export const MAX_DATA_SAY_TOTAL_WORDS = 40;
+// 文字量统一按「字」计（countTextUnits）：每个汉字/假名/谚文算 1，每个拉丁词/数字串算 1，标点不计。
+// 与 answer-spec.md 对齐：图内标签是短标签；steps 图「话写在图里」时每页一句短话包在 <g data-say>，不堆段落。
+export const MAX_LABEL_UNITS = 16;          // 单个标签 <text>（不在 data-say 内）上限：短术语/短注，约一行
+export const MAX_LABEL_TOTAL_UNITS = 120;   // 整图标签（不含 data-say 旁白）合计上限
+export const MAX_SAY_UNITS_PER_STEP = 40;   // 每个 <g data-say> 组（一页的话）合计上限：一句短话，最多两句短句
+// 兼容旧名（#26 引入）：现在都按「字」计
+export const MAX_WORDS_PER_TEXT = MAX_LABEL_UNITS;
+export const MAX_TOTAL_WORDS = MAX_LABEL_TOTAL_UNITS;
 export const MIN_PRIMITIVE_RATIO = 0.25;
 export const MIN_STRUCTURAL_TEXT_COUNT = 4;
 export const HIGH_DENSITY_TEXT_WORDS = 40;
@@ -263,6 +268,21 @@ export function countTextWords(rawText) {
   return latinWords + Math.ceil(cjk / 2);
 }
 
+// 统计一段 SVG <text> 的「字」数：CJK 字符逐字计，拉丁词/数字串按词计，标点（含全角标点）不计
+const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/g;
+export function countTextUnits(rawText) {
+  const plain = String(rawText ?? '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&(?:amp|lt|gt|quot|apos|#39|#\d+|#x[0-9a-f]+);/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!plain) return 0;
+  const cjk = (plain.match(CJK_CHAR_RE) || []).length;
+  const rest = plain.replace(CJK_CHAR_RE, ' ');
+  const latin = rest.split(/[^\p{L}\p{N}_+#'’.-]+/u).filter((t) => /[\p{L}\p{N}]/u.test(t)).length;
+  return cjk + latin;
+}
+
 // 解析 viewBox="minX minY width height"
 export function parseViewBox(svg) {
   const m = /<svg\b[^>]*\bviewBox\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(String(svg ?? ''));
@@ -419,9 +439,9 @@ export function validateSvgMarkup(svg, opts = {}) {
     where = '',
     steps = null,
     maxBytes = MAX_SVG_BYTES,
-    maxWordsPerText = MAX_WORDS_PER_TEXT,
-    maxTotalWords = MAX_TOTAL_WORDS,
-    maxDataSayWords = MAX_DATA_SAY_TOTAL_WORDS,
+    maxWordsPerText = MAX_LABEL_UNITS,
+    maxTotalWords = MAX_LABEL_TOTAL_UNITS,
+    maxSayUnitsPerStep = MAX_SAY_UNITS_PER_STEP,
     minPrimitiveRatio = MIN_PRIMITIVE_RATIO,
     minStructuralTextCount = MIN_STRUCTURAL_TEXT_COUNT,
     highDensityTextWords = HIGH_DENSITY_TEXT_WORDS,
@@ -443,8 +463,12 @@ export function validateSvgMarkup(svg, opts = {}) {
     textCount: 0,
     maxTextWords: 0,
     totalWords: 0,
+    labelTextCount: 0,
+    labelWords: 0,
     dataSayTextCount: 0,
     dataSayWords: 0,
+    dataSayGroupCount: 0,
+    maxDataSayGroupWords: 0,
     primitiveCount: 0,
     connectorCount: 0,
     nonRectShapeCount: 0,
@@ -491,6 +515,7 @@ export function validateSvgMarkup(svg, opts = {}) {
   const rects = [];
   const textEntries = [];
   let activeText = null;
+  let saySeq = 0;
   const DEFS_CONTAINERS = new Set(['defs', 'marker', 'clippath', 'mask']);
 
   for (const tok of tokens) {
@@ -502,6 +527,7 @@ export function validateSvgMarkup(svg, opts = {}) {
     const parentFrame = stack.length ? stack[stack.length - 1] : null;
     const curDefsDepth = parentFrame ? parentFrame.defsDepth : 0;
     const curDataSayDepth = parentFrame ? parentFrame.dataSayDepth : 0;
+    const curSayId = parentFrame ? parentFrame.sayId : 0;
     const curOffset = parentFrame ? { dx: parentFrame.dx, dy: parentFrame.dy } : { dx: 0, dy: 0 };
 
     if (tok.type === 'open' || tok.type === 'self') {
@@ -592,15 +618,18 @@ export function validateSvgMarkup(svg, opts = {}) {
         const ownShift = parseTranslateOffset(tok.attrs);
         const nextDefsDepth = curDefsDepth + (DEFS_CONTAINERS.has(tok.lower) ? 1 : 0);
         const nextDataSayDepth = curDataSayDepth + (hasDataSay ? 1 : 0);
+        // 最外层 data-say 组定一页的话；嵌套的 data-say 归入外层组一起计数
+        const nextSayId = curSayId || (hasDataSay ? ++saySeq : 0);
         stack.push({
           lower: tok.lower,
           defsDepth: nextDefsDepth,
           dataSayDepth: nextDataSayDepth,
+          sayId: nextSayId,
           dx: curOffset.dx + ownShift.dx,
           dy: curOffset.dy + ownShift.dy,
         });
         if (curDefsDepth === 0 && tok.lower === 'text' && !activeText) {
-          activeText = { contentStart: tok.end, inDataSay: nextDataSayDepth > 0 };
+          activeText = { contentStart: tok.end, inDataSay: nextDataSayDepth > 0, sayId: nextSayId };
         }
       }
     } else if (tok.type === 'close') {
@@ -608,6 +637,7 @@ export function validateSvgMarkup(svg, opts = {}) {
         textEntries.push({
           raw: src.slice(activeText.contentStart, tok.start),
           inDataSay: activeText.inDataSay,
+          sayId: activeText.sayId,
         });
         activeText = null;
       }
@@ -753,22 +783,41 @@ export function validateSvgMarkup(svg, opts = {}) {
   }
 
   // Gate: svg_text_density
+  // 两类文字分开计（单位都是「字」，见 countTextUnits）：
+  //  - 标签：不在 data-say 里的 <text>，单个 ≤ maxWordsPerText，整图合计 ≤ maxTotalWords；
+  //  - 旁白：<g data-say> 里的话，按页（最外层 data-say 组）合计 ≤ maxSayUnitsPerStep。
+  //    answer-spec.md「话写在图里」允许每页一句短话，所以旁白不受标签的单节点/总量上限约束，
+  //    也不计入「卡片幻灯片」结构判断；一页里堆成段落才拦。
   if (checkDensity && gates.svg_root_and_viewbox) {
     const overlong = [];
+    const sayGroups = new Map();
     for (const entry of textEntries) {
-      const words = countTextWords(entry.raw);
+      const words = countTextUnits(entry.raw);
       if (words === 0) continue;
       metrics.textCount++;
       metrics.totalWords += words;
       if (entry.inDataSay) {
         metrics.dataSayTextCount++;
         metrics.dataSayWords += words;
+        const g = sayGroups.get(entry.sayId) || { words: 0, preview: '' };
+        g.words += words;
+        if (!g.preview) g.preview = entry.raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 24);
+        sayGroups.set(entry.sayId, g);
+        continue;
       }
+      metrics.labelTextCount++;
+      metrics.labelWords += words;
       if (words > metrics.maxTextWords) metrics.maxTextWords = words;
       if (words > maxWordsPerText) {
         const preview = entry.raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 24);
-        overlong.push(`「${preview}…」（${words} 词）`);
+        overlong.push(`「${preview}…」（${words} 字）`);
       }
+    }
+    metrics.dataSayGroupCount = sayGroups.size;
+    const longSays = [];
+    for (const g of sayGroups.values()) {
+      if (g.words > metrics.maxDataSayGroupWords) metrics.maxDataSayGroupWords = g.words;
+      if (g.words > maxSayUnitsPerStep) longSays.push(`「${g.preview}…」（${g.words} 字）`);
     }
 
     metrics.nestedRectPairs = countNestedRectPairs(rects, metrics.viewBox);
@@ -777,45 +826,45 @@ export function validateSvgMarkup(svg, opts = {}) {
       metrics.nonRectShapeCount > 0 ||
       metrics.nestedRectPairs > 0;
 
-    // 1. 单 <text> 节点字数上限
+    // 1. 单个标签 <text> 字数上限
     if (overlong.length) {
       gates.svg_text_density = false;
-      errors.push(`${prefix}单个 <text> 节点字数过多（上限 ${maxWordsPerText} 词，约 12–15 汉字）：${overlong.slice(0, 3).join('、')}`);
+      errors.push(`${prefix}单个标签 <text> 字数过多（上限 ${maxWordsPerText} 字，汉字逐字计、英文按词计）：${overlong.slice(0, 3).join('、')}`);
     }
 
-    // 2. 独立总词数上限（无论 <text> 数量多少均强制生效）
-    if (metrics.totalWords > maxTotalWords) {
+    // 2. 整图标签总量上限（不含 data-say 旁白）
+    if (metrics.labelWords > maxTotalWords) {
       gates.svg_text_density = false;
-      errors.push(`${prefix}图内总文字量过大（${metrics.totalWords} 词，上限 ${maxTotalWords} 词），请精简文字并用视觉结构表达`);
+      errors.push(`${prefix}图内标签文字总量过大（${metrics.labelWords} 字，上限 ${maxTotalWords} 字），请精简标签并用视觉结构表达`);
     }
 
-    // 3. 独立 data-say 旁白总字数上限（防止通过 data-say 堆叠长段落）
-    if (metrics.dataSayWords > maxDataSayWords) {
+    // 3. 每页旁白（一个 <g data-say> 组）上限：一句短话，不堆段落
+    if (longSays.length) {
       gates.svg_text_density = false;
-      errors.push(`${prefix}图内 data-say 旁白文字过多（共 ${metrics.dataSayWords} 词，上限 ${maxDataSayWords} 词），请将分步解说移至图外 steps[].md，不要在 SVG 内堆叠段落`);
+      errors.push(`${prefix}data-say 旁白一页写成了段落（每页上限 ${maxSayUnitsPerStep} 字，一句短话）：${longSays.slice(0, 3).join('、')}，请每页只留一句，其余删掉或交给箭头/框上的短标签`);
     }
 
-    // 4. 几何图元存在性与比例校验
+    // 4. 几何图元存在性与比例校验（按标签计，旁白不要求配图形）
     if (metrics.textCount > 0 && metrics.primitiveCount === 0) {
       gates.svg_text_density = false;
       errors.push(`${prefix}图里只有文字没有几何图形（rect/circle/line/path 等），不能用纯文字幻灯片代替示意图`);
-    } else if (metrics.textCount >= 4) {
-      const minNeeded = Math.ceil(metrics.textCount * minPrimitiveRatio);
+    } else if (metrics.labelTextCount >= 4) {
+      const minNeeded = Math.ceil(metrics.labelTextCount * minPrimitiveRatio);
       if (metrics.primitiveCount < minNeeded) {
         gates.svg_text_density = false;
-        errors.push(`${prefix}图里文字过多而几何图形过少（${metrics.textCount} 个 <text>，仅 ${metrics.primitiveCount} 个图形，至少需要 ${minNeeded} 个），疑似文字幻灯片`);
+        errors.push(`${prefix}图里文字过多而几何图形过少（${metrics.labelTextCount} 个标签 <text>，仅 ${metrics.primitiveCount} 个图形，至少需要 ${minNeeded} 个），疑似文字幻灯片`);
       }
     }
 
-    // 5. 结构编码存在性校验：拦截仅由平铺 <rect> + <text> 组成的卡片网格
+    // 5. 结构编码存在性校验：拦截仅由平铺 <rect> + <text> 组成的卡片网格（按标签计）
     if (
       metrics.primitiveCount > 0 &&
-      (metrics.textCount >= minStructuralTextCount || metrics.totalWords >= highDensityTextWords) &&
+      (metrics.labelTextCount >= minStructuralTextCount || metrics.labelWords >= highDensityTextWords) &&
       !metrics.hasStructuralEncoding
     ) {
       gates.svg_text_density = false;
       errors.push(
-        `${prefix}图内仅有 ${metrics.rectCount} 个平铺矩形框与 ${metrics.textCount} 段文字，缺少关系连线（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或层级嵌套包含结构，疑似纯文字矩形卡片幻灯片`,
+        `${prefix}图内仅有 ${metrics.rectCount} 个平铺矩形框与 ${metrics.labelTextCount} 段标签文字，缺少关系连线（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或层级嵌套包含结构，疑似纯文字矩形卡片幻灯片`,
       );
     }
   }
@@ -975,8 +1024,8 @@ export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt 
     '- SVG 必须有完整 <svg viewBox="...">…</svg>、体积小于 30KB、标签严格闭合；严禁使用 <use>/<set>/<discard>/<mpath>/<style>/<image>/<foreignObject>/<a>/<script>/<iframe>、外部 href/url(...) 引用或任何 on* 内联事件属性。\n' +
     '- 连续动效仅允许受控 SMIL 标签 <animate> 与 <animateTransform>（单图 ≤ 20 个、dur ≥ 0.2s），仅使用安全属性（attributeName/type/from/to/values/dur/begin/repeatCount/keyTimes/calcMode/fill），且 attributeName 仅限视觉几何与样式属性（如 opacity/transform/stroke-dashoffset/cx/cy/x/y/r/width/height/fill/stroke），严禁修改 href/xlink:href。\n' +
     '- 声明式动效 data-anim / data-motion 仅允许 draw/slide/scale/rotate/pulse。\n' +
-    '- steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应，分步解说请放图外 steps[].md，不要在 SVG 的 data-say 中堆叠长段落。\n' +
-    '- 严禁使用平铺的纯文字矩形卡片框做文字幻灯片：请移除纯文字卡片框，将每个 <text> 节点标签缩短至 8 词（约 12–15 个汉字）以内、整张 SVG 总字数控制在 120 词以内。\n' +
+    '- steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应；话写在图里时每页只写一句短话包在 <g data-say> 里（每页不超过 ' + MAX_SAY_UNITS_PER_STEP + ' 字），不要堆成段落。\n' +
+    '- 严禁使用平铺的纯文字矩形卡片框做文字幻灯片：请移除纯文字卡片框，每个标签 <text> 缩短到 ' + MAX_LABEL_UNITS + ' 字以内（汉字逐字计、英文按词计），整图标签合计不超过 ' + MAX_LABEL_TOTAL_UNITS + ' 字。\n' +
     '- 必须补充有效的视觉结构编码：至少包含关系连线/箭头（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的层级嵌套 <rect> 包含结构。\n' +
     (snippet ? `\n【你上一次的无效输出（供参考定位问题）】\n${snippet}` : '')
   );
