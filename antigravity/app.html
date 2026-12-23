@@ -5,6 +5,8 @@
 <title>Vibe Learning</title>
 <style>
   html, body { margin: 0; height: 100%; background: #fbfaf7; font: 14px/1.6 system-ui, "Microsoft YaHei", sans-serif; color: #333; }
+  main { position: relative; width: 100%; height: 100%; }
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
   [hidden] { display: none !important; }
   iframe { border: 0; width: 100%; height: 100%; display: block; }
   #msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; }
@@ -12,9 +14,12 @@
 </style>
 </head>
 <body>
-<div id="msg">正在打开 Vibe Learning……</div>
+<main>
+<h1 class="sr-only">Vibe Learning</h1>
+<div id="msg" role="status" aria-live="polite" aria-atomic="true">正在打开 Vibe Learning……</div>
 <iframe id="vl" title="Vibe Learning" hidden></iframe>
-<div id="bar"></div>
+<div id="bar" role="status" aria-live="polite" aria-atomic="true"></div>
+</main>
 <script>
 // Vibe Learning 在 Antigravity 2.0 里的面板（MCP Apps 视图）。
 // 嵌着本机学习页；替学习页把排队的题交给 2.0 的 agent（ui/message），agent 用 submit_answer 交回答案。
@@ -81,7 +86,19 @@
     const sc = p && p.structuredContent;
     if (sc && isAllowedUrl(sc.url)) show(sc.url);
   }
-  const bar = (t) => { $('bar').textContent = t; $('bar').style.display = t ? 'block' : 'none'; };
+  let lastBar = '';
+  const bar = (t) => {
+    const next = String(t || '');
+    if (next !== lastBar) { lastBar = next; $('bar').textContent = next; }
+    $('bar').style.display = next ? 'block' : 'none';
+  };
+  const showErr = (t) => {
+    const el = $('msg');
+    el.setAttribute('role', 'alert');
+    el.setAttribute('aria-live', 'assertive');
+    el.hidden = false;
+    el.textContent = t;
+  };
 
   function wrap(req) {
     return 'Vibe Learning 题目 id=' + req.id + '\n\n' +
@@ -124,7 +141,7 @@
       });
       notify('ui/notifications/initialized', {});
     } catch (e) {
-      $('msg').textContent = '没连上 Antigravity：' + e.message;
+      showErr('没连上 Antigravity：' + e.message);
       return;
     }
     try {
@@ -132,7 +149,7 @@
       const candidate = typeof url === 'string' && url ? (url.endsWith('/') ? url : url + '/') : (BASE + '/');
       if ($('vl').hidden && isAllowedUrl(candidate)) show(candidate);
     } catch (e) {
-      $('msg').textContent = '学习页服务没开起来：' + e.message;
+      showErr('学习页服务没开起来：' + e.message);
     }
     setInterval(poll, 1500);
     poll();
