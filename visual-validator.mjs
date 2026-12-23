@@ -1043,6 +1043,7 @@ export function appendTelemetry(dir, entry) {
     endpoint: entry.endpoint || 'ask',
     qaId: entry.qaId || null,
     mode: entry.mode || 'unknown',
+    ...(entry.model ? { model: String(entry.model).trim().slice(0, 120) } : {}),
     ok: !!entry.ok,
     initialOk: !!entry.initialOk,
     repairAttempts: Number(entry.repairAttempts || 0),
@@ -1092,7 +1093,7 @@ export function appendSvgStripTelemetry(dir, entry) {
   return record;
 }
 
-export function summarizeTelemetry(dir) {
+export function summarizeTelemetry(dir, opts = {}) {
   const file = telemetryFilePath(dir);
   const gates = {};
   for (const g of QUALITY_GATES) gates[g] = { pass: 0, fail: 0, passRate: 1 };
@@ -1102,6 +1103,20 @@ export function summarizeTelemetry(dir) {
     byTag: {},
     byAttr: {},
     recent: [],
+  };
+  const feedback = {
+    totalVotedAnswers: 0,
+    up: 0,
+    down: 0,
+    feedbackRate: 0,
+    downRate: 0,
+    passedWithFeedback: 0,
+    passedDown: 0,
+    passedDownRate: 0,
+    degradedWithFeedback: 0,
+    degradedDown: 0,
+    degradedDownRate: 0,
+    byMode: {},
   };
   const summary = {
     total: 0,
@@ -1118,59 +1133,133 @@ export function summarizeTelemetry(dir) {
     gates,
     byMode: {},
     svgStrips,
+    feedback,
   };
-  if (!dir || !fs.existsSync(file)) return summary;
+  if (!dir) return summary;
   let latencySum = 0;
-  const lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
-  for (const line of lines) {
-    let rec;
-    try { rec = JSON.parse(line); } catch { continue; }
-    if (rec.event === 'svg_strip') {
-      svgStrips.total++;
-      svgStrips.removedNodesTotal += Number(rec.removedCount || 0);
-      for (const t of arr(rec.removedTags)) {
-        svgStrips.byTag[t] = (svgStrips.byTag[t] || 0) + 1;
+  const telByQaId = new Map();
+  if (fs.existsSync(file)) {
+    let lines = [];
+    try { lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean); } catch { lines = []; }
+    for (const line of lines) {
+      let rec;
+      try { rec = JSON.parse(line); } catch { continue; }
+      if (rec.event === 'svg_strip') {
+        svgStrips.total++;
+        svgStrips.removedNodesTotal += Number(rec.removedCount || 0);
+        for (const t of arr(rec.removedTags)) {
+          svgStrips.byTag[t] = (svgStrips.byTag[t] || 0) + 1;
+        }
+        for (const a of arr(rec.removedAttrs)) {
+          svgStrips.byAttr[a] = (svgStrips.byAttr[a] || 0) + 1;
+        }
+        svgStrips.recent.push({
+          at: rec.at,
+          viewKind: rec.viewKind || 'draw',
+          title: rec.title || '',
+          removedCount: Number(rec.removedCount || 0),
+          removedTags: arr(rec.removedTags),
+          removedAttrs: arr(rec.removedAttrs),
+        });
+        if (svgStrips.recent.length > 10) svgStrips.recent.shift();
+        continue;
       }
-      for (const a of arr(rec.removedAttrs)) {
-        svgStrips.byAttr[a] = (svgStrips.byAttr[a] || 0) + 1;
+      summary.total++;
+      if (rec.qaId) telByQaId.set(String(rec.qaId), rec);
+      if (rec.ok) summary.passed++;
+      else summary.failed++;
+      if (rec.initialOk) summary.initialPassed++;
+      if (rec.ok && !rec.initialOk && rec.repairAttempts > 0) summary.repaired++;
+      summary.repairAttemptsTotal += Number(rec.repairAttempts || 0);
+      summary.repairCallsTotal += Number(rec.repairCalls || 0);
+      summary.repairedBlocksTotal += Number(rec.repairedBlocks || 0);
+      summary.droppedBlocksTotal += Number(rec.droppedBlocks || 0);
+      summary.insertedBlocksTotal += Number(rec.insertedBlocks || 0);
+      latencySum += Number(rec.latencyMs || 0);
+      const m = rec.mode || 'unknown';
+      if (!summary.byMode[m]) summary.byMode[m] = { total: 0, passed: 0, failed: 0, repaired: 0 };
+      summary.byMode[m].total++;
+      if (rec.ok) summary.byMode[m].passed++;
+      else summary.byMode[m].failed++;
+      if (rec.ok && !rec.initialOk && rec.repairAttempts > 0) summary.byMode[m].repaired++;
+      for (const g of QUALITY_GATES) {
+        if (rec.gates && rec.gates[g] === true) gates[g].pass++;
+        else if (rec.gates && rec.gates[g] === false) gates[g].fail++;
       }
-      svgStrips.recent.push({
-        at: rec.at,
-        viewKind: rec.viewKind || 'draw',
-        title: rec.title || '',
-        removedCount: Number(rec.removedCount || 0),
-        removedTags: arr(rec.removedTags),
-        removedAttrs: arr(rec.removedAttrs),
-      });
-      if (svgStrips.recent.length > 10) svgStrips.recent.shift();
-      continue;
-    }
-    summary.total++;
-    if (rec.ok) summary.passed++;
-    else summary.failed++;
-    if (rec.initialOk) summary.initialPassed++;
-    if (rec.ok && !rec.initialOk && rec.repairAttempts > 0) summary.repaired++;
-    summary.repairAttemptsTotal += Number(rec.repairAttempts || 0);
-    summary.repairCallsTotal += Number(rec.repairCalls || 0);
-    summary.repairedBlocksTotal += Number(rec.repairedBlocks || 0);
-    summary.droppedBlocksTotal += Number(rec.droppedBlocks || 0);
-    summary.insertedBlocksTotal += Number(rec.insertedBlocks || 0);
-    latencySum += Number(rec.latencyMs || 0);
-    const m = rec.mode || 'unknown';
-    if (!summary.byMode[m]) summary.byMode[m] = { total: 0, passed: 0, failed: 0, repaired: 0 };
-    summary.byMode[m].total++;
-    if (rec.ok) summary.byMode[m].passed++;
-    else summary.byMode[m].failed++;
-    if (rec.ok && !rec.initialOk && rec.repairAttempts > 0) summary.byMode[m].repaired++;
-    for (const g of QUALITY_GATES) {
-      if (rec.gates && rec.gates[g] === true) gates[g].pass++;
-      else if (rec.gates && rec.gates[g] === false) gates[g].fail++;
     }
   }
   summary.avgLatencyMs = summary.total ? Math.round(latencySum / summary.total) : 0;
   for (const g of QUALITY_GATES) {
     const t = gates[g].pass + gates[g].fail;
     gates[g].passRate = t ? Number((gates[g].pass / t).toFixed(4)) : 1;
+  }
+
+  // 闭环聚合当前项目的赞 / 踩反馈：按 answerId 去重取最后一条有效投票，并与 visual-quality.jsonl 按 qaId 关联
+  const root = opts.root || path.dirname(dir);
+  const slug = opts.slug || path.basename(dir);
+  const fbPath = opts.feedbackFile || (root ? path.join(root, 'feedback.jsonl') : '');
+  if (fbPath && slug && fs.existsSync(fbPath)) {
+    let fbLines = [];
+    try { fbLines = fs.readFileSync(fbPath, 'utf8').split('\n').filter(Boolean); } catch { fbLines = []; }
+    const latestByAnswer = new Map();
+    for (const line of fbLines) {
+      let rec;
+      try { rec = JSON.parse(line); } catch { continue; }
+      if (!rec || typeof rec !== 'object') continue;
+      if (rec.slug !== slug || !rec.answerId) continue;
+      latestByAnswer.set(String(rec.answerId), rec);
+    }
+    let matchedVoted = 0;
+    for (const [answerId, rec] of latestByAnswer.entries()) {
+      if (rec.vote !== 'up' && rec.vote !== 'down') continue;
+      feedback.totalVotedAnswers++;
+      const isDown = rec.vote === 'down';
+      if (isDown) feedback.down++;
+      else feedback.up++;
+
+      const tel = telByQaId.get(answerId) || null;
+      if (tel) matchedVoted++;
+      const mode = (tel && tel.mode) || rec.mode || 'unknown';
+      if (!feedback.byMode[mode]) feedback.byMode[mode] = { up: 0, down: 0, total: 0, downRate: 0 };
+      feedback.byMode[mode].total++;
+      if (isDown) feedback.byMode[mode].down++;
+      else feedback.byMode[mode].up++;
+
+      const validationOk = tel && typeof tel.ok === 'boolean'
+        ? tel.ok
+        : (typeof rec.validationOk === 'boolean' ? rec.validationOk : null);
+      if (validationOk === true) {
+        feedback.passedWithFeedback++;
+        if (isDown) feedback.passedDown++;
+      }
+
+      const bestEffort = Number((tel && tel.bestEffortBlocks != null ? tel.bestEffortBlocks : rec.bestEffortBlocks) || 0);
+      const dropped = Number((tel && tel.droppedBlocks != null ? tel.droppedBlocks : rec.droppedBlocks) || 0);
+      const interrupted = rec.interrupted === true;
+      const isDegraded = bestEffort > 0 || dropped > 0 || interrupted || validationOk === false;
+      if (isDegraded) {
+        feedback.degradedWithFeedback++;
+        if (isDown) feedback.degradedDown++;
+      }
+    }
+    const denom = telByQaId.size || summary.total;
+    if (denom > 0) {
+      const num = telByQaId.size > 0 ? matchedVoted : Math.min(feedback.totalVotedAnswers, denom);
+      feedback.feedbackRate = Number((num / denom).toFixed(4));
+    }
+    if (feedback.totalVotedAnswers > 0) {
+      feedback.downRate = Number((feedback.down / feedback.totalVotedAnswers).toFixed(4));
+    }
+    if (feedback.passedWithFeedback > 0) {
+      feedback.passedDownRate = Number((feedback.passedDown / feedback.passedWithFeedback).toFixed(4));
+    }
+    if (feedback.degradedWithFeedback > 0) {
+      feedback.degradedDownRate = Number((feedback.degradedDown / feedback.degradedWithFeedback).toFixed(4));
+    }
+    for (const m of Object.keys(feedback.byMode)) {
+      const bm = feedback.byMode[m];
+      bm.downRate = bm.total ? Number((bm.down / bm.total).toFixed(4)) : 0;
+    }
   }
   return summary;
 }

@@ -20,9 +20,11 @@ import {
   validateSvgMarkup,
   validateBlocks,
   buildRepairPrompt,
+  appendTelemetry,
   summarizeTelemetry,
   telemetryFilePath,
 } from '../visual-validator.mjs';
+import { FEEDBACK_FILE } from '../feedback.mjs';
 import { checkTopic } from '../render.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -701,6 +703,11 @@ process.stdin.on('end', () => {
   assert.equal(telLines[0].detached, true);
   assert.equal(telLines[0].ok, true);
   assert.equal(telLines[0].repairAttempts, 1);
+  assert.equal(telLines[0].model, 'opus');
+  assert.equal(saved.model, 'opus');
+  assert.equal(saved.repairAttempts, 1);
+  assert.equal(saved.insertedBlocks, 1);
+  assert.equal(saved.gates.view_required, true);
 });
 
 test('customSubmit rejects invalid answers with 422 + actionable errors and accepts valid answers', async (t) => {
@@ -922,4 +929,129 @@ test('check.mjs reports zero SVG geometry errors on valid SVG fixture', () => {
   assert.ok(res.stdout.includes('中等窗口（1143×1000）：没问题'), `Expected medium viewport to pass:\n${res.stdout}`);
   assert.ok(res.stdout.includes('大屏（2048×1100）：没问题'), `Expected large viewport to pass:\n${res.stdout}`);
   assert.ok(res.stdout.includes('手机（390×844）：没问题'), `Expected mobile viewport to pass:\n${res.stdout}`);
+});
+
+test('summarizeTelemetry aggregates deduplicated feedback by slug, joined with visual-quality.jsonl, with zero defaults', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-tel-fb-'));
+  try {
+    const slug = 'demo-topic';
+    const dir = path.join(root, slug);
+    fs.mkdirSync(dir, { recursive: true });
+
+    // No telemetry and no feedback.jsonl -> all-zero default feedback structure
+    const empty = summarizeTelemetry(dir, { root, slug });
+    assert.deepEqual(empty.feedback, {
+      totalVotedAnswers: 0,
+      up: 0,
+      down: 0,
+      feedbackRate: 0,
+      downRate: 0,
+      passedWithFeedback: 0,
+      passedDown: 0,
+      passedDownRate: 0,
+      degradedWithFeedback: 0,
+      degradedDown: 0,
+      degradedDownRate: 0,
+      byMode: {},
+    });
+
+    // Write 4 telemetry entries across 2 modes
+    appendTelemetry(dir, { qaId: 'q1', mode: 'claude', model: 'opus', ok: true, initialOk: true, repairAttempts: 0, bestEffortBlocks: 0, droppedBlocks: 0 });
+    appendTelemetry(dir, { qaId: 'q2', mode: 'claude', model: 'opus', ok: true, initialOk: true, repairAttempts: 0, bestEffortBlocks: 0, droppedBlocks: 0 });
+    appendTelemetry(dir, { qaId: 'q3', mode: 'balanced', model: 'wajo-fo', ok: false, initialOk: false, repairAttempts: 2, bestEffortBlocks: 1, droppedBlocks: 1 });
+    appendTelemetry(dir, { qaId: 'q4', mode: 'balanced', model: 'wajo-fo', ok: true, initialOk: false, repairAttempts: 1, bestEffortBlocks: 0, droppedBlocks: 0 });
+
+    // Write feedback.jsonl:
+    // - q1: up (final: up, passed)
+    // - q2: up -> down -> reason (final: down, passed)
+    // - q3: down (final: down, degraded)
+    // - q4: up -> null (final: cleared, excluded from counts)
+    // - other-slug: down (ignored)
+    const fbLines = [
+      { ts: '2026-12-22T01:00:00Z', slug, answerId: 'q1', vote: 'up', kind: 'vote' },
+      { ts: '2026-12-22T01:01:00Z', slug, answerId: 'q2', vote: 'up', kind: 'vote' },
+      { ts: '2026-12-22T01:02:00Z', slug, answerId: 'q2', vote: 'down', kind: 'vote' },
+      { ts: '2026-12-22T01:03:00Z', slug, answerId: 'q2', vote: 'down', kind: 'reason', reason: '没看懂' },
+      { ts: '2026-12-22T01:04:00Z', slug, answerId: 'q3', vote: 'down', kind: 'vote' },
+      { ts: '2026-12-22T01:05:00Z', slug, answerId: 'q4', vote: 'up', kind: 'vote' },
+      { ts: '2026-12-22T01:06:00Z', slug, answerId: 'q4', vote: null, kind: 'vote' },
+      { ts: '2026-12-22T01:07:00Z', slug: 'other-topic', answerId: 'q9', vote: 'down', kind: 'vote' },
+    ];
+    fs.writeFileSync(path.join(root, FEEDBACK_FILE), fbLines.map((l) => JSON.stringify(l)).join('\n') + '\n', 'utf8');
+
+    const s = summarizeTelemetry(dir, { root, slug });
+    assert.equal(s.total, 4);
+    assert.equal(s.feedback.totalVotedAnswers, 3);
+    assert.equal(s.feedback.up, 1);
+    assert.equal(s.feedback.down, 2);
+    assert.equal(s.feedback.feedbackRate, 0.75);
+    assert.equal(s.feedback.downRate, 0.6667);
+    assert.equal(s.feedback.passedWithFeedback, 2);
+    assert.equal(s.feedback.passedDown, 1);
+    assert.equal(s.feedback.passedDownRate, 0.5);
+    assert.equal(s.feedback.degradedWithFeedback, 1);
+    assert.equal(s.feedback.degradedDown, 1);
+    assert.equal(s.feedback.degradedDownRate, 1);
+    assert.deepEqual(s.feedback.byMode, {
+      claude: { up: 1, down: 1, total: 2, downRate: 0.5 },
+      balanced: { up: 0, down: 1, total: 1, downRate: 1 },
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('GET /<slug>/api/telemetry returns closed-loop feedback summary after POST /<slug>/api/feedback', async (t) => {
+  const stub = `
+process.stdin.resume();
+process.stdin.on('end', () => {
+  const out = ${JSON.stringify(VALID_ANSWER)};
+  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: out }) + '\\n');
+});
+`;
+  const h = await startServerHarness(t, stub);
+  const qaObj = { id: 'qa-loop-1', q: '什么是 HTTP', at: '2026-01-01T00:00:00Z' };
+  const askRes = await fetch(`${h.base}/test-topic/api/ask`, {
+    method: 'POST',
+    headers: { Origin: h.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ turns: [{ role: 'user', content: '什么是 HTTP' }], qa: qaObj }),
+  });
+  assert.equal(askRes.status, 200);
+  const askLines = (await askRes.text()).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const doneEvent = askLines[askLines.length - 1];
+  assert.equal(doneEvent.done, true);
+  assert.equal(doneEvent.model, 'opus');
+
+  // Persist QA doc as frontend settle() would
+  fs.writeFileSync(
+    path.join(h.topicDir, 'data', 'qa', 'qa-loop-1.json'),
+    JSON.stringify({ ...qaObj, model: doneEvent.model, gates: doneEvent.gates, blocks: [{ t: 'text', md: '说明' }, { t: 'view', kind: 'draw', svg: VALID_SVG }] }),
+  );
+
+  // Before feedback: zero defaults
+  const telBefore = await (await fetch(`${h.base}/test-topic/api/telemetry`)).json();
+  assert.equal(telBefore.total, 1);
+  assert.equal(telBefore.feedback.totalVotedAnswers, 0);
+
+  // Submit downvote
+  const fbRes = await fetch(`${h.base}/test-topic/api/feedback`, {
+    method: 'POST',
+    headers: { Origin: h.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ qa: 'qa-loop-1', vote: 'down', reason: '图太简单' }),
+  });
+  assert.equal(fbRes.status, 200);
+
+  // After feedback: telemetry reflects passed-but-downvoted answer
+  const telAfter = await (await fetch(`${h.base}/test-topic/api/telemetry`)).json();
+  assert.equal(telAfter.feedback.totalVotedAnswers, 1);
+  assert.equal(telAfter.feedback.up, 0);
+  assert.equal(telAfter.feedback.down, 1);
+  assert.equal(telAfter.feedback.feedbackRate, 1);
+  assert.equal(telAfter.feedback.passedWithFeedback, 1);
+  assert.equal(telAfter.feedback.passedDown, 1);
+  assert.equal(telAfter.feedback.passedDownRate, 1);
+  const modes = Object.keys(telAfter.byMode);
+  assert.equal(modes.length, 1);
+  assert.equal(telAfter.feedback.byMode[modes[0]].down, 1);
+  assert.equal(telAfter.feedback.byMode[modes[0]].downRate, 1);
 });

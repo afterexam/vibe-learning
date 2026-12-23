@@ -7,7 +7,7 @@
 | `profile.json` | 学习者（可选） | `{"learner": "学习者是谁、喜欢怎么学"}`，新开的项目都带上这段；没有就用默认的 |
 | `settings.json` | 学习者（可选） | `{"readAnywhere": true}`：页面上的 AI 能读这台电脑上所有的文件；`{"approvedSourceDirs": ["/Users/me/Projects/my-site"]}`：用户明确批准给 AI 通过 `--add-dir` 读取的目录列表；`{"videoDirs": ["/Users/me/Movies/courses"]}`（或环境变量 `VIBE_LEARNING_VIDEO_DIRS`）：明确允许 `/<slug>/video` 播放的额外视频目录列表（默认只允许项目自身目录内的视频文件）。不写的话，默认只读得到项目自己的文件夹 |
 | `server.log` | 服务 | 日志 |
-| `feedback.jsonl` | 服务（`api/feedback`） | 回答下面的赞 / 踩，一行一条，只追加：`{ts, slug, page, answerId, questionKey, vote: "up"|"down"|null, kind: "vote"|"reason", reason?}`。`page` 是回答所在页（主线为空），`questionKey` 是服务从回答里取的问题开头（≤200 字），`vote: null` 是取消，`kind: "reason"` 是点完以后补的一句原因（≤500 字）。同一个回答以最后一行为准；页面也在 localStorage 里记一份 |
+| `feedback.jsonl` | 服务（`api/feedback`） | 回答下面的赞 / 踩，一行一条，只追加：`{ts, slug, page, answerId, questionKey, vote: "up"|"down"|null, kind: "vote"|"reason", reason?, mode, model, blockCount, viewKinds, validationOk, initialOk, repairAttempts, repairedBlocks, bestEffortBlocks, droppedBlocks, insertedBlocks, interrupted}`。`page` 是回答所在页（主线为空），`questionKey` 是服务从回答里取的问题开头（≤200 字），`vote: null` 是取消，`kind: "reason"` 是点完以后补的一句原因（≤500 字）；其余为回答图块与视觉质量遥测摘要（历史无遥测回答按缺失默认值填充）。同一个回答以最后一行为准；页面也在 localStorage 里记一份 |
 | `<slug>/topic.json` | 首页开项目时服务写，后台开题再补全 | 项目名、学习者、资料在哪、底稿、起步问题 |
 | `<slug>/data/qa/<id>.json` | 页面写 | 一次问答 |
 | `<slug>/files/` | 页面上的 AI 写 | 学习者让它存下的资料（Markdown） |

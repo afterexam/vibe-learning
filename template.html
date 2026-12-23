@@ -1998,7 +1998,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         },
       });
       const objs = parseObjects(r.text);
-      await settle(p, toBlocks(objs, objs.length ? '' : r.text), false, r.dropped);
+      await settle(p, toBlocks(objs, objs.length ? '' : r.text), false, r.dropped, r);
     } catch (e) {
       const code = (e && e.code) || 'upstream_error';
       const blocks = toBlocks(parseObjects((e && e.text) || p.text), '');
@@ -2023,9 +2023,31 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       renderComposer();
     }
   }
-  async function settle(p, blocks, interrupted, dropped) {
+  async function settle(p, blocks, interrupted, dropped, meta) {
     if (S.pends.get(p.t || '') === p) S.pends.delete(p.t || '');
-    const qa = { id: p.qid || newId(), at: p.at || now(), q: p.q, images: p.images, fnames: p.fnames, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, blocks, interrupted: interrupted || undefined, dropped: dropped > 0 ? dropped : undefined };
+    const m = meta && typeof meta === 'object' ? meta : {};
+    const qa = {
+      id: p.qid || newId(),
+      at: p.at || now(),
+      q: p.q,
+      images: p.images,
+      fnames: p.fnames,
+      thread: p.t || undefined,
+      near: p.near || undefined,
+      anchor: p.anchor || undefined,
+      retell: p.retell || undefined,
+      blocks,
+      interrupted: interrupted || undefined,
+      dropped: dropped > 0 ? dropped : undefined,
+      model: typeof m.model === 'string' && m.model ? m.model.slice(0, 120) : undefined,
+      repairAttempts: typeof m.repairAttempts === 'number' ? m.repairAttempts : undefined,
+      gates: m.gates && typeof m.gates === 'object' ? m.gates : undefined,
+      repairedBlocks: typeof m.repairedBlocks === 'number' ? m.repairedBlocks : undefined,
+      bestEffortBlocks: typeof m.bestEffortBlocks === 'number' ? m.bestEffortBlocks : undefined,
+      droppedBlocks: typeof m.droppedBlocks === 'number' ? m.droppedBlocks : (dropped > 0 ? dropped : undefined),
+      insertedBlocks: typeof m.insertedBlocks === 'number' ? m.insertedBlocks : undefined,
+      validationErrors: Array.isArray(m.validationErrors) && m.validationErrors.length ? m.validationErrors.slice(0, 10) : undefined,
+    };
     const pre = 'pending:' + p.qid + ':';
     for (const k of Object.keys(S.stepAt)) if (k.startsWith(pre)) { S.stepAt[qa.id + ':' + k.slice(pre.length)] = S.stepAt[k]; delete S.stepAt[k]; }
     S.qas.push(qa);
@@ -4320,14 +4342,32 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     return fetch('api/feedback', { method: 'POST', cache: 'no-store', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       .then((r) => r.ok).catch(() => false);
   }
+  const fbSeq = new Map();
   function setVote(id, v, btn) {
     if (!id || (v !== 'up' && v !== 'down')) return;
-    const next = S.fb[id] === v ? null : v;
+    const prevVote = S.fb[id] || null;
+    const prevOpen = S.fbOpen;
+    const prevDraft = S.fbDraft;
+    const focusKey = btn ? fbFocusKey(btn) : null;
+    const seq = (fbSeq.get(id) || 0) + 1;
+    fbSeq.set(id, seq);
+    const next = prevVote === v ? null : v;
     if (next) S.fb[id] = next; else delete S.fb[id];
     local.set('fb', S.fb);
     if (next) { S.fbOpen = id; S.fbDraft = ''; } else if (S.fbOpen === id) { S.fbOpen = null; S.fbDraft = ''; }
-    paintFb(id, btn ? fbFocusKey(btn) : null);
-    sendFeedback({ qa: id, vote: next }).then((ok) => { if (!ok) toast('没存上，过一会儿再点一次。'); });
+    paintFb(id, focusKey);
+    sendFeedback({ qa: id, vote: next }).then((ok) => {
+      if (ok || fbSeq.get(id) !== seq) return;
+      if (prevVote) S.fb[id] = prevVote; else delete S.fb[id];
+      local.set('fb', S.fb);
+      if (S.fbOpen === id || prevOpen === id) {
+        S.fbOpen = prevOpen;
+        S.fbDraft = prevOpen === id ? prevDraft : '';
+      }
+      const stillInBox = document.activeElement && document.activeElement.closest && document.activeElement.closest('.fb[data-fb="' + CSS.escape(id) + '"]');
+      paintFb(id, stillInBox ? focusKey : null);
+      toast('没存上，过一会儿再点一次。');
+    });
   }
   function closeReason(id, focus) {
     if (S.fbOpen !== id) return;
@@ -4706,7 +4746,18 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (!end) throw fail('upstream_error', { text });
       if (end.error) throw fail(end.error, { text: end.text || text, message: end.message });
       // 服务端定向修过图：end.text 是拼好的整段；修不好去掉的块数在 droppedBlocks
-      return { text: end.text || text, dropped: Number(end.droppedBlocks) || 0 };
+      return {
+        text: end.text || text,
+        dropped: Number(end.droppedBlocks) || 0,
+        model: typeof end.model === 'string' && end.model ? end.model : undefined,
+        repairAttempts: typeof end.repairAttempts === 'number' ? end.repairAttempts : undefined,
+        gates: end.gates && typeof end.gates === 'object' ? end.gates : undefined,
+        repairedBlocks: typeof end.repairedBlocks === 'number' ? end.repairedBlocks : undefined,
+        bestEffortBlocks: typeof end.bestEffortBlocks === 'number' ? end.bestEffortBlocks : undefined,
+        droppedBlocks: typeof end.droppedBlocks === 'number' ? end.droppedBlocks : undefined,
+        insertedBlocks: typeof end.insertedBlocks === 'number' ? end.insertedBlocks : undefined,
+        validationErrors: Array.isArray(end.validationErrors) && end.validationErrors.length ? end.validationErrors.slice(0, 10) : undefined,
+      };
     }
     return { db, sample, files };
   }

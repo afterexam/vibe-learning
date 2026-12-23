@@ -290,7 +290,7 @@ async function handle(req, res) {
     case 'POST submit':
       return customSubmit(req, res, dir);
     case 'GET telemetry':
-      return json(res, 200, summarizeTelemetry(dir));
+      return json(res, 200, summarizeTelemetry(dir, { root: ROOT, slug }));
     case 'POST telemetry': {
       const body = await readBody(req, res);
       if (body === undefined) return;
@@ -2024,6 +2024,7 @@ async function ask(req, res, dir) {
       endpoint: 'ask',
       qaId: qa?.id || null,
       mode,
+      model: r.model || null,
       ok: validationOk,
       initialOk: !r.error && !!initialValidation?.ok,
       repairAttempts,
@@ -2047,6 +2048,15 @@ async function ask(req, res, dir) {
     if (r.error === 'cancelled') { removePending(f); return; }
     const text = r.text || '';
     const out = { ...qa, raw: text };
+    if (r.model) out.model = String(r.model).slice(0, 120);
+    out.repairAttempts = repairAttempts;
+    if (lastValidation?.gates && typeof lastValidation.gates === 'object') out.gates = lastValidation.gates;
+    if (rep) {
+      out.repairedBlocks = rep.repaired;
+      out.bestEffortBlocks = rep.bestEffort;
+      out.droppedBlocks = dropped;
+      out.insertedBlocks = rep.inserted;
+    }
     if (dropped) out.dropped = dropped;
     if (r.error) {
       out.interrupted = true;

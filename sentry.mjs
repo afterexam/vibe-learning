@@ -217,11 +217,50 @@ export function reportFeedback(vote, o = {}) {
   try {
     const level = vote === 'down' ? 'warning' : 'info';
     const kind = o.kind === 'reason' ? 'reason' : 'vote';
+    const mode = o.mode ? String(o.mode).slice(0, 40) : 'unknown';
+    const model = o.model ? String(o.model).slice(0, 80) : 'unknown';
+    const validation = o.validationOk === true ? 'pass' : o.validationOk === false ? 'fail' : 'unknown';
+    const repairAttempts = typeof o.repairAttempts === 'number' && Number.isFinite(o.repairAttempts) ? Math.max(0, Math.round(o.repairAttempts)) : 0;
+    const repairedBlocks = typeof o.repairedBlocks === 'number' && Number.isFinite(o.repairedBlocks) ? Math.max(0, Math.round(o.repairedBlocks)) : 0;
+    const bestEffortBlocks = typeof o.bestEffortBlocks === 'number' && Number.isFinite(o.bestEffortBlocks) ? Math.max(0, Math.round(o.bestEffortBlocks)) : 0;
+    const droppedBlocks = typeof o.droppedBlocks === 'number' && Number.isFinite(o.droppedBlocks) ? Math.max(0, Math.round(o.droppedBlocks)) : 0;
+    const insertedBlocks = typeof o.insertedBlocks === 'number' && Number.isFinite(o.insertedBlocks) ? Math.max(0, Math.round(o.insertedBlocks)) : 0;
+    const interrupted = o.interrupted === true;
+    const repaired = (repairAttempts > 0 || repairedBlocks > 0 || insertedBlocks > 0) ? 'yes' : 'no';
+    const degraded = (bestEffortBlocks > 0 || droppedBlocks > 0 || interrupted) ? 'yes' : 'no';
+    const viewKinds = Array.isArray(o.viewKinds) ? o.viewKinds.map((x) => String(x || '').slice(0, 32)).filter(Boolean).slice(0, 20) : undefined;
     S.withScope((scope) => {
       scopeFor(scope, {
         level,
-        tags: { 'feedback.vote': vote, 'feedback.page': (o.slug || '') + (o.page ? '#' + o.page : ''), 'feedback.kind': kind },
-        extra: { answer_id: o.answerId, page: o.page || '', slug: o.slug, question_key: o.questionKey ? String(o.questionKey).slice(0, 200) : undefined, reason: o.reason ? String(o.reason).slice(0, 500) : undefined },
+        tags: {
+          'feedback.vote': vote,
+          'feedback.page': (o.slug || '') + (o.page ? '#' + o.page : ''),
+          'feedback.kind': kind,
+          'feedback.mode': mode,
+          'feedback.model': model,
+          'feedback.validation': validation,
+          'feedback.repaired': repaired,
+          'feedback.degraded': degraded,
+        },
+        extra: {
+          answer_id: o.answerId,
+          page: o.page || '',
+          slug: o.slug,
+          question_key: o.questionKey ? String(o.questionKey).slice(0, 200) : undefined,
+          reason: o.reason ? String(o.reason).slice(0, 500) : undefined,
+          mode,
+          model,
+          block_count: typeof o.blockCount === 'number' && Number.isFinite(o.blockCount) ? Math.max(0, Math.round(o.blockCount)) : undefined,
+          view_kinds: viewKinds,
+          validation_ok: typeof o.validationOk === 'boolean' ? o.validationOk : null,
+          initial_ok: typeof o.initialOk === 'boolean' ? o.initialOk : null,
+          repair_attempts: repairAttempts,
+          repaired_blocks: repairedBlocks,
+          best_effort_blocks: bestEffortBlocks,
+          dropped_blocks: droppedBlocks,
+          inserted_blocks: insertedBlocks,
+          interrupted,
+        },
         fingerprint: ['answer-feedback', vote],
       });
       S.captureMessage('answer feedback: ' + vote, level);

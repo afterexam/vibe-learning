@@ -2,6 +2,7 @@
 // 赞、踩各报一条 Sentry（没设 SENTRY_DSN 时什么也不发）；清掉不报。上报出错绝不影响这次保存。
 import fs from 'node:fs';
 import path from 'node:path';
+import { telemetryFilePath, parseAnswerObjects } from './visual-validator.mjs';
 
 export const FEEDBACK_FILE = 'feedback.jsonl';
 export const FEEDBACK_MAX_BODY = 4096;
@@ -14,6 +15,63 @@ const VOTES = new Set(['up', 'down']);
 // 去掉控制字符（换行、制表也换成空格），收成一行再截断
 export function cleanText(s, n) {
   return String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+}
+
+function nonNegInt(...vals) {
+  for (const v of vals) {
+    if (typeof v === 'number' && Number.isFinite(v)) return Math.max(0, Math.round(v));
+  }
+  return 0;
+}
+
+function summarizeBlocks(qa) {
+  let blocks = Array.isArray(qa.blocks) ? qa.blocks : null;
+  if (!blocks && typeof qa.raw === 'string' && qa.raw.trim()) {
+    try { blocks = parseAnswerObjects(qa.raw).objs; } catch { blocks = []; }
+  }
+  if (!Array.isArray(blocks)) return { blockCount: 0, viewKinds: [] };
+  const viewKinds = [];
+  const seen = new Set();
+  for (const b of blocks) {
+    if (!b || typeof b !== 'object') continue;
+    if (b.t === 'view' && typeof b.kind === 'string') {
+      const k = cleanText(b.kind, 32);
+      if (k && !seen.has(k) && viewKinds.length < 20) {
+        seen.add(k);
+        viewKinds.push(k);
+      }
+    }
+  }
+  return { blockCount: blocks.length, viewKinds };
+}
+
+function findLatestTelemetry(dir, qaId) {
+  try {
+    const file = telemetryFilePath(dir);
+    if (!file || !fs.existsSync(file)) return null;
+    const raw = fs.readFileSync(file, 'utf8');
+    if (!raw) return null;
+    const lines = raw.split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      if (!line || !line.includes(qaId)) continue;
+      let rec;
+      try { rec = JSON.parse(line); } catch { continue; }
+      if (!rec || typeof rec !== 'object' || rec.event === 'svg_strip') continue;
+      if (rec.qaId === qaId) return rec;
+    }
+  } catch { /* 查遥测失败绝不影响反馈保存 */ }
+  return null;
+}
+
+function inferValidationOk(qa, tel) {
+  if (tel && typeof tel.ok === 'boolean') return tel.ok;
+  if (Array.isArray(qa.validationErrors) && qa.validationErrors.length > 0) return false;
+  if (qa.gates && typeof qa.gates === 'object' && !Array.isArray(qa.gates)) {
+    const vals = Object.values(qa.gates).filter((v) => typeof v === 'boolean');
+    if (vals.length > 0) return vals.every(Boolean);
+  }
+  return null;
 }
 
 // 粗略限速（不按 IP，不记人）：每个项目每分钟最多 PER_TOPIC 次，全服务每分钟最多 GLOBAL 次
@@ -50,7 +108,40 @@ export function recordFeedback({ root, dir, slug, body, report, now = Date.now()
   if (!qa || typeof qa !== 'object') return { code: 404, body: { error: 'not_found' } };
   if (!rateOk(slug, now)) return { code: 429, body: { error: 'rate_limited' } };
   const page = typeof qa.thread === 'string' && PAGE.test(qa.thread) ? qa.thread : '';
-  const rec = { ts: new Date(now).toISOString(), slug, page, answerId: qaId, questionKey: cleanText(qa.q, QKEY_MAX), vote, kind: reason ? 'reason' : 'vote' };
+  const { blockCount, viewKinds } = summarizeBlocks(qa);
+  const tel = findLatestTelemetry(dir, qaId);
+  const mode = cleanText(tel?.mode, 40) || 'unknown';
+  const model = cleanText(tel?.model || qa.model, 120) || 'unknown';
+  const validationOk = inferValidationOk(qa, tel);
+  const initialOk = tel && typeof tel.initialOk === 'boolean' ? tel.initialOk : null;
+  const repairAttempts = nonNegInt(tel?.repairAttempts, qa.repairAttempts);
+  const repairedBlocks = nonNegInt(tel?.repairedBlocks, qa.repairedBlocks);
+  const bestEffortBlocks = nonNegInt(tel?.bestEffortBlocks, qa.bestEffortBlocks);
+  const droppedBlocks = nonNegInt(tel?.droppedBlocks, qa.droppedBlocks, qa.dropped);
+  const insertedBlocks = nonNegInt(tel?.insertedBlocks, qa.insertedBlocks);
+  const interrupted = !!qa.interrupted;
+
+  const rec = {
+    ts: new Date(now).toISOString(),
+    slug,
+    page,
+    answerId: qaId,
+    questionKey: cleanText(qa.q, QKEY_MAX),
+    vote,
+    kind: reason ? 'reason' : 'vote',
+    mode,
+    model,
+    blockCount,
+    viewKinds,
+    validationOk,
+    initialOk,
+    repairAttempts,
+    repairedBlocks,
+    bestEffortBlocks,
+    droppedBlocks,
+    insertedBlocks,
+    interrupted,
+  };
   if (reason) rec.reason = reason;
   try {
     fs.mkdirSync(root, { recursive: true });
@@ -59,7 +150,28 @@ export function recordFeedback({ root, dir, slug, body, report, now = Date.now()
     return { code: 500, body: { error: 'write' } };
   }
   if (vote && typeof report === 'function') {
-    try { report(vote, { kind: rec.kind, slug, page, answerId: qaId, questionKey: rec.questionKey, reason: rec.reason }); } catch { /* 上报失败不影响保存 */ }
+    try {
+      report(vote, {
+        kind: rec.kind,
+        slug,
+        page,
+        answerId: qaId,
+        questionKey: rec.questionKey,
+        reason: rec.reason,
+        mode: rec.mode,
+        model: rec.model,
+        blockCount: rec.blockCount,
+        viewKinds: rec.viewKinds,
+        validationOk: rec.validationOk,
+        initialOk: rec.initialOk,
+        repairAttempts: rec.repairAttempts,
+        repairedBlocks: rec.repairedBlocks,
+        bestEffortBlocks: rec.bestEffortBlocks,
+        droppedBlocks: rec.droppedBlocks,
+        insertedBlocks: rec.insertedBlocks,
+        interrupted: rec.interrupted,
+      });
+    } catch { /* 上报失败不影响保存 */ }
   }
   return { code: 200, body: { ok: true, vote, kind: rec.kind } };
 }
