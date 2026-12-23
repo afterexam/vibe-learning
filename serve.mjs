@@ -2143,7 +2143,7 @@ function checkAnswer(text) {
   const objs = [];
   let depth = 0, start = -1, inStr = false, escp = false, n = 0, repaired = false;
   // 解析失败时各门禁全算未通过（和 validateAnswer 解析失败时的 gates 一致）
-  const failGates = { json_format: false, view_required: false, svg_root_and_viewbox: false, svg_size_limit: false, svg_balanced_tags: false, svg_forbidden_tags: false, svg_step_parity: false, svg_text_density: false };
+  const failGates = { json_format: false, view_required: false, view_schema: false, svg_root_and_viewbox: false, svg_size_limit: false, svg_balanced_tags: false, svg_forbidden_tags: false, svg_step_parity: false, svg_text_density: false };
   const fail = (msg) => ({ ok: false, objs, error: msg, errors: [msg], gates: failGates, repaired });
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
