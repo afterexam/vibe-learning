@@ -433,6 +433,57 @@ export function parseSmilDurationMs(raw) {
 const SAFE_SMIL_BEGIN_RE = /^(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?)(?:\s*;\s*(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?))*$/i;
 const EXTERNAL_URL_RE = /url\(\s*['"]?(?!#)/i;
 const JS_URI_RE = /\bjavascript\s*:/i;
+const HIGHLIGHT_BG_TO_INK = Object.freeze({
+  '--marker': '--marker-ink',
+  '--accent': '--accent-ink',
+});
+const LOW_CONTRAST_HIGHLIGHT_TEXT_FILLS = new Set(['--ink', '--ink-2', '--ink-3']);
+
+function normalizeFillValue(raw) {
+  const s = String(raw ?? '').replace(/\s*!important\s*$/i, '').trim();
+  if (!s) return null;
+  const lower = s.toLowerCase();
+  if (lower === 'none' || lower === 'transparent') return 'none';
+  const vm = /^var\(\s*(--[a-z0-9-]+)(?:\s*,[^)]+)?\s*\)$/i.exec(s);
+  if (vm) return vm[1].toLowerCase();
+  return lower;
+}
+
+// 从标签属性解析 fill 令牌（内联 style 优先于 fill 属性；仅匹配 fill，不匹配 fill-opacity）
+function parseFillToken(attrs) {
+  let styleFill = null;
+  let attrFill = null;
+  for (const a of attrs) {
+    if (a.lower === 'style') {
+      for (const decl of String(a.value || '').split(';')) {
+        const colon = decl.indexOf(':');
+        if (colon === -1) continue;
+        const prop = decl.slice(0, colon).trim().toLowerCase();
+        if (prop === 'fill') {
+          const norm = normalizeFillValue(decl.slice(colon + 1));
+          if (norm !== null) styleFill = norm;
+        }
+      }
+    } else if (a.lower === 'fill') {
+      const norm = normalizeFillValue(a.value);
+      if (norm !== null) attrFill = norm;
+    }
+  }
+  return styleFill ?? attrFill;
+}
+
+function parseStepRange(attrs) {
+  for (const a of attrs) {
+    if (a.lower !== 'data-step') continue;
+    const m = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(String(a.value || ''));
+    if (!m) return null;
+    const start = Number(m[1]);
+    const end = m[2] != null ? Number(m[2]) : Infinity;
+    return [start, end];
+  }
+  return null;
+}
+
 // 校验单张 SVG 的结构、大小、标签平衡、禁用标签、步骤一致性和文字密度
 export function validateSvgMarkup(svg, opts = {}) {
   const {
@@ -475,6 +526,7 @@ export function validateSvgMarkup(svg, opts = {}) {
     rectCount: 0,
     nestedRectPairs: 0,
     hasStructuralEncoding: false,
+    highlightInkMismatches: 0,
     dataSteps: [],
     dataSays: [],
   };
@@ -512,6 +564,7 @@ export function validateSvgMarkup(svg, opts = {}) {
   let jsUriFound = false;
   let externalRefFound = false;
   let smilCount = 0;
+  let paintOrder = 0;
   const rects = [];
   const textEntries = [];
   let activeText = null;
@@ -529,6 +582,9 @@ export function validateSvgMarkup(svg, opts = {}) {
     const curDataSayDepth = parentFrame ? parentFrame.dataSayDepth : 0;
     const curSayId = parentFrame ? parentFrame.sayId : 0;
     const curOffset = parentFrame ? { dx: parentFrame.dx, dy: parentFrame.dy } : { dx: 0, dy: 0 };
+    const curFill = parentFrame ? parentFrame.fill : null;
+    const curStepStart = parentFrame ? parentFrame.stepStart : 1;
+    const curStepEnd = parentFrame ? parentFrame.stepEnd : Infinity;
 
     if (tok.type === 'open' || tok.type === 'self') {
       if (FORBIDDEN_SVG_TAG_SET.has(tok.lower)) {
@@ -537,6 +593,11 @@ export function validateSvgMarkup(svg, opts = {}) {
         disallowedFound.add(tok.tag);
       }
       const attrs = parseSvgAttributes(tok.attrs);
+      const ownFill = parseFillToken(attrs);
+      const effectiveFill = ownFill ?? curFill;
+      const ownStepRange = parseStepRange(attrs);
+      const effectiveStepStart = ownStepRange ? Math.max(curStepStart, ownStepRange[0]) : curStepStart;
+      const effectiveStepEnd = ownStepRange ? Math.min(curStepEnd, ownStepRange[1]) : curStepEnd;
       const isSmil = SMIL_TAG_SET.has(tok.lower);
       if (isSmil) smilCount++;
       let smilAttrName = null;
@@ -610,7 +671,15 @@ export function validateSvgMarkup(svg, opts = {}) {
           metrics.rectCount++;
           metrics.primitiveCount++;
           const geom = parseRectGeometry(tok.attrs, curOffset, metrics.viewBox);
-          if (geom) rects.push(geom);
+          if (geom) {
+            rects.push({
+              ...geom,
+              fill: effectiveFill,
+              order: ++paintOrder,
+              stepStart: effectiveStepStart,
+              stepEnd: effectiveStepEnd,
+            });
+          }
         }
       }
       const hasDataSay = /\bdata-say\s*=/i.test(tok.attrs);
@@ -627,9 +696,35 @@ export function validateSvgMarkup(svg, opts = {}) {
           sayId: nextSayId,
           dx: curOffset.dx + ownShift.dx,
           dy: curOffset.dy + ownShift.dy,
+          fill: effectiveFill,
+          stepStart: effectiveStepStart,
+          stepEnd: effectiveStepEnd,
         });
         if (curDefsDepth === 0 && tok.lower === 'text' && !activeText) {
-          activeText = { contentStart: tok.end, inDataSay: nextDataSayDepth > 0, sayId: nextSayId };
+          const rawX = parseSvgNumberAttr(tok.attrs, 'x', null, metrics.viewBox?.width);
+          const rawY = parseSvgNumberAttr(tok.attrs, 'y', null, metrics.viewBox?.height);
+          activeText = {
+            contentStart: tok.end,
+            inDataSay: nextDataSayDepth > 0,
+            sayId: nextSayId,
+            x: rawX != null ? rawX + curOffset.dx + ownShift.dx : null,
+            y: rawY != null ? rawY + curOffset.dy + ownShift.dy : null,
+            offsetDx: curOffset.dx + ownShift.dx,
+            offsetDy: curOffset.dy + ownShift.dy,
+            fill: effectiveFill,
+            order: ++paintOrder,
+            stepStart: effectiveStepStart,
+            stepEnd: effectiveStepEnd,
+          };
+        } else if (curDefsDepth === 0 && tok.lower === 'tspan' && activeText) {
+          if (activeText.x == null) {
+            const tx = parseSvgNumberAttr(tok.attrs, 'x', null, metrics.viewBox?.width);
+            if (tx != null) activeText.x = tx + activeText.offsetDx;
+          }
+          if (activeText.y == null) {
+            const ty = parseSvgNumberAttr(tok.attrs, 'y', null, metrics.viewBox?.height);
+            if (ty != null) activeText.y = ty + activeText.offsetDy;
+          }
         }
       }
     } else if (tok.type === 'close') {
@@ -638,6 +733,12 @@ export function validateSvgMarkup(svg, opts = {}) {
           raw: src.slice(activeText.contentStart, tok.start),
           inDataSay: activeText.inDataSay,
           sayId: activeText.sayId,
+          x: activeText.x,
+          y: activeText.y,
+          fill: activeText.fill,
+          order: activeText.order,
+          stepStart: activeText.stepStart,
+          stepEnd: activeText.stepEnd,
         });
         activeText = null;
       }
@@ -869,6 +970,42 @@ export function validateSvgMarkup(svg, opts = {}) {
     }
   }
 
+  // 高亮底色与前景色令牌配对校验（--marker 配 --marker-ink，--accent 配 --accent-ink）
+  if (gates.svg_root_and_viewbox && rects.length > 0 && textEntries.length > 0) {
+    const solidRects = rects.filter((r) => r.fill !== 'none');
+    const highlightViolations = [];
+    for (const entry of textEntries) {
+      if (entry.x == null || entry.y == null) continue;
+      const plain = String(entry.raw || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!plain) continue;
+      // 找文字下方最近一层（绘制顺序最靠后）的实心矩形，避免无填充描边框或嵌套子框误报
+      let topRect = null;
+      for (let i = solidRects.length - 1; i >= 0; i--) {
+        const r = solidRects[i];
+        if (r.order >= entry.order) continue;
+        if (r.stepStart > entry.stepEnd || entry.stepStart > r.stepEnd) continue;
+        if (entry.x >= r.x && entry.x <= r.x + r.width && entry.y >= r.y && entry.y <= r.y + r.height) {
+          topRect = r;
+          break;
+        }
+      }
+      if (!topRect) continue;
+      const expectedInk = HIGHLIGHT_BG_TO_INK[topRect.fill];
+      if (!expectedInk) continue;
+      if (entry.fill == null || LOW_CONTRAST_HIGHLIGHT_TEXT_FILLS.has(entry.fill)) {
+        metrics.highlightInkMismatches++;
+        const preview = plain.slice(0, 20);
+        const actualDesc = entry.fill ? `var(${entry.fill})` : '未指定（默认继承 var(--ink)）';
+        highlightViolations.push(
+          `${prefix}高亮配色不匹配：文字「${preview}」落在 fill:var(${topRect.fill}) 矩形内，但文字颜色为 ${actualDesc}（深色模式下对比度不足），请改用 style="fill:var(${expectedInk})"`,
+        );
+      }
+    }
+    for (const msg of highlightViolations.slice(0, 5)) {
+      errors.push(msg);
+    }
+  }
+
   return {
     ok: errors.length === 0,
     errors,
@@ -1017,7 +1154,7 @@ export function formatViewRulesPrompt() {
   const maxSvgKb = Math.round(MAX_SVG_BYTES / 1000);
   return [
     `- svg 是完整的 \`<svg viewBox='0 0 宽 高'>…</svg>\`（写 viewBox，不写 width/height），体积小于 ${maxSvgKb}KB，所有标签严格闭合。`,
-    `- 严禁 ${forbidTags}、外部链接（href/xlink:href/url(...) 仅限 #id）和 on* 内联事件属性；颜色写在 style 里，用 var(--ink)、var(--accent) 等配色变量。`,
+    `- 严禁 ${forbidTags}、外部链接（href/xlink:href/url(...) 仅限 #id）和 on* 内联事件属性；颜色写在 style 里，用 var(--ink)、var(--accent) 等配色变量，在 fill:var(--marker) 图形上写字必须配 fill:var(--marker-ink)，在 fill:var(--accent) 图形上写字必须配 fill:var(--accent-ink)（不要省略 fill 或使用 var(--ink)/var(--ink-2)/var(--ink-3)）。`,
     `- 动效（可选）：声明式入场 data-anim/data-motion 仅允许 ${dataAnims}（可配 data-from="left|right|up|down"、data-delay、data-dur、data-focus）；连续动效仅允许受控 SMIL ${smilTags}（单图 ≤ ${SVG_POLICY.maxSmilNodes} 个，dur ≥ ${minSmilDurSec}s），属性仅限 ${smilAttrs}，attributeName 仅限 ${smilAttrNames}，严禁修改 href/xlink:href。`,
     `- 用位置、包含、箭头和颜色表达结构：移除纯文字卡片框（平铺矩形框），补充关系连线（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的嵌套包含结构；每个标签 \`<text>\` 缩短到 ${MAX_LABEL_UNITS} 字以内（汉字逐字计、英文按词计），整图标签合计不超过 ${MAX_LABEL_TOTAL_UNITS} 字，不写成文字幻灯片。`,
     `- steps 图：steps 数组 2–7 步，每步有 md 或 say；data-step 写成「2」或「2-3」，data-say 写正整数页码且与 steps 步数一致；话写在图里时每页一句短话包在 \`<g data-say>\` 里（每页不超过 ${MAX_SAY_UNITS_PER_STEP} 字），不堆段落。`,
