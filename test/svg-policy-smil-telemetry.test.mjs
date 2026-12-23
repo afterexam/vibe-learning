@@ -375,3 +375,329 @@ test('client DOMPurify.removed reports to POST /api/telemetry and aggregates in 
   assert.equal(tel.total, 0, 'Strip telemetry must not pollute validation total count');
   assert.ok(fs.existsSync(telemetryFilePath(topicDir)), 'visual-quality.jsonl should exist');
 });
+
+// ============================================================================
+// 5. Streaming Preview (live === true) vs Finalized (live === false) Regression
+// ============================================================================
+
+test('headless Chrome silences SVG strip warnings in live preview for draw & steps while keeping XSS sanitization and reporting finalized strips', { skip: !CHROME }, () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-live-svg-'));
+  try {
+    const topicDir = makeTempTopic(tmpRoot, 'live-svg-test', []);
+    const baseHtml = renderTopic(topicDir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
+    const validSvgJson = JSON.stringify(VALID_SMIL_SVG);
+    const probe = `<script>
+window.__VL_DATA = { qa: [] };
+window.__VL_WARNS = [];
+window.__VL_TEL_POSTS = [];
+const _origWarn = console.warn.bind(console);
+console.warn = (...args) => { window.__VL_WARNS.push(args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ')); _origWarn(...args); };
+const _origFetch = window.fetch.bind(window);
+window.fetch = (url, opts) => {
+  if (String(url).includes('api/telemetry')) window.__VL_TEL_POSTS.push({ url: String(url), body: opts && opts.body });
+  return _origFetch(url, opts);
+};
+</script>`;
+    const runner = `<script>
+setTimeout(() => {
+  const host = document.createElement('div');
+  host.id = 'live-test-host';
+  document.body.appendChild(host);
+
+  const renderPend = (qid, text) => {
+    const html = window.__VL_TEST.pendingInner({ qid, text, scan: null });
+    host.innerHTML = html;
+    return host;
+  };
+
+  // 1) Truncated valid SMIL SVGs during live streaming (draw + all 3 steps paths)
+  const unclosedJson = (obj) => JSON.stringify(obj).replace(/"\}$/, '');
+  const liveChunks = [
+    // draw: partial <sv prefix (not yet <svg)
+    unclosedJson({ t: 'view', kind: 'draw', title: '流式前缀', svg: '<sv' }),
+    // draw: truncated data-anim and <animate> without attributeName
+    unclosedJson({ t: 'view', kind: 'draw', title: '流式SMIL', svg: '<svg viewBox="0 0 400 120"><path data-anim="dr"/><circle cx="20" cy="60" r="8"><animate' }),
+    // steps (layer && !ss.length): svg started before steps array
+    unclosedJson({ t: 'view', kind: 'steps', title: '流式单图无步', svg: '<svg viewBox="0 0 400 120"><circle cx="20" cy="60" r="8"><animate' }),
+    // steps (layer && ss.length): steps present + truncated svg
+    unclosedJson({ t: 'view', kind: 'steps', title: '流式单图分层', steps: [{ md: '第一步' }], svg: '<svg viewBox="0 0 400 120"><path data-anim="pu"/><circle cx="20" cy="60" r="8"><animate' }),
+    // steps (!layer): multi-SVG steps with truncated step svg
+    JSON.stringify({ t: 'view', kind: 'steps', title: '流式分步多图', steps: [{ md: '第一步', svg: '<svg viewBox="0 0 400 120"><circle cx="20" cy="60" r="8"><animate' }] }).replace(/"\}]\}$/, ''),
+  ];
+  for (let i = 0; i < liveChunks.length; i++) {
+    renderPend('p-live-' + i, liveChunks[i]);
+  }
+  // Also exercise liveTailHTML path via setLive
+  window.__VL_TEST.setLive({ id: 'live-1', text: liveChunks[1], reset: 0 });
+  window.__VL_TEST.setLive({ id: 'live-2', text: liveChunks[4], reset: 0 });
+  const warnsAfterTruncatedLive = window.__VL_WARNS.slice();
+
+  // 2) Malicious payload during live === true must STILL be sanitized by DOMPurify, with 0 warnings
+  const malLiveDraw = unclosedJson({
+    t: 'view',
+    kind: 'draw',
+    title: '流式恶意图',
+    svg: '<svg viewBox="0 0 300 100"><rect x="10" y="10" width="80" height="40" onclick="window.__LIVE_XSS=1"/><script>window.__LIVE_XSS=2<' + '/script><use href="#x"/><set attributeName="x" to="20"/>',
+  });
+  renderPend('p-mal-live-draw', malLiveDraw);
+  const malLiveDrawSvg = host.querySelector('svg');
+  const malLiveDrawDangerous = malLiveDrawSvg ? malLiveDrawSvg.querySelectorAll('script, use, set').length : -1;
+  const malLiveDrawOnclick = malLiveDrawSvg ? malLiveDrawSvg.querySelectorAll('[onclick]').length : -1;
+
+  const malLiveSteps = JSON.stringify({
+    t: 'view',
+    kind: 'steps',
+    title: '流式恶意分步',
+    steps: [{ md: '步1', svg: '<svg viewBox="0 0 300 100"><rect x="10" y="10" width="40" height="40" onclick="window.__LIVE_XSS=3"/><script>window.__LIVE_XSS=4<' + '/script><use href="#y"/>' }],
+  }).replace(/"\}]\}$/, '');
+  renderPend('p-mal-live-steps', malLiveSteps);
+  const malLiveStepsSvg = host.querySelector('svg');
+  const malLiveStepsDangerous = malLiveStepsSvg ? malLiveStepsSvg.querySelectorAll('script, use, set').length : -1;
+  const malLiveStepsOnclick = malLiveStepsSvg ? malLiveStepsSvg.querySelectorAll('[onclick]').length : -1;
+  const warnsAfterMalLive = window.__VL_WARNS.slice();
+
+  // 3) Finalized valid SMIL SVG (live === false via completed JSON block -> blockHTML)
+  const finalValidDraw = JSON.stringify({ t: 'view', kind: 'draw', title: '定稿合规图', svg: ${validSvgJson} }) + '\\n';
+  const finalValidSteps = JSON.stringify({ t: 'view', kind: 'steps', title: '定稿合规分步', steps: [{ md: '第一步' }], svg: ${validSvgJson} }) + '\\n';
+  renderPend('p-final-valid', finalValidDraw + finalValidSteps);
+  const finalValidSmilCount = host.querySelectorAll('animate, animateTransform').length;
+  const warnsAfterFinalValid = window.__VL_WARNS.slice();
+
+  // 4) Finalized invalid SVG (same title & tags previously seen in live preview) must now warn
+  const finalInvalidDraw = JSON.stringify({
+    t: 'view',
+    kind: 'draw',
+    title: '流式恶意图',
+    svg: '<svg viewBox="0 0 300 100"><rect x="10" y="10" width="80" height="40"/><use href="#x"/><set attributeName="x" to="20"/></svg>',
+  }) + '\\n';
+  renderPend('p-final-invalid', finalInvalidDraw);
+  const warnsAfterFinalInvalid = window.__VL_WARNS.slice();
+
+  const res = {
+    xss: !!window.__LIVE_XSS,
+    warnsAfterTruncatedLive,
+    warnsAfterMalLive,
+    warnsAfterFinalValid,
+    warnsAfterFinalInvalid,
+    telPosts: window.__VL_TEL_POSTS,
+    malLiveDrawDangerous,
+    malLiveDrawOnclick,
+    malLiveStepsDangerous,
+    malLiveStepsOnclick,
+    finalValidSmilCount,
+  };
+  const pre = document.createElement('pre');
+  pre.id = 'live-result';
+  pre.textContent = JSON.stringify(res);
+  document.body.appendChild(pre);
+}, 800);
+</script>`;
+    const file = path.join(tmpRoot, 'index.html');
+    fs.writeFileSync(file, baseHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
+    const dom = execFileSync(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1280,900', '--virtual-time-budget=5000', '--dump-dom', pathToFileURL(file).href], {
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const m = dom.match(/<pre id="live-result">([\s\S]*?)<\/pre>/);
+    assert.ok(m, 'live-result should be rendered');
+    const res = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+
+    assert.equal(res.xss, false, 'Malicious scripts in live preview must never execute');
+    assert.equal(res.malLiveDrawDangerous, 0, 'DOMPurify must still strip <script>, <use>, <set> in live draw preview');
+    assert.equal(res.malLiveDrawOnclick, 0, 'DOMPurify must still strip onclick in live draw preview');
+    assert.equal(res.malLiveStepsDangerous, 0, 'DOMPurify must still strip <script>, <use>, <set> in live steps preview');
+    assert.equal(res.malLiveStepsOnclick, 0, 'DOMPurify must still strip onclick in live steps preview');
+
+    assert.equal(res.warnsAfterTruncatedLive.length, 0, `Truncated live preview must emit 0 warnings, got: ${JSON.stringify(res.warnsAfterTruncatedLive)}`);
+    assert.equal(res.warnsAfterMalLive.length, 0, `Live preview with stripped tags must emit 0 warnings, got: ${JSON.stringify(res.warnsAfterMalLive)}`);
+    assert.equal(res.warnsAfterFinalValid.length, 0, `Finalized valid SMIL SVGs must emit 0 warnings, got: ${JSON.stringify(res.warnsAfterFinalValid)}`);
+    assert.equal(res.finalValidSmilCount, 6, 'Finalized valid draw + steps SVGs should preserve all 6 SMIL nodes');
+
+    const finalStripWarns = res.warnsAfterFinalInvalid.filter((w) => w.includes('SVG 净化剥离'));
+    assert.equal(finalStripWarns.length, 1, `Finalized invalid SVG must emit exactly 1 strip warning, got: ${JSON.stringify(res.warnsAfterFinalInvalid)}`);
+    assert.ok(finalStripWarns[0].includes('use') && finalStripWarns[0].includes('set'), `Warning should list stripped tags: ${finalStripWarns[0]}`);
+    assert.equal(res.telPosts.length, 0, 'file:// protocol should not post telemetry');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// 6. End-to-End Streaming Preview vs Finalized Telemetry via Live serve.mjs
+// ============================================================================
+
+test('live streaming chunks do not POST api/telemetry for truncated valid SMIL SVGs, and finalized invalid SVGs still report once', { skip: !CHROME }, async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-live-tel-'));
+  const fakeHome = path.join(tmp, 'home');
+  const vlHome = path.join(fakeHome, '.vibe-learning');
+  const binDir = path.join(tmp, 'bin');
+  fs.mkdirSync(vlHome, { recursive: true });
+  fs.mkdirSync(binDir, { recursive: true });
+
+  // Mock claude inspects stdin prompt to emit either a chunked valid SMIL response
+  // or a chunked invalid SVG response (containing <use> and <set>).
+  const mockClaude = path.join(binDir, 'claude');
+  fs.writeFileSync(mockClaude, `#!${process.execPath}
+const fs = require('fs');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const emit = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+const delta = (t) => emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: t } } });
+const VALID_SVG = ${JSON.stringify(VALID_SMIL_SVG)};
+const prompt = fs.readFileSync(0, 'utf8');
+(async () => {
+  if (prompt.includes('CASE_INVALID_STREAM')) {
+    const line = JSON.stringify({
+      t: 'view',
+      kind: 'draw',
+      title: '流式转定稿违规图',
+      svg: '<svg viewBox="0 0 400 140"><rect x="20" y="20" width="100" height="50"/><use href="#missing"/><set attributeName="x" to="40"/></svg>',
+    }) + '\\n';
+    // First chunk ends right after <set .../> so live preview sees the exact disallowed tags before closing JSON
+    const cut = line.indexOf('</svg>');
+    delta(line.slice(0, cut));
+    await sleep(600);
+    delta(line.slice(cut));
+    await sleep(100);
+    emit({ type: 'result', subtype: 'success', is_error: false, result: line });
+  } else {
+    const drawLine = JSON.stringify({ t: 'view', kind: 'draw', title: '流式合规图', svg: VALID_SVG }) + '\\n';
+    const stepsLine = JSON.stringify({ t: 'view', kind: 'steps', title: '流式合规分步', steps: [{ md: '第一步' }], svg: VALID_SVG }) + '\\n';
+    // Split right in the middle of data-anim="draw" and <animate attributeName=...
+    const cut1 = drawLine.indexOf('data-anim=\\"dr') + 13;
+    const cut2 = drawLine.indexOf('<animate') + 12;
+    delta(drawLine.slice(0, cut1));
+    await sleep(200);
+    delta(drawLine.slice(cut1, cut2));
+    await sleep(200);
+    delta(drawLine.slice(cut2));
+    await sleep(100);
+    const scut = stepsLine.indexOf('<animate') + 12;
+    delta(stepsLine.slice(0, scut));
+    await sleep(200);
+    delta(stepsLine.slice(scut));
+    await sleep(100);
+    emit({ type: 'result', subtype: 'success', is_error: false, result: drawLine + stepsLine });
+  }
+})();
+`, { mode: 0o755 });
+
+  makeTempTopic(vlHome, 'stream-valid', []);
+  makeTempTopic(vlHome, 'stream-invalid', []);
+
+  const port = await getFreePort();
+  const cdpPort = await getFreePort();
+  const chromeProf = path.join(tmp, 'chrome-prof');
+  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, [SERVE, 'run'], {
+    cwd: REPO,
+    env: {
+      ...process.env,
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      VIBE_LEARNING_HOME: vlHome,
+      VIBE_LEARNING_PORT: String(port),
+      VIBE_LEARNING_AGENT: 'claude',
+      PATH: `${binDir}:${process.env.PATH || ''}`,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  const chromeProc = spawn(CHROME, [
+    '--headless=new', '--no-sandbox', '--disable-gpu',
+    `--remote-debugging-port=${cdpPort}`,
+    `--user-data-dir=${chromeProf}`,
+    '--window-size=1280,900',
+    'about:blank',
+  ], { stdio: 'ignore' });
+  let ws = null;
+
+  t.after(async () => {
+    try { ws?.close(); } catch { /* ignore */ }
+    chromeProc.kill('SIGTERM');
+    child.kill('SIGTERM');
+    await Promise.all([
+      new Promise((resolve) => {
+        const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 2000);
+        child.once('exit', () => { clearTimeout(timer); resolve(); });
+      }),
+      new Promise((resolve) => {
+        const timer = setTimeout(() => { chromeProc.kill('SIGKILL'); resolve(); }, 2000);
+        chromeProc.once('exit', () => { clearTimeout(timer); resolve(); });
+      }),
+    ]);
+    try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* ignore transient Chrome profile lock */ }
+  });
+
+  for (let i = 0; i < 60; i++) {
+    try { const r = await fetch(`${base}/__vl`); if (r.ok) break; } catch { /* wait */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+
+  let tabs = [];
+  for (let i = 0; i < 50; i++) {
+    try { tabs = await (await fetch(`http://127.0.0.1:${cdpPort}/json`)).json(); if (tabs.length) break; } catch { /* wait */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const pageTab = tabs.find((tab) => tab.type === 'page');
+  assert.ok(pageTab, 'Headless Chrome CDP page tab should be available');
+  ws = new WebSocket(pageTab.webSocketDebuggerUrl);
+  await new Promise((r) => ws.addEventListener('open', r, { once: true }));
+  let cid = 0;
+  const pend = new Map();
+  ws.addEventListener('message', (m) => {
+    const o = JSON.parse(m.data);
+    if (o.id && pend.has(o.id)) { pend.get(o.id)(o.result); pend.delete(o.id); }
+  });
+  const send = (method, params = {}) => new Promise((r) => { const i = ++cid; pend.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+  const ev = async (expr) => {
+    const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+    if (r?.exceptionDetails) throw new Error('Browser error: ' + JSON.stringify(r.exceptionDetails));
+    return r?.result?.value;
+  };
+  await send('Page.enable');
+  await send('Runtime.enable');
+
+  // Case A: Stream truncated valid SMIL draw & steps SVGs -> 0 telemetry strips
+  await send('Page.navigate', { url: `${base}/stream-valid/?ask=CASE_VALID_STREAM` });
+  let validSettled = false;
+  for (let i = 0; i < 80; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    const count = await ev('document.querySelectorAll(".qa .view-fig svg").length');
+    if (count >= 2) { validSettled = true; break; }
+  }
+  assert.equal(validSettled, true, 'Streamed valid draw + steps SVGs should settle into finalized QA');
+  const validTelRes = await fetch(`${base}/stream-valid/api/telemetry`);
+  assert.equal(validTelRes.status, 200);
+  const validTel = await validTelRes.json();
+  assert.equal(validTel.svgStrips.total, 0, `Truncated valid SMIL streaming must produce 0 strip telemetry, got ${JSON.stringify(validTel.svgStrips)}`);
+
+  // Case B: Stream invalid SVG (<use>, <set>) -> live preview must NOT POST telemetry or write reportedSvgStrips,
+  // so finalized block reports exactly once to POST api/telemetry.
+  await send('Page.navigate', { url: `${base}/stream-invalid/?ask=CASE_INVALID_STREAM` });
+  let sawLivePreviewSvg = false;
+  for (let i = 0; i < 50; i++) {
+    await new Promise((r) => setTimeout(r, 50));
+    const hasPendSvg = await ev('!!document.querySelector(".pend-tail svg")');
+    if (hasPendSvg) {
+      sawLivePreviewSvg = true;
+      const midTel = await (await fetch(`${base}/stream-invalid/api/telemetry`)).json();
+      assert.equal(midTel.svgStrips.total, 0, `Mid-stream live preview must not POST telemetry, got ${JSON.stringify(midTel.svgStrips)}`);
+      break;
+    }
+  }
+  assert.equal(sawLivePreviewSvg, true, 'Should observe live preview SVG in .pend-tail before block finalizes');
+
+  let invalidTel = null;
+  for (let i = 0; i < 60; i++) {
+    const res = await fetch(`${base}/stream-invalid/api/telemetry`);
+    assert.equal(res.status, 200);
+    invalidTel = await res.json();
+    if (invalidTel.svgStrips && invalidTel.svgStrips.total > 0) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(invalidTel && invalidTel.svgStrips, 'GET telemetry must include svgStrips summary');
+  assert.equal(invalidTel.svgStrips.total, 1, `Finalized invalid SVG should be reported once (not during live preview and not deduped away), got ${JSON.stringify(invalidTel.svgStrips)}`);
+  assert.ok(invalidTel.svgStrips.byTag.use >= 1, `Expected byTag.use >= 1, got ${JSON.stringify(invalidTel.svgStrips.byTag)}`);
+  assert.ok(invalidTel.svgStrips.byTag.set >= 1, `Expected byTag.set >= 1, got ${JSON.stringify(invalidTel.svgStrips.byTag)}`);
+});
