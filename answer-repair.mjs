@@ -1,7 +1,7 @@
 // 定向修图：回答没过视觉校验时，不整段重答，只把出问题的那一块（或缺的那张图）交给模型重写，再拼回原位。
 // 已经写好的文字和合格的图原样留着（学习者一直看得到），整段回答也不会因为一张图坏了就丢掉。
 // 被 serve.mjs 用；零外部依赖，纯函数 + 一个可注入模型调用的 repairAnswer，方便用假模型测。
-import { fixEscapes, validateViewBlock, validateAnswer } from './visual-validator.mjs';
+import { fixEscapes, validateViewBlock, validateAnswer, MAX_LABEL_UNITS, MAX_LABEL_TOTAL_UNITS, MAX_SAY_UNITS_PER_STEP } from './visual-validator.mjs';
 
 export const DEFAULT_REPAIR_ATTEMPTS = 2;
 const NEIGHBOR_CHARS = 600;
@@ -95,7 +95,8 @@ function slotText(s) {
 const RULES_VIEW = [
   '- svg 是完整的 `<svg viewBox=\'0 0 宽 高\'>…</svg>`（写 viewBox，不写 width/height），体积小于 30KB，所有标签严格闭合。',
   '- 不用 `<style>`、`<script>`、`<image>`、`<foreignObject>`、`<a>`、外部链接和 onclick 之类的事件属性；颜色写在 style 里，用 var(--ink)、var(--accent) 这些配色变量。',
-  '- 用位置、包含、箭头和颜色表达结构：几何图形（rect/circle/line/path 等）配短标签，标签 2–5 个词，一个 `<text>` 不超过 25 个词，不写成文字幻灯片。',
+  `- 用位置、包含、箭头和颜色表达结构：移除平铺的纯文字矩形卡片框，补充关系连线（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的嵌套包含结构；每个标签 \`<text>\` 不超过 ${MAX_LABEL_UNITS} 字（汉字逐字计、英文按词计），整图标签合计不超过 ${MAX_LABEL_TOTAL_UNITS} 字，不写成文字幻灯片。`,
+  `- steps 图的话：写在 steps[].md，或按「话写在图里」每页一句短话包在 \`<g data-say>\` 里（每页不超过 ${MAX_SAY_UNITS_PER_STEP} 字），不堆段落。`,
   '- steps 图：steps 数组 2–7 步，每步有 md（或 say）；svg 里的 data-step 写成「2」或「2-3」，data-say 写正整数页码，页码都在 1 到 steps 步数之间。',
   '- 公式写 `$…$`，JSON 里反斜杠写两个；字符串里的双引号要转义（svg 属性用单引号最省事）。',
 ].join('\n');

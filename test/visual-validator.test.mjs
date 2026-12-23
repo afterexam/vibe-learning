@@ -10,6 +10,12 @@ import { fileURLToPath } from 'node:url';
 
 import {
   QUALITY_GATES,
+  MAX_WORDS_PER_TEXT,
+  MAX_TOTAL_WORDS,
+  MAX_LABEL_UNITS,
+  MAX_LABEL_TOTAL_UNITS,
+  MAX_SAY_UNITS_PER_STEP,
+  countTextUnits,
   validateAnswer,
   validateSvgMarkup,
   validateBlocks,
@@ -199,6 +205,263 @@ test('Gate 8 (svg_text_density): rejects text-only slides and overly long <text>
   const r3 = validateSvgMarkup(longText);
   assert.equal(r3.ok, false);
   assert.equal(r3.gates.svg_text_density, false);
+});
+
+test('Gate 8 (svg_text_density): rejects 4-card and 6-card flat rect text slides (400-600 words and short-label flat grids)', () => {
+  const buildCardGridSvg = (cardCount, wordsPerCardLine, linesPerCard, withBackdrop = false) => {
+    const cols = 2;
+    const rows = Math.ceil(cardCount / cols);
+    const height = 40 + rows * 180;
+    const parts = [`<svg viewBox="0 0 720 ${height}">`];
+    if (withBackdrop) {
+      parts.push(`<rect x="0" y="0" width="720" height="${height}" style="fill:var(--paper)"/>`);
+    }
+    for (let i = 0; i < cardCount; i++) {
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const x = 20 + col * 350;
+      const y = 20 + row * 180;
+      parts.push(`<rect x="${x}" y="${y}" width="330" height="160" rx="10" style="fill:var(--sheet);stroke:var(--rule)"/>`);
+      for (let l = 0; l < linesPerCard; l++) {
+        const lineText = Array.from({ length: wordsPerCardLine }, (_, w) => `card${i}l${l}w${w}`).join(' ');
+        parts.push(`<text x="${x + 16}" y="${y + 34 + l * 24}" font-size="14">${lineText}</text>`);
+      }
+    }
+    parts.push('</svg>');
+    return parts.join('');
+  };
+
+  // 4-card pure-text grid (~400 words)
+  const fourCardAnswer = [
+    JSON.stringify({ t: 'text', md: '四个核心要点如下。' }),
+    JSON.stringify({ t: 'view', kind: 'draw', title: '四张卡片', alt: '四张纯文字卡片', svg: buildCardGridSvg(4, 20, 5) }),
+  ].join('\n');
+  const r4 = validateAnswer(fourCardAnswer);
+  assert.equal(r4.ok, false);
+  assert.equal(r4.gates.svg_text_density, false);
+
+  // 6-card pure-text grid (~600 words)
+  const sixCardAnswer = [
+    JSON.stringify({ t: 'text', md: '六个核心要点如下。' }),
+    JSON.stringify({ t: 'view', kind: 'draw', title: '六张卡片', alt: '六张纯文字卡片', svg: buildCardGridSvg(6, 20, 5) }),
+  ].join('\n');
+  const r6 = validateAnswer(sixCardAnswer);
+  assert.equal(r6.ok, false);
+  assert.equal(r6.gates.svg_text_density, false);
+
+  // 4-card flat rect grid with short labels (each <= 5 words) and no connectors/nesting
+  const shortFlatGrid = buildCardGridSvg(4, 3, 2, false);
+  const rFlat = validateSvgMarkup(shortFlatGrid);
+  assert.equal(rFlat.ok, false);
+  assert.equal(rFlat.gates.svg_text_density, false);
+  assert.equal(rFlat.metrics.hasStructuralEncoding, false);
+  assert.ok(rFlat.errors.some((e) => e.includes('平铺矩形框') && e.includes('关系连线')));
+
+  // Full-canvas backdrop rect + 4 flat cards must NOT be misclassified as nested containment
+  const backdropFlatGrid = buildCardGridSvg(4, 3, 2, true);
+  const rBackdrop = validateSvgMarkup(backdropFlatGrid);
+  assert.equal(rBackdrop.ok, false);
+  assert.equal(rBackdrop.gates.svg_text_density, false);
+  assert.equal(rBackdrop.metrics.nestedRectPairs, 0);
+});
+
+test('Gate 8 (svg_text_density): rejects 50-CJK single <text>, stacked data-say prose, and high totalWords with >= 4 text nodes', () => {
+  // Single <text> with 50 Chinese characters (50 字 > MAX_LABEL_UNITS)
+  const fiftyCjk = '这是一段包含五十个汉字的超长说明文字用来验证视觉校验器能够准确拦截超长单节点标签并给出明确上限提示词';
+  assert.equal(fiftyCjk.length, 50);
+  const cjkSvg =
+    '<svg viewBox="0 0 720 200">' +
+    '<rect x="20" y="40" width="220" height="80"/>' +
+    '<line x1="240" y1="80" x2="420" y2="80"/>' +
+    `<text x="30" y="90">${fiftyCjk}</text>` +
+    '</svg>';
+  const rCjk = validateSvgMarkup(cjkSvg);
+  assert.equal(rCjk.ok, false);
+  assert.equal(rCjk.gates.svg_text_density, false);
+  assert.ok(
+    rCjk.errors.some((e) => e.includes(fiftyCjk.slice(0, 12)) && e.includes(`上限 ${MAX_LABEL_UNITS} 字`)),
+    `Expected preview and new limit in errors, got: ${rCjk.errors.join('; ')}`,
+  );
+
+  // Stacked data-say prose in a steps SVG: each page's <g data-say> is a 3-line paragraph (each line short, has connector, but the page exceeds MAX_SAY_UNITS_PER_STEP)
+  const stackedSaySvg =
+    '<svg viewBox="0 0 720 320">' +
+    '<rect x="30" y="30" width="120" height="50"/>' +
+    '<line x1="150" y1="55" x2="260" y2="55"/>' +
+    '<rect x="260" y="30" width="120" height="50"/>' +
+    [1, 2, 3].map((step) =>
+      `<g data-say="${step}">` +
+      `<text x="30" y="${120 + step * 50}">step${step} alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi</text>` +
+      `<text x="30" y="${138 + step * 50}">step${step} omicron pi rho sigma tau upsilon phi chi psi omega one two three four</text>` +
+      `<text x="30" y="${156 + step * 50}">step${step} five six seven eight nine ten eleven twelve thirteen fourteen</text>` +
+      '</g>',
+    ).join('') +
+    '</svg>';
+  const rSay = validateSvgMarkup(stackedSaySvg, {
+    steps: [{ say: '第一步' }, { say: '第二步' }, { say: '第三步' }],
+  });
+  assert.equal(rSay.ok, false);
+  assert.equal(rSay.gates.svg_text_density, false);
+  assert.ok(rSay.metrics.maxDataSayGroupWords > MAX_SAY_UNITS_PER_STEP);
+  assert.ok(rSay.errors.some((e) => e.includes('data-say')), `Expected data-say error, got: ${rSay.errors.join('; ')}`);
+
+  // Multi-node SVG (>= 4 texts) with valid connectors exceeding MAX_TOTAL_WORDS (previously unreachable branch)
+  const manyNodesSvg =
+    '<svg viewBox="0 0 720 500">' +
+    Array.from({ length: 20 }, (_, i) =>
+      `<rect x="20" y="${10 + i * 24}" width="200" height="20"/>` +
+      `<line x1="220" y1="${20 + i * 24}" x2="260" y2="${20 + i * 24}"/>` +
+      `<text x="270" y="${24 + i * 24}">n${i} w1 w2 w3 w4 w5 w6</text>`,
+    ).join('') +
+    '</svg>';
+  const rTotal = validateSvgMarkup(manyNodesSvg);
+  assert.equal(rTotal.ok, false);
+  assert.equal(rTotal.gates.svg_text_density, false);
+  assert.ok(rTotal.metrics.textCount >= 4);
+  assert.ok(rTotal.metrics.labelWords > MAX_LABEL_TOTAL_UNITS);
+  assert.ok(rTotal.metrics.maxTextWords <= MAX_WORDS_PER_TEXT);
+  assert.ok(
+    rTotal.errors.some((e) => e.includes('总量过大') && e.includes(`上限 ${MAX_LABEL_TOTAL_UNITS} 字`)),
+    `Expected total words error, got: ${rTotal.errors.join('; ')}`,
+  );
+});
+
+test('Gate 8 (svg_text_density): passes all 3 canonical answer-spec.md diagrams and non-rect shape diagrams without false positives', () => {
+  const spec = fs.readFileSync(path.join(REPO, 'answer-spec.md'), 'utf8');
+  const jsonLines = spec
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith('{"t":"view"') && l.includes('<svg ') && l.includes('</svg>') && !l.includes('>…</svg>'));
+  assert.ok(jsonLines.length >= 3, `Expected >= 3 canonical SVG examples in answer-spec.md, got ${jsonLines.length}`);
+
+  const views = jsonLines.map((line) => JSON.parse(line));
+  for (const view of views) {
+    const res = validateBlocks([{ t: 'text', md: '简明结论。' }, view]);
+    assert.equal(res.ok, true, `Canonical example「${view.title}」should pass, got errors: ${res.errors.join('; ')}`);
+    assert.equal(res.gates.svg_text_density, true);
+  }
+
+  // Specifically verify layered containment diagram (no connectors, relies on nested <rect> pairs)
+  const layered = views.find((v) => v.title.includes('封装'));
+  assert.ok(layered, 'Expected layered containment example in answer-spec.md');
+  const layeredRes = validateSvgMarkup(layered.svg);
+  assert.equal(layeredRes.ok, true);
+  assert.equal(layeredRes.metrics.connectorCount, 0);
+  assert.ok(layeredRes.metrics.nestedRectPairs >= 2, `Expected >= 2 nested rect pairs, got ${layeredRes.metrics.nestedRectPairs}`);
+  assert.equal(layeredRes.metrics.hasStructuralEncoding, true);
+
+  // Diagram using non-rect shape (<circle>) with 4+ short <text> nodes passes
+  const circleSvg =
+    '<svg viewBox="0 0 600 220">' +
+    '<circle cx="150" cy="110" r="60" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<circle cx="450" cy="110" r="60" style="fill:var(--marker);stroke:var(--r-causes)"/>' +
+    '<text x="150" y="105" text-anchor="middle">输入层</text>' +
+    '<text x="150" y="128" text-anchor="middle">特征提取</text>' +
+    '<text x="450" y="105" text-anchor="middle">输出层</text>' +
+    '<text x="450" y="128" text-anchor="middle">分类预测</text>' +
+    '</svg>';
+  const circleRes = validateSvgMarkup(circleSvg);
+  assert.equal(circleRes.ok, true, `Expected circle diagram to pass, got: ${circleRes.errors.join('; ')}`);
+  assert.equal(circleRes.metrics.nonRectShapeCount, 2);
+  assert.equal(circleRes.metrics.hasStructuralEncoding, true);
+});
+
+// answer-spec.md「话写在图里」与 data-say 段落限制的校准：规范示例、主干原版 eval 样例都要过，段落堆叠要拦
+test('countTextUnits counts CJK per character, Latin per word, and ignores punctuation', () => {
+  assert.equal(countTextUnits('客户端'), 3);
+  assert.equal(countTextUnits('第一步：客户端发 SYN，说「我想连你」。'), 13);
+  assert.equal(countTextUnits('SYN+ACK 确认并回复'), 6);
+  assert.equal(countTextUnits('hello world, <tspan font-weight="bold">TCP</tspan>'), 3);
+});
+
+test('Gate 8 calibration: all 12 JSON examples in answer-spec.md pass the validator', () => {
+  const spec = fs.readFileSync(path.join(REPO, 'answer-spec.md'), 'utf8');
+  const objs = [];
+  for (const line of spec.split('\n')) {
+    const j = line.indexOf('{"t":');
+    if (j < 0) continue;
+    let raw = line.slice(j).trim();
+    raw = raw.slice(0, raw.lastIndexOf('}') + 1);
+    let o;
+    try { o = JSON.parse(raw); } catch { continue; }
+    // 复述一节的两张占位图（svg 写成「……」）不是可渲染示例
+    if (o.t === 'view' && typeof o.svg === 'string' && !o.svg.includes('<svg')) continue;
+    objs.push(o);
+  }
+  assert.equal(objs.length, 12, `Expected 12 concrete examples in answer-spec.md, got ${objs.length}`);
+  for (const o of objs) {
+    const res = validateBlocks([o], { requireView: false });
+    assert.equal(res.ok, true, `answer-spec example ${o.t}/${o.kind || ''}「${o.title || ''}」should pass, got: ${res.errors.join('; ')}`);
+  }
+});
+
+test('Gate 8 calibration: the eval sample with one in-figure data-say sentence per step passes (话写在图里)', () => {
+  const sample = fs.readFileSync(path.join(REPO, 'eval', 'fixtures', 'answer-sample.txt'), 'utf8');
+  const res = validateAnswer(sample);
+  assert.equal(res.ok, true, `eval sample should pass, got: ${res.errors.join('; ')}`);
+  const steps = res.objs.find((o) => o.t === 'view' && o.kind === 'steps');
+  assert.ok(steps, 'eval sample should contain a steps view');
+  const v = validateSvgMarkup(steps.svg, { steps: steps.steps });
+  assert.equal(v.ok, true, v.errors.join('; '));
+  assert.equal(v.metrics.dataSayGroupCount, 3, 'one <g data-say> per step');
+  assert.ok(v.metrics.maxDataSayGroupWords > 0 && v.metrics.maxDataSayGroupWords <= MAX_SAY_UNITS_PER_STEP);
+  // 旁白不按标签上限算：单句超过标签上限（16 字）仍通过
+  assert.ok(v.metrics.maxDataSayGroupWords > MAX_LABEL_UNITS, 'sample has a say sentence longer than a label; must still pass');
+});
+
+test('Gate 8 calibration: a CJK paragraph dumped into one data-say page fails on both validateSvgMarkup and validateAnswer (ask repair + submit 422 defaults)', () => {
+  const para = [
+    '第二步：服务器收到客户端发来的 SYN 报文以后，',
+    '先在内核里为这条连接分配缓冲区和序号，',
+    '再回一个 SYN+ACK 报文，告诉客户端自己收到了，',
+    '同时也请求建立反方向的连接，这就是半连接队列。',
+  ];
+  const svg =
+    "<svg viewBox='0 0 600 320'>" +
+    "<defs><marker id='m' viewBox='0 0 10 10' refX='8' refY='5' markerWidth='6' markerHeight='6' orient='auto'><path d='M0 1L8 5L0 9z'/></marker></defs>" +
+    "<rect x='20' y='20' width='120' height='50' rx='8'/><text x='80' y='50' text-anchor='middle'>客户端</text>" +
+    "<rect x='440' y='20' width='120' height='50' rx='8'/><text x='500' y='50' text-anchor='middle'>服务器</text>" +
+    "<line x1='140' y1='45' x2='436' y2='45' marker-end='url(#m)'/>" +
+    "<g data-say='1'><text x='20' y='110'>客户端发 SYN，请求建立连接。</text></g>" +
+    "<g data-step='2'><line x1='440' y1='60' x2='144' y2='60' marker-end='url(#m)'/></g>" +
+    "<g data-say='2'>" + para.map((t, i) => `<text x='20' y='${150 + i * 22}'>${t}</text>`).join('') + '</g>' +
+    '</svg>';
+  const steps = [{ say: '客户端发 SYN。' }, { say: '服务器回 SYN+ACK。' }];
+  const v = validateSvgMarkup(svg, { steps });
+  assert.equal(v.ok, false);
+  assert.equal(v.gates.svg_text_density, false);
+  // 拦它的是「一页旁白」上限（旁白不按单个标签上限算）
+  assert.ok(v.metrics.maxDataSayGroupWords > MAX_SAY_UNITS_PER_STEP);
+  assert.ok(v.errors.some((e) => e.includes('data-say') && e.includes(`${MAX_SAY_UNITS_PER_STEP} 字`)), v.errors.join('; '));
+
+  // 同一套默认阈值走 validateAnswer（serve.mjs 的 ask 修复与 custom submit 422 都用它）
+  const answer = [
+    JSON.stringify({ t: 'text', md: '三次握手的第二步。' }),
+    JSON.stringify({ t: 'view', kind: 'steps', title: '握手', alt: '两方与箭头', steps, svg }),
+  ].join('\n');
+  const a = validateAnswer(answer, { requireView: true });
+  assert.equal(a.ok, false);
+  assert.equal(a.gates.svg_text_density, false);
+
+  // 去掉段落、只留一句，就通过
+  const fixed = svg.replace(/<g data-say='2'>[\s\S]*?<\/g>/, "<g data-say='2'><text x='20' y='150'>服务器回 SYN+ACK，也请求反向连接。</text></g>");
+  assert.equal(validateSvgMarkup(fixed, { steps }).ok, true);
+});
+
+test('buildRepairPrompt includes actionable guidance for removing card grids, shortening labels, and adding structural encoding', () => {
+  const prompt = buildRepairPrompt(
+    '原始提示词',
+    '{"t":"view","kind":"draw","svg":"<svg viewBox=\\"0 0 720 200\\"></svg>"}',
+    { errors: ['图内仅有 4 个平铺矩形框'], gates: { svg_text_density: false } },
+    1,
+  );
+  assert.ok(prompt.includes('svg_text_density'));
+  assert.ok(prompt.includes('移除纯文字卡片框'));
+  assert.ok(prompt.includes(`${MAX_LABEL_UNITS} 字以内`));
+  assert.ok(prompt.includes(`每页不超过 ${MAX_SAY_UNITS_PER_STEP} 字`));
+  assert.ok(prompt.includes('line/polyline/path'));
+  assert.ok(prompt.includes('circle/ellipse/polygon'));
+  assert.ok(prompt.includes('嵌套'));
 });
 
 test('render.mjs checkTopic uses shared validator for SVG warnings without breaking existing checks', () => {
@@ -493,6 +756,64 @@ test('customSubmit rejects invalid answers with 422 + actionable errors and acce
   assert.equal(tel.total, 3);
   assert.equal(tel.passed, 1);
   assert.equal(tel.failed, 2);
+});
+
+test('ask triggers repair and records telemetry when initial output is a flat 4-card pure-text SVG', async (t) => {
+  const flatCardSvg =
+    '<svg viewBox="0 0 720 380">' +
+    '<rect x="20" y="20" width="330" height="150" rx="8"/><text x="36" y="60">卡片一：平铺文字说明框</text>' +
+    '<rect x="370" y="20" width="330" height="150" rx="8"/><text x="386" y="60">卡片二：平铺文字说明框</text>' +
+    '<rect x="20" y="200" width="330" height="150" rx="8"/><text x="36" y="240">卡片三：平铺文字说明框</text>' +
+    '<rect x="370" y="200" width="330" height="150" rx="8"/><text x="386" y="240">卡片四：平铺文字说明框</text>' +
+    '</svg>';
+  const badAnswer = [
+    JSON.stringify({ t: 'text', md: '浏览器把请求发给服务器。' }),
+    JSON.stringify({ t: 'view', kind: 'draw', title: '请求流向', alt: '四张平铺卡片', svg: flatCardSvg }),
+  ].join('\n');
+  const repairedView = JSON.stringify({ t: 'view', kind: 'draw', title: '请求流向', alt: '两个框和一条连线', svg: VALID_SVG });
+  const stub = `
+const fs = require('node:fs');
+const chunks = [];
+process.stdin.on('data', (c) => chunks.push(c));
+process.stdin.on('end', () => {
+  const prompt = Buffer.concat(chunks).toString('utf8');
+  let st = { calls: 0, prompts: [] };
+  try { st = JSON.parse(fs.readFileSync(__STATE_FILE__, 'utf8')); } catch {}
+  st.calls++;
+  st.prompts.push(prompt);
+  fs.writeFileSync(__STATE_FILE__, JSON.stringify(st));
+  const out = st.calls === 1 ? ${JSON.stringify(badAnswer)} : ${JSON.stringify(repairedView)};
+  process.stdout.write(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: out } } }) + '\\n');
+  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: out }) + '\\n');
+});
+`;
+  const h = await startServerHarness(t, stub);
+  const res = await fetch(`${h.base}/test-topic/api/ask`, {
+    method: 'POST',
+    headers: { Origin: h.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      turns: [{ role: 'user', content: '解释浏览器和服务器如何通信' }],
+      qa: { id: 'qa-card-repair', q: '解释浏览器和服务器如何通信', at: '2026-01-01T00:00:00Z' },
+    }),
+  });
+  assert.equal(res.status, 200);
+  const lines = (await res.text()).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const doneEvent = lines[lines.length - 1];
+  assert.equal(doneEvent.done, true);
+  assert.equal(doneEvent.repairAttempts, 1);
+  assert.equal(doneEvent.repairedBlocks, 1);
+  assert.equal(validateAnswer(doneEvent.text).ok, true);
+
+  const st = JSON.parse(fs.readFileSync(h.stateFile, 'utf8'));
+  assert.equal(st.calls, 2);
+  assert.ok(st.prompts[1].includes('平铺矩形框'), 'Repair prompt should report flat card grid failure');
+
+  const telLines = fs.readFileSync(telemetryFilePath(h.topicDir), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(telLines.length, 1);
+  assert.equal(telLines[0].initialOk, false);
+  assert.equal(telLines[0].ok, true);
+  assert.equal(telLines[0].repairAttempts, 1);
+  assert.equal(telLines[0].repairedBlocks, 1);
 });
 
 // ============================================================================
