@@ -371,7 +371,7 @@ async function startServerHarness(t, stubScriptBody) {
   return { base, topicDir, stateFile };
 }
 
-test('ask triggers bounded repair loop with reset:true on text-only initial output and logs telemetry', async (t) => {
+test('ask adds only a diagram (no reset, no re-answer) on text-only initial output and logs telemetry', async (t) => {
   const stub = `
 const fs = require('node:fs');
 const chunks = [];
@@ -401,15 +401,19 @@ process.stdin.on('end', () => {
   });
   assert.equal(res.status, 200);
   const lines = (await res.text()).split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  // 定向修图：不清空页面上已经显示的字，只补一张图
   const resetEvent = lines.find((m) => m.reset === true && typeof m.status === 'string');
-  assert.ok(resetEvent, 'Expected a status event with reset: true before repair stream');
+  assert.equal(resetEvent, undefined, 'Targeted repair must not reset the visible text');
   const doneEvent = lines[lines.length - 1];
   assert.equal(doneEvent.done, true);
   assert.equal(doneEvent.repairAttempts, 1);
+  assert.equal(doneEvent.insertedBlocks, 1);
+  assert.ok(doneEvent.text.includes('只有纯文字，没有图'), 'Original text kept');
+  assert.equal(validateAnswer(doneEvent.text).ok, true);
 
   const st = JSON.parse(fs.readFileSync(h.stateFile, 'utf8'));
   assert.equal(st.calls, 2);
-  assert.ok(st.prompts[1].includes('view_required') || st.prompts[1].includes('view'), 'Repair prompt should include specific validation error');
+  assert.ok(st.prompts[1].includes('补画一张图') && st.prompts[1].includes('view'), 'Repair prompt should ask for just a diagram block');
 
   // Verify telemetry JSONL and GET /api/telemetry summary
   assert.ok(fs.existsSync(telemetryFilePath(h.topicDir)));
@@ -423,7 +427,7 @@ process.stdin.on('end', () => {
   assert.equal(tel.gates.view_required.pass, 1);
 });
 
-test('ask caps repair retries at 2 attempts and never falls back to text-only', async (t) => {
+test('ask caps diagram repair at 2 attempts and keeps the answer instead of discarding it', async (t) => {
   const stub = `
 const fs = require('node:fs');
 process.stdin.resume();
@@ -448,7 +452,9 @@ process.stdin.on('end', () => {
   assert.equal(res.status, 200);
   const lines = (await res.text()).split('\n').filter(Boolean).map((l) => JSON.parse(l));
   const final = lines[lines.length - 1];
-  assert.equal(final.error, 'visual_validation_failed');
+  assert.equal(final.done, true, 'Answer is kept even though the diagram could not be added');
+  assert.ok(final.text.includes('始终只有文字，没有图'));
+  assert.ok(final.validationErrors.some((e) => e.includes('view')), 'Still reports the failed gate');
   assert.equal(final.repairAttempts, 2);
 
   const st = JSON.parse(fs.readFileSync(h.stateFile, 'utf8'));
@@ -510,8 +516,8 @@ process.stdin.on('end', () => {
     await new Promise((r) => setTimeout(r, 100));
   }
   assert.ok(saved, 'Detached QA file should be saved after background repair');
-  assert.equal(saved.raw, VALID_ANSWER, 'Detached QA file should contain the repaired valid answer');
-  assert.equal(validateAnswer(saved.raw).ok, true);
+  assert.ok(saved.raw.includes('断线前的纯文字输出'), 'Detached QA keeps the original text');
+  assert.equal(validateAnswer(saved.raw).ok, true, 'Detached QA file should contain the repaired valid answer');
 
   const telLines = fs.readFileSync(telemetryFilePath(h.topicDir), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
   assert.equal(telLines[0].detached, true);
@@ -608,18 +614,21 @@ function runCheckOnSvg(svgMarkup) {
   }
 }
 
-test('check.mjs detects clipped <text> outside viewBox with exit code 1', () => {
+// 页面画图时会自动扩开 viewBox（fitSvgViewBox）、把同页重叠的字往下挪（resolveTextCollisions），
+// 所以浏览器里不该再看到这两类问题；作者写错的原始 SVG 由上面的 visual-validator 门禁在服务端拦。
+test('rendered page auto-fits <text> clipped by viewBox (no clip error after render)', () => {
   const clippedSvg =
     '<svg viewBox="0 0 300 120">' +
     '<rect x="10" y="20" width="280" height="80" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
     '<text x="275" y="66" font-size="18">这段文字明显超出了右侧 viewBox 边界</text>' +
     '</svg>';
   const res = runCheckOnSvg(clippedSvg);
-  assert.equal(res.exitCode, 1);
-  assert.ok(res.stdout.includes('SVG 文字超出 viewBox'), `Expected viewBox clip error in output:\n${res.stdout}`);
+  assert.ok(!res.stdout.includes('SVG 文字超出 viewBox'), `viewBox was not auto-fitted:\n${res.stdout}`);
+  assert.ok(!res.stdout.includes('SVG 文字超出图框'), `Clipped text still overflows the figure:\n${res.stdout}`);
+  assert.ok(res.stdout.includes('宽屏（1500×900）：没问题'), `Expected wide viewport to pass:\n${res.stdout}`);
 });
 
-test('check.mjs detects overlapping sibling <text> boxes with exit code 1', () => {
+test('rendered page nudges overlapping sibling <text> apart (no overlap error after render)', () => {
   const overlappingSvg =
     '<svg viewBox="0 0 400 140">' +
     '<rect x="20" y="20" width="360" height="100" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
@@ -627,8 +636,8 @@ test('check.mjs detects overlapping sibling <text> boxes with exit code 1', () =
     '<text x="125" y="72" font-size="18">第二段重叠标签</text>' +
     '</svg>';
   const res = runCheckOnSvg(overlappingSvg);
-  assert.equal(res.exitCode, 1);
-  assert.ok(res.stdout.includes('SVG 文字重叠'), `Expected overlap error in output:\n${res.stdout}`);
+  assert.ok(!res.stdout.includes('SVG 文字重叠'), `Overlapping text was not separated:\n${res.stdout}`);
+  assert.ok(res.stdout.includes('宽屏（1500×900）：没问题'), `Expected wide viewport to pass:\n${res.stdout}`);
 });
 
 test('check.mjs reports zero SVG geometry errors on valid SVG fixture', () => {

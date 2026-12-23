@@ -20,28 +20,51 @@
 // 嵌着本机学习页；替学习页把排队的题交给 2.0 的 agent（ui/message），agent 用 submit_answer 交回答案。
 (() => {
   const BASE = '__VL_BASE__';
+  const allowedBase = new URL(BASE);
+  const allowedOrigin = allowedBase.origin;
   const $ = (id) => document.getElementById(id);
   let nextId = 1;
+  let hostOrigin = null;
   const waiting = new Map();
+  const targetOrigin = () => (hostOrigin && hostOrigin !== 'null' ? hostOrigin : '*');
+  const postToParent = (msg) => window.parent.postMessage(msg, targetOrigin());
+  function isAllowedUrl(raw) {
+    if (typeof raw !== 'string') return false;
+    try {
+      const parsed = new URL(raw);
+      return parsed.origin === allowedOrigin &&
+        parsed.protocol === 'http:' &&
+        parsed.protocol === allowedBase.protocol &&
+        parsed.username === '' &&
+        parsed.password === '';
+    } catch {
+      return false;
+    }
+  }
   function request(method, params) {
     const id = nextId++;
-    window.parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*');
+    postToParent({ jsonrpc: '2.0', id, method, params });
     return new Promise((resolve, reject) => {
-      waiting.set(id, { resolve, reject });
+      waiting.set(id, { method, resolve, reject });
       setTimeout(() => { if (waiting.delete(id)) reject(new Error('timeout ' + method)); }, 60000);
     });
   }
-  const notify = (method, params) => window.parent.postMessage({ jsonrpc: '2.0', method, params }, '*');
+  const notify = (method, params) => postToParent({ jsonrpc: '2.0', method, params });
   window.addEventListener('message', (ev) => {
+    if (ev.source !== window.parent) return;
+    if (hostOrigin !== null && ev.origin !== hostOrigin) return;
     const m = ev.data;
     if (!m || m.jsonrpc !== '2.0') return;
     if (m.id != null && waiting.has(m.id) && !m.method) {
       const w = waiting.get(m.id); waiting.delete(m.id);
+      if (w.method === 'ui/initialize' && !m.error && hostOrigin === null && typeof ev.origin === 'string' && ev.origin) {
+        hostOrigin = ev.origin;
+      }
       if (m.error) w.reject(new Error(m.error.message || 'error')); else w.resolve(m.result);
       return;
     }
     if (m.method === 'ui/notifications/tool-result') onToolResult(m.params);
-    else if (m.method === 'ping' && m.id != null) window.parent.postMessage({ jsonrpc: '2.0', id: m.id, result: {} }, '*');
+    else if (m.method === 'ping' && m.id != null) postToParent({ jsonrpc: '2.0', id: m.id, result: {} });
   });
   const tool = async (name, args) => {
     const r = await request('tools/call', { name, arguments: args || {} });
@@ -49,13 +72,14 @@
     return (r && r.structuredContent) || {};
   };
   const show = (url) => {
+    if (!isAllowedUrl(url)) return;
     const f = $('vl');
     if (f.src !== url) f.src = url;
     f.hidden = false; $('msg').hidden = true;
   };
   function onToolResult(p) {
     const sc = p && p.structuredContent;
-    if (sc && typeof sc.url === 'string' && sc.url.indexOf(BASE) === 0) show(sc.url);
+    if (sc && isAllowedUrl(sc.url)) show(sc.url);
   }
   const bar = (t) => { $('bar').textContent = t; $('bar').style.display = t ? 'block' : 'none'; };
 
@@ -105,7 +129,8 @@
     }
     try {
       const { url } = await tool('server_url');
-      if ($('vl').hidden) show((url || BASE) + '/');
+      const candidate = typeof url === 'string' && url ? (url.endsWith('/') ? url : url + '/') : (BASE + '/');
+      if ($('vl').hidden && isAllowedUrl(candidate)) show(candidate);
     } catch (e) {
       $('msg').textContent = '学习页服务没开起来：' + e.message;
     }
