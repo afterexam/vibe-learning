@@ -1,9 +1,10 @@
 // 定向修图：回答没过视觉校验时，不整段重答，只把出问题的那一块（或缺的那张图）交给模型重写，再拼回原位。
 // 已经写好的文字和合格的图原样留着（学习者一直看得到），整段回答也不会因为一张图坏了就丢掉。
 // 被 serve.mjs 用；零外部依赖，纯函数 + 一个可注入模型调用的 repairAnswer，方便用假模型测。
-import { fixEscapes, validateViewBlock, validateAnswer, MAX_LABEL_UNITS, MAX_LABEL_TOTAL_UNITS, MAX_SAY_UNITS_PER_STEP } from './visual-validator.mjs';
+import { fixEscapes, validateViewBlock, validateAnswer, formatViewRulesPrompt } from './visual-validator.mjs';
 
 export const DEFAULT_REPAIR_ATTEMPTS = 2;
+export const DEFAULT_FALLBACK_ATTEMPTS = 1;
 const NEIGHBOR_CHARS = 600;
 const ANSWER_CONTEXT_CHARS = 3000;
 const QUESTION_CHARS = 1200;
@@ -92,14 +93,7 @@ function slotText(s) {
   return '';
 }
 
-const RULES_VIEW = [
-  '- svg 是完整的 `<svg viewBox=\'0 0 宽 高\'>…</svg>`（写 viewBox，不写 width/height），体积小于 30KB，所有标签严格闭合。',
-  '- 不用 `<style>`、`<script>`、`<image>`、`<foreignObject>`、`<a>`、外部链接和 onclick 之类的事件属性；颜色写在 style 里，用 var(--ink)、var(--accent) 这些配色变量。',
-  `- 用位置、包含、箭头和颜色表达结构：移除平铺的纯文字矩形卡片框，补充关系连线（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的嵌套包含结构；每个标签 \`<text>\` 不超过 ${MAX_LABEL_UNITS} 字（汉字逐字计、英文按词计），整图标签合计不超过 ${MAX_LABEL_TOTAL_UNITS} 字，不写成文字幻灯片。`,
-  `- steps 图的话：写在 steps[].md，或按「话写在图里」每页一句短话包在 \`<g data-say>\` 里（每页不超过 ${MAX_SAY_UNITS_PER_STEP} 字），不堆段落。`,
-  '- steps 图：steps 数组 2–7 步，每步有 md（或 say）；svg 里的 data-step 写成「2」或「2-3」，data-say 写正整数页码，页码都在 1 到 steps 步数之间。',
-  '- 公式写 `$…$`，JSON 里反斜杠写两个；字符串里的双引号要转义（svg 属性用单引号最省事）。',
-].join('\n');
+const RULES_VIEW = formatViewRulesPrompt();
 const OUTPUT_ONE = '只输出一行 JSON（一个完整的 JSON 对象），不要代码块，不要道歉或解释，不要输出别的块。';
 
 // 修一块（坏图，或解析不了 / 没写完的一块）的提示词：只给这一块的原文、具体的错、问题和前后的话
@@ -158,10 +152,10 @@ async function mapLimit(items, limit, fn) {
 // 定向修复整段回答。
 //   text：模型的原始输出；question：学习者的问题；run(prompt, meta) → Promise<{ text, error }>：调一次模型（不流给页面）。
 //   onStatus(s)：告诉页面在修哪张图；maxAttempts：每块最多修几轮（默认 2）。
-// 返回 { text, changed, cancelled, repaired, dropped, bestEffort, inserted, calls, rounds, targets, validation, details }
-export async function repairAnswer({ text, question = '', run, onStatus = () => {}, maxAttempts = DEFAULT_REPAIR_ATTEMPTS, requireView = true, concurrency = 3 } = {}) {
+// 返回 { text, changed, cancelled, repaired, dropped, bestEffort, inserted, fallbackTriggered, calls, rounds, targets, validation, details }
+export async function repairAnswer({ text, question = '', run, onStatus = () => {}, maxAttempts = DEFAULT_REPAIR_ATTEMPTS, fallbackAttempts = DEFAULT_FALLBACK_ATTEMPTS, requireView = true, concurrency = 3 } = {}) {
   const src = String(text ?? '');
-  const result = { text: src, changed: false, cancelled: false, repaired: 0, dropped: 0, bestEffort: 0, inserted: 0, calls: 0, rounds: 0, targets: 0, validation: null, details: [] };
+  const result = { text: src, changed: false, cancelled: false, repaired: 0, dropped: 0, bestEffort: 0, inserted: 0, fallbackTriggered: false, calls: 0, rounds: 0, targets: 0, validation: null, details: [] };
   if (!src.trim()) { result.validation = validateAnswer(src, { requireView }); return result; }
 
   let { slots } = scanAnswer(src);
@@ -190,7 +184,7 @@ export async function repairAnswer({ text, question = '', run, onStatus = () => 
   let missing = requireView && !hasView && !unparsed ? { kind: 'missing', errors: [], best: null, done: false } : null;
   result.targets = targets.length + (missing ? 1 : 0);
 
-  const answerContext = () => slots.map(slotText).filter(Boolean).join('\n');
+  const answerContext = () => slots.filter((s) => !s.dropped).map(slotText).filter(Boolean).join('\n');
   const neighbors = (idx) => {
     let before = '', after = '';
     for (let k = idx - 1; k >= 0 && !before; k--) before = slotText(slots[k]);
@@ -262,6 +256,46 @@ export async function repairAnswer({ text, question = '', run, onStatus = () => 
     insert = missing.done ? missing.obj : missing.best.obj;
     if (missing.done) result.repaired++; else result.bestEffort++;
     result.inserted = 1;
+  }
+
+  // 丢块收尾后若剩余有效 view 数为 0（此前因有坏 view 或截断 JSON 跳过了初始 missing 分支），触发受控补图兜底
+  const hasRemainingView = slots.some((s) => !s.dropped && s.obj && s.obj.t === 'view');
+  const fbMax = Math.max(0, Number(fallbackAttempts) || 0);
+  if (requireView && !result.cancelled && !missing && !insert && !hasRemainingView && fbMax > 0) {
+    result.fallbackTriggered = true;
+    result.targets++;
+    const fb = { lastErrors: [], best: null, done: false, obj: null };
+    for (let fbAttempt = 1; fbAttempt <= fbMax; fbAttempt++) {
+      result.rounds++;
+      const status = '修图未通过，正在重新补画一张图（第 ' + fbAttempt + '/' + fbMax + ' 次）';
+      onStatus(status);
+      const prompt = buildMissingViewPrompt({ question, answerText: answerContext(), attempt: fbAttempt, errors: fb.lastErrors });
+      result.calls++;
+      let r;
+      try { r = await run(prompt, { attempt: fbAttempt, target: 'missing_fallback', ordinal: 0, status }); } catch (e) { r = { error: 'upstream_error', message: String(e && e.message || e), text: '' }; }
+      r = r || { error: 'upstream_error', text: '' };
+      if (r.error === 'cancelled') { result.cancelled = true; break; }
+      const cand = !r.error ? pickCandidate(r.text || '', true) : null;
+      const errs = !cand
+        ? [r.error ? '修图时调模型失败（' + r.error + '）' : '补的图：没有输出可解析的 JSON 块']
+        : viewCheck(cand, '补的图').errors;
+      if (cand && !errs.length) {
+        fb.done = true;
+        fb.obj = cand;
+        result.details.push({ target: 'missing_fallback', ordinal: 0, attempt: fbAttempt, ok: true });
+        break;
+      }
+      result.details.push({ target: 'missing_fallback', ordinal: 0, attempt: fbAttempt, ok: false, errors: errs.slice(0, 5) });
+      fb.lastErrors = errs;
+      if (cand && cand.t === 'view' && renderable(cand) && (!fb.best || errs.length < fb.best.errors)) {
+        fb.best = { obj: cand, errors: errs.length };
+      }
+    }
+    if (!result.cancelled && (fb.done || fb.best)) {
+      insert = fb.done ? fb.obj : fb.best.obj;
+      if (fb.done) result.repaired++; else result.bestEffort++;
+      result.inserted = 1;
+    }
   }
 
   const touched = prose ? (insert != null) : (slots.some((s) => s.rewritten || s.dropped) || insert != null);

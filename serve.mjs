@@ -1993,10 +1993,13 @@ async function ask(req, res, dir) {
     }
     console.log(new Date().toISOString(), '定向修图结束', path.basename(dir), qa?.id || '-', `targets=${rep.targets} repaired=${rep.repaired} best_effort=${rep.bestEffort} dropped=${rep.dropped} inserted=${rep.inserted} calls=${rep.calls} ${Date.now() - t0}ms`, rep.validation?.ok ? 'ok' : (rep.validation?.errors || []).join('；'));
     if (sentryOn()) {
-      const info = { slug: path.basename(dir), node_id: qa0 ? qa0.id : '', thread: th, targets: rep.targets, repaired_blocks: rep.repaired, best_effort_blocks: rep.bestEffort, dropped_blocks: rep.dropped, inserted_blocks: rep.inserted, repair_calls: rep.calls, repair_rounds: rep.rounds, repair_ms: Date.now() - t0, initial_errors: (initialValidation?.errors || []).slice(0, 10), final_errors: (rep.validation?.errors || []).slice(0, 10), details: rep.details.slice(0, 12) };
-      crumb('repair', 'targeted repair ' + (rep.validation?.ok ? 'ok' : 'partial'), info);
+      const noViewDegraded = !rep.cancelled && rep.validation?.gates?.view_required === false;
+      const info = { slug: path.basename(dir), node_id: qa0 ? qa0.id : '', thread: th, targets: rep.targets, repaired_blocks: rep.repaired, best_effort_blocks: rep.bestEffort, dropped_blocks: rep.dropped, inserted_blocks: rep.inserted, fallback_triggered: !!rep.fallbackTriggered, visual_degraded: noViewDegraded, ...(noViewDegraded ? { degraded_reason: 'missing_view_after_repair' } : {}), repair_calls: rep.calls, repair_rounds: rep.rounds, repair_ms: Date.now() - t0, initial_errors: (initialValidation?.errors || []).slice(0, 10), final_errors: (rep.validation?.errors || []).slice(0, 10), details: rep.details.slice(0, 12) };
+      crumb('repair', 'targeted repair ' + (rep.validation?.ok ? 'ok' : noViewDegraded ? 'degraded_no_view' : 'partial'), info);
       if (!rep.cancelled && (!rep.validation?.ok || rep.dropped || rep.bestEffort)) {
-        report('定向修图没全修好：修好 ' + rep.repaired + '，照原样留 ' + rep.bestEffort + '，去掉 ' + rep.dropped, { level: 'warning', tags: { phase: 'repair', mode, error_code: rep.dropped ? 'repair_dropped' : 'repair_partial' }, extra: info, fingerprint: ['answer-repair', mode, rep.dropped ? 'dropped' : 'partial'] });
+        const errCode = noViewDegraded ? 'repair_degraded_no_view' : (rep.dropped ? 'repair_dropped' : 'repair_partial');
+        const fpKind = noViewDegraded ? 'degraded_no_view' : (rep.dropped ? 'dropped' : 'partial');
+        report('定向修图没全修好：修好 ' + rep.repaired + '，照原样留 ' + rep.bestEffort + '，去掉 ' + rep.dropped, { level: 'warning', tags: { phase: 'repair', mode, error_code: errCode }, extra: info, fingerprint: ['answer-repair', mode, fpKind] });
       }
     }
   }
@@ -2019,6 +2022,8 @@ async function ask(req, res, dir) {
   // 有字就留着：图修不好的只去掉那一块（dropped），不再因为一张图丢整段回答；一个字都没有才算没答出来
   const kept = !r.error && !!String(r.text || '').trim();
   const dropped = rep ? rep.dropped : 0;
+  const visualDegraded = !r.error && kept && lastValidation?.gates?.view_required === false;
+  const degradedReason = visualDegraded ? 'missing_view_after_repair' : null;
   if (!r.error || r.error !== 'cancelled') {
     appendTelemetry(dir, {
       endpoint: 'ask',
@@ -2038,6 +2043,8 @@ async function ask(req, res, dir) {
       droppedBlocks: dropped,
       insertedBlocks: rep ? rep.inserted : 0,
       kept,
+      visualDegraded,
+      ...(degradedReason ? { degradedReason } : {}),
     });
   }
 
@@ -2048,6 +2055,10 @@ async function ask(req, res, dir) {
     const text = r.text || '';
     const out = { ...qa, raw: text };
     if (dropped) out.dropped = dropped;
+    if (visualDegraded) {
+      out.visualDegraded = true;
+      out.degradedReason = degradedReason;
+    }
     if (r.error) {
       out.interrupted = true;
       if (!text) { delete out.raw; out.blocks = [{ t: 'text', md: '（这次没答完：' + r.error + '。可以再问一次。）' }]; }
@@ -2087,6 +2098,7 @@ async function ask(req, res, dir) {
     repairAttempts,
     gates: lastValidation?.gates || {},
     ...(rep ? { repairedBlocks: rep.repaired, droppedBlocks: dropped, bestEffortBlocks: rep.bestEffort, insertedBlocks: rep.inserted } : {}),
+    ...(visualDegraded ? { visualDegraded: true, degradedReason } : {}),
     ...(validationOk ? {} : { validationErrors: (lastValidation?.errors || []).slice(0, 10) }),
   }) + '\n');
 }

@@ -1006,6 +1006,25 @@ export function validateAnswer(text, opts = {}) {
   };
 }
 
+// 单一来源的视觉与动效规则提示词片段：由 SVG_POLICY 与字数常量动态生成，供 answer-repair.mjs 与 buildRepairPrompt 共用
+export function formatViewRulesPrompt() {
+  const forbidTags = SVG_POLICY.forbidTags.map((t) => `<${t}>`).join('、');
+  const smilTags = SVG_POLICY.smilTags.map((t) => `<${t}>`).join('、');
+  const smilAttrs = SVG_POLICY.smilAttrs.join('/');
+  const smilAttrNames = SVG_POLICY.allowedAttributeNames.join('/');
+  const dataAnims = SVG_POLICY.allowedDataAnims.join('/');
+  const minSmilDurSec = SVG_POLICY.minSmilDurMs / 1000;
+  const maxSvgKb = Math.round(MAX_SVG_BYTES / 1000);
+  return [
+    `- svg 是完整的 \`<svg viewBox='0 0 宽 高'>…</svg>\`（写 viewBox，不写 width/height），体积小于 ${maxSvgKb}KB，所有标签严格闭合。`,
+    `- 严禁 ${forbidTags}、外部链接（href/xlink:href/url(...) 仅限 #id）和 on* 内联事件属性；颜色写在 style 里，用 var(--ink)、var(--accent) 等配色变量。`,
+    `- 动效（可选）：声明式入场 data-anim/data-motion 仅允许 ${dataAnims}（可配 data-from="left|right|up|down"、data-delay、data-dur、data-focus）；连续动效仅允许受控 SMIL ${smilTags}（单图 ≤ ${SVG_POLICY.maxSmilNodes} 个，dur ≥ ${minSmilDurSec}s），属性仅限 ${smilAttrs}，attributeName 仅限 ${smilAttrNames}，严禁修改 href/xlink:href。`,
+    `- 用位置、包含、箭头和颜色表达结构：移除纯文字卡片框（平铺矩形框），补充关系连线（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的嵌套包含结构；每个标签 \`<text>\` 缩短到 ${MAX_LABEL_UNITS} 字以内（汉字逐字计、英文按词计），整图标签合计不超过 ${MAX_LABEL_TOTAL_UNITS} 字，不写成文字幻灯片。`,
+    `- steps 图：steps 数组 2–7 步，每步有 md 或 say；data-step 写成「2」或「2-3」，data-say 写正整数页码且与 steps 步数一致；话写在图里时每页一句短话包在 \`<g data-say>\` 里（每页不超过 ${MAX_SAY_UNITS_PER_STEP} 字），不堆段落。`,
+    '- 公式写 `$…$`，JSON 里反斜杠写两个；字符串里的双引号要转义（svg 属性用单引号最省事）。',
+  ].join('\n');
+}
+
 // 整段重答用的修复提示词。api/ask 已改成只修出问题的块（answer-repair.mjs），这个留给要整段重答的调用方
 export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt = 1) {
   const errs = arr(validation?.errors);
@@ -1021,12 +1040,7 @@ export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt 
     '\n\n严格要求：\n' +
     '- 只输出完整的 JSON 行（每行一个 JSON 对象），不要代码块，不要道歉或解释。\n' +
     '- 必须包含至少一个合法的 view 块（如 draw 或 steps），严禁退回纯文字回答。\n' +
-    '- SVG 必须有完整 <svg viewBox="...">…</svg>、体积小于 30KB、标签严格闭合；严禁使用 <use>/<set>/<discard>/<mpath>/<style>/<image>/<foreignObject>/<a>/<script>/<iframe>、外部 href/url(...) 引用或任何 on* 内联事件属性。\n' +
-    '- 连续动效仅允许受控 SMIL 标签 <animate> 与 <animateTransform>（单图 ≤ 20 个、dur ≥ 0.2s），仅使用安全属性（attributeName/type/from/to/values/dur/begin/repeatCount/keyTimes/calcMode/fill），且 attributeName 仅限视觉几何与样式属性（如 opacity/transform/stroke-dashoffset/cx/cy/x/y/r/width/height/fill/stroke），严禁修改 href/xlink:href。\n' +
-    '- 声明式动效 data-anim / data-motion 仅允许 draw/slide/scale/rotate/pulse。\n' +
-    '- steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应；话写在图里时每页只写一句短话包在 <g data-say> 里（每页不超过 ' + MAX_SAY_UNITS_PER_STEP + ' 字），不要堆成段落。\n' +
-    '- 严禁使用平铺的纯文字矩形卡片框做文字幻灯片：请移除纯文字卡片框，每个标签 <text> 缩短到 ' + MAX_LABEL_UNITS + ' 字以内（汉字逐字计、英文按词计），整图标签合计不超过 ' + MAX_LABEL_TOTAL_UNITS + ' 字。\n' +
-    '- 必须补充有效的视觉结构编码：至少包含关系连线/箭头（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的层级嵌套 <rect> 包含结构。\n' +
+    formatViewRulesPrompt() + '\n' +
     (snippet ? `\n【你上一次的无效输出（供参考定位问题）】\n${snippet}` : '')
   );
 }
@@ -1056,6 +1070,8 @@ export function appendTelemetry(dir, entry) {
     if (entry[k] != null) record[k] = Math.max(0, Number(entry[k]) || 0);
   }
   if (entry.kept != null) record.kept = !!entry.kept;
+  if (entry.visualDegraded != null) record.visualDegraded = !!entry.visualDegraded;
+  if (entry.degradedReason) record.degradedReason = String(entry.degradedReason);
   try {
     const file = telemetryFilePath(dir);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -1114,6 +1130,7 @@ export function summarizeTelemetry(dir) {
     repairedBlocksTotal: 0,
     droppedBlocksTotal: 0,
     insertedBlocksTotal: 0,
+    visualDegradedTotal: 0,
     avgLatencyMs: 0,
     gates,
     byMode: {},
@@ -1155,6 +1172,7 @@ export function summarizeTelemetry(dir) {
     summary.repairedBlocksTotal += Number(rec.repairedBlocks || 0);
     summary.droppedBlocksTotal += Number(rec.droppedBlocks || 0);
     summary.insertedBlocksTotal += Number(rec.insertedBlocks || 0);
+    if (rec.visualDegraded) summary.visualDegradedTotal++;
     latencySum += Number(rec.latencyMs || 0);
     const m = rec.mode || 'unknown';
     if (!summary.byMode[m]) summary.byMode[m] = { total: 0, passed: 0, failed: 0, repaired: 0 };
