@@ -1417,6 +1417,8 @@ async function gate(req, res) {
     return res.end(), true;
   }
   if (url.pathname === '/_logout') {
+    if (req.method !== 'POST') return json(res, 405, { error: 'method' }), true;
+    if (!ALLOWED_ORIGINS.includes(req.headers.origin)) return json(res, 403, { error: 'origin' }), true;
     res.writeHead(303, { Location: '/_login', 'Set-Cookie': `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${isHttps(req) ? '; Secure' : ''}`, 'Cache-Control': 'no-store' });
     return res.end(), true;
   }
