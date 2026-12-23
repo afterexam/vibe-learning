@@ -1,0 +1,10 @@
+{
+  "learner": "大学生，会一点编程和高中数理，喜欢看图理解，不喜欢大段文字。",
+  "questions": [
+    { "id": "tcp-handshake", "q": "TCP 三次握手为什么是三次，不是两次？", "expect": "有先后的过程：适合 steps（边讲边画）或 flow" },
+    { "id": "gradient-descent", "q": "梯度下降是怎么一步步走到最低点的？学习率太大会怎样？", "expect": "曲线 + 一步步移动的点：draw 或 steps，带公式" },
+    { "id": "self-attention", "q": "Transformer 的自注意力到底在算什么？", "expect": "矩阵/向量关系：draw，可能 formula" },
+    { "id": "git-rebase-merge", "q": "git rebase 和 git merge 有什么区别，提交历史分别会变成什么样？", "expect": "前后对比的提交图：draw 并排或 compare" },
+    { "id": "photosynthesis", "q": "光合作用里光反应和暗反应是怎么接起来的？", "expect": "两个阶段和中间产物的流动：draw / cause / flow" }
+  ]
+}
