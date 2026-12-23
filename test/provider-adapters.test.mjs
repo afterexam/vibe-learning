@@ -25,6 +25,7 @@ const {
   getAdapter,
   listAdapters,
   buildPromptEnvelope,
+  formatTurnsTranscript,
   negotiateImages,
   checkAnswer,
   validateAnswer,
@@ -486,4 +487,11 @@ test('7. vendor/vl-custom-api.js complete() emits incremental onDelta callbacks 
   // Key goes directly to the user-configured provider, never to serve.mjs
   assert.equal(capturedAuth[0].url, 'https://api.example.com/v1/chat/completions');
   assert.equal(capturedAuth[0].auth, 'Bearer sk-browser-only');
+});
+
+test('formatTurnsTranscript safely returns empty string for undefined, null, or empty turns', () => {
+  assert.equal(formatTurnsTranscript(undefined), '');
+  assert.equal(formatTurnsTranscript(null), '');
+  assert.equal(formatTurnsTranscript([]), '');
+  assert.equal(formatTurnsTranscript([{ role: 'user', content: '你好' }]), '你好');
 });

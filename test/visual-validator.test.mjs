@@ -559,3 +559,22 @@ test('check.mjs reports zero SVG geometry errors on valid SVG fixture', () => {
   assert.ok(res.stdout.includes('中等窗口（1143×1000）：没问题'), `Expected medium viewport to pass:\n${res.stdout}`);
   assert.ok(res.stdout.includes('大屏（2048×1100）：没问题'), `Expected large viewport to pass:\n${res.stdout}`);
 });
+
+test('template.html rejects visual_validation_failed without persisting partial blocks and surfaces end.message', () => {
+  const tmpl = fs.readFileSync(path.join(REPO, 'template.html'), 'utf8');
+  assert.match(
+    tmpl,
+    /if \(blocks\.length && code !== 'cancelled' && code !== 'format' && code !== 'custom_format' && code !== 'visual_validation_failed'\) await settle\(p, blocks, true\);/,
+    'catch block must not persist blocks when code === visual_validation_failed',
+  );
+  assert.match(
+    tmpl,
+    /const rejected = end\.error === 'format' \|\| end\.error === 'visual_validation_failed';/,
+    'sample() must treat visual_validation_failed as rejected alongside format',
+  );
+  assert.match(
+    tmpl,
+    /throw fail\(end\.error, \{ text: rejected \? '' : \(end\.text \|\| text\), message: end\.message, userMsg \}\);/,
+    'sample() must clear rejected text and forward userMsg',
+  );
+});

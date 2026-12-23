@@ -2175,7 +2175,7 @@ function normalizeTurns(turns, prompt) {
 }
 // 仅用于不支持结构化多轮消息的传输通道（CLI/单消息桥接）和日志记录
 function formatTurnsTranscript(turns) {
-  if (!turns.length) return '';
+  if (!Array.isArray(turns) || !turns.length) return '';
   if (turns.length === 1) return turns[0].content;
   const [first, ...rest] = turns;
   const last = rest.pop();

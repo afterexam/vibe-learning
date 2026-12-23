@@ -1341,10 +1341,17 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       svg.removeAttribute('width');
       svg.removeAttribute('height');
       svgMath(svg);
+      const seq = ++idSeq;
+      const pre = 'd' + seq + '-';
+      const map = {};
+      svg.querySelectorAll('[id]').forEach((el) => { map[el.id] = pre + el.id; el.id = pre + el.id; });
+      if (Object.keys(map).length) {
+        const fix = (v) => v.replace(/url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/g, (m, id) => (map[id] ? 'url(#' + map[id] + ')' : m)).replace(/^#(.+)$/, (m, id) => (map[id] ? '#' + map[id] : m));
+        svg.querySelectorAll('*').forEach((el) => { for (const a of [...el.attributes]) { const v = fix(a.value); if (v !== a.value) el.setAttribute(a.name, v); } });
+      }
       const fig = svg.closest('.view-fig');
       const cap = fig && fig.querySelector('.vt');
       const label = (fig && fig.getAttribute('aria-label')) || (cap && cap.textContent) || '示意图';
-      const seq = ++idSeq;
       if (window.VLA11y) window.VLA11y.labelSvg(svg, label, 'd' + seq + '-title-');
       else {
         svg.setAttribute('role', 'img');
@@ -1353,13 +1360,6 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         t.textContent = label;
         svg.insertBefore(t, svg.firstChild);
         svg.setAttribute('aria-labelledby', t.id);
-      }
-      const pre = 'd' + seq + '-';
-      const map = {};
-      svg.querySelectorAll('[id]').forEach((el) => { map[el.id] = pre + el.id; el.id = pre + el.id; });
-      if (Object.keys(map).length) {
-        const fix = (v) => v.replace(/url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/g, (m, id) => (map[id] ? 'url(#' + map[id] + ')' : m)).replace(/^#(.+)$/, (m, id) => (map[id] ? '#' + map[id] : m));
-        svg.querySelectorAll('*').forEach((el) => { for (const a of [...el.attributes]) { const v = fix(a.value); if (v !== a.value) el.setAttribute(a.name, v); } });
       }
       if (svg.closest('.st.layer')) enforceSvgMinWidth(svg);
       else fitSvgLayout(svg);
@@ -1830,7 +1830,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     } catch (e) {
       const code = (e && e.code) || 'upstream_error';
       const blocks = toBlocks(parseObjects((e && e.text) || p.text), '');
-      if (blocks.length && code !== 'cancelled' && code !== 'format' && code !== 'custom_format') await settle(p, blocks, true);
+      if (blocks.length && code !== 'cancelled' && code !== 'format' && code !== 'custom_format' && code !== 'visual_validation_failed') await settle(p, blocks, true);
       else {
         dropP();
         if (p.card) S.inputs[t] = question;
@@ -4408,10 +4408,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       } catch { throw fail(aborted() ? 'cancelled' : 'upstream_error', { text }); }
       if (!end) throw fail('upstream_error', { text });
       if (end.error) {
-        const userMsg = (end.error === 'format' || end.error === 'unsupported_image') && end.message
+        const rejected = end.error === 'format' || end.error === 'visual_validation_failed';
+        const userMsg = (rejected || end.error === 'unsupported_image') && end.message
           ? (end.error === 'format' ? '回答格式不对：' + end.message + '。请再问一次。' : end.message)
           : undefined;
-        throw fail(end.error, { text: end.error === 'format' ? '' : (end.text || text), message: end.message, userMsg });
+        throw fail(end.error, { text: rejected ? '' : (end.text || text), message: end.message, userMsg });
       }
       return { text: end.text || text };
     }

@@ -79,3 +79,24 @@ test('static HTML semantics are preserved across home.html, template.html, and a
   assert.match(app, /id="msg" role="status" aria-live="polite" aria-atomic="true"/);
   assert.match(app, /id="bar" role="status" aria-live="polite" aria-atomic="true"/);
 });
+
+test('SVG ID prefixing runs before VLA11y.labelSvg in template.html and home.html without misaligned model labels', () => {
+  const tmpl = fs.readFileSync(path.join(HERE, 'template.html'), 'utf8');
+  const home = fs.readFileSync(path.join(HERE, 'home.html'), 'utf8');
+
+  const fixDrawingsMatch = tmpl.match(/function fixDrawings\(root\) \{[\s\S]*?\n  \}/);
+  assert.ok(fixDrawingsMatch, 'fixDrawings function should exist in template.html');
+  const fixDrawingsSrc = fixDrawingsMatch[0];
+  const tmplPrefixIdx = fixDrawingsSrc.indexOf("svg.querySelectorAll('[id]')");
+  const tmplLabelIdx = fixDrawingsSrc.indexOf('window.VLA11y.labelSvg');
+  assert.ok(tmplPrefixIdx > 0 && tmplLabelIdx > tmplPrefixIdx, 'template.html fixDrawings must prefix [id] before calling VLA11y.labelSvg');
+
+  const fixIdsMatch = home.match(/function fixIds\(root, models\) \{[\s\S]*?\n  \}/);
+  assert.ok(fixIdsMatch, 'fixIds function should exist in home.html');
+  const fixIdsSrc = fixIdsMatch[0];
+  assert.match(fixIdsSrc, /root\.querySelectorAll\('\.dw'\)\.forEach\(\(dw, k\) =>/, 'home.html fixIds must iterate .dw containers to stay aligned with models[k]');
+  const homePrefixIdx = fixIdsSrc.indexOf("svg.querySelectorAll('[id]')");
+  const homeLabelIdx = fixIdsSrc.indexOf('window.VLA11y.labelSvg');
+  assert.ok(homePrefixIdx > 0 && homeLabelIdx > homePrefixIdx, 'home.html fixIds must prefix [id] before calling VLA11y.labelSvg');
+  assert.doesNotMatch(fixIdsSrc, /if \(!Object\.keys\(map\)\.length\) return;/, 'home.html fixIds must not return early before labeling SVGs without [id]');
+});
