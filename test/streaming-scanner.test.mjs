@@ -246,7 +246,7 @@ process.stdin.on('end', async () => {
     }
 
     chromeProc = spawn(CHROME, [
-      '--headless=new', '--no-sandbox', '--disable-gpu',
+      '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
       `--remote-debugging-port=${CDP_PORT}`,
       `--user-data-dir=${CHROME_PROF}`,
       '--window-size=1280,900',
@@ -254,11 +254,26 @@ process.stdin.on('end', async () => {
     ], { stdio: 'ignore' });
 
     let tabs;
-    for (let i = 0; i < 50; i++) {
-      try { tabs = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json`)).json(); if (tabs.length) break; } catch {}
-      await sleep(150);
+    let lastErr;
+    for (let i = 0; i < 150; i++) {
+      try {
+        tabs = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json`)).json();
+        if (Array.isArray(tabs) && tabs.some((t) => t.type === 'page' && t.webSocketDebuggerUrl)) break;
+      } catch (e) {
+        lastErr = e;
+      }
+      await sleep(200);
     }
-    ws = new WebSocket(tabs.find((t) => t.type === 'page').webSocketDebuggerUrl);
+    const pageTarget = Array.isArray(tabs)
+      ? tabs.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)
+      : null;
+    if (!pageTarget) {
+      throw new Error(
+        `Chrome CDP page target not ready on port ${CDP_PORT} after 30s`
+        + ` (exitCode=${chromeProc.exitCode}, tabs=${JSON.stringify(tabs)}, lastErr=${lastErr?.message || lastErr || 'none'})`
+      );
+    }
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
     await new Promise((r) => ws.addEventListener('open', r));
     let cid = 0;
     const pend = new Map();

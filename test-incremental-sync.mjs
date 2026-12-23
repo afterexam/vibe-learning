@@ -259,7 +259,7 @@ try {
   assert(CHROME, '找不到 Chrome，无法跑浏览器端到端验证');
   const cdpPort = 9344;
   chromeProc = spawn(CHROME, [
-    '--headless=new', '--no-sandbox', '--disable-gpu',
+    '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
     `--remote-debugging-port=${cdpPort}`,
     `--user-data-dir=${CHROME_PROF}`,
     '--window-size=1500,900',
@@ -267,11 +267,26 @@ try {
   ], { stdio: 'ignore' });
 
   let tabs;
-  for (let i = 0; i < 50; i++) {
-    try { tabs = await (await fetch(`http://127.0.0.1:${cdpPort}/json`)).json(); if (tabs.length) break; } catch {}
-    await sleep(150);
+  let lastErr;
+  for (let i = 0; i < 150; i++) {
+    try {
+      tabs = await (await fetch(`http://127.0.0.1:${cdpPort}/json`)).json();
+      if (Array.isArray(tabs) && tabs.some((t) => t.type === 'page' && t.webSocketDebuggerUrl)) break;
+    } catch (e) {
+      lastErr = e;
+    }
+    await sleep(200);
   }
-  ws = new WebSocket(tabs.find((t) => t.type === 'page').webSocketDebuggerUrl);
+  const pageTarget = Array.isArray(tabs)
+    ? tabs.find((t) => t.type === 'page' && t.webSocketDebuggerUrl)
+    : null;
+  if (!pageTarget) {
+    throw new Error(
+      `Chrome CDP page target not ready on port ${cdpPort} after 30s`
+      + ` (exitCode=${chromeProc.exitCode}, tabs=${JSON.stringify(tabs)}, lastErr=${lastErr?.message || lastErr || 'none'})`
+    );
+  }
+  ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
   await new Promise((r) => ws.addEventListener('open', r));
   let cid = 0;
   const pend = new Map();
