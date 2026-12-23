@@ -62,11 +62,11 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 
 **强烈建议用专门给 CI 的、额度很低的测试 key**，不要用线上服务（vl.aibqh.tech）正在用的 key：一次完整评测 5 道题，每题一次回答，加上页面起标题的小请求；Stitch Loop 那类自动 PR 每次推送都会触发（每次都要人批准，见下）。key 泄露或用超了，删掉这一个就行，不影响线上。
 
-## 建 environment `live-eval`（带必需审批人）
+## 建 environment `live-eval`
 
 1. 仓库 → Settings → Environments → New environment，名字填 `live-eval`。
-2. 勾 **Required reviewers**，加你自己（afterexam）。这样每次评测开始前都会停在「Waiting for review」，你点 Approve 才会拿到密钥。**不要**勾 Prevent self-review，否则你自己手动触发的运行你自己批不了。
-3. **Deployment branches and tags**：可以选 Selected branches，留 `main` 和你允许跑评测的分支；PR 触发的运行用的是 PR 的合并引用，选「No restriction」最省事，靠审批人把关。
+2. **不要**勾 Required reviewers：Stitch Loop 的 PR（google-labs-stitch[bot]、stitch/* 分支）是白名单，开 PR 和每次 push 都自动跑，没人审批。代价是同仓库任何分支都能改工作流读到 Key，所以只放专用、低额度的测试 Key。fork 来的 PR 永远拿不到 Key。
+3. **Deployment branches and tags** 选 No restriction：PR 触发的运行用的是 refs/pull/N/merge，按分支限制会把 PR 全挡掉。
 4. 在这个 environment 里加上面的 secrets（Environment secrets → Add secret），模型名加在 Environment variables 里。
 5. 仓库 → Issues → Labels 里建一个标签 `live-eval`。
 
