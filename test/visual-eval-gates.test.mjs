@@ -1,0 +1,373 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  EXPECTED_CHECK_VIEWPORTS,
+  analyzeVisual,
+  parseCheckResult,
+  runCheck,
+  score,
+  summaryMd,
+  checkDryRunGate,
+  findChrome,
+} from '../eval/visual-eval.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO = path.resolve(HERE, '..');
+const VISUAL_EVAL = path.join(REPO, 'eval', 'visual-eval.mjs');
+const CHROME = findChrome(process.env);
+
+function makeHealthyResult(overrides = {}) {
+  return {
+    id: 'sample-q',
+    q: '测试问题',
+    answered: true,
+    seconds: 5,
+    status: '',
+    views: 2,
+    kinds: ['draw', 'steps'],
+    format: { errors: [], warnings: [] },
+    visual: {
+      ok: true,
+      failedGates: [],
+      errors: [],
+      gates: {
+        json_format: true,
+        view_required: true,
+        svg_root_and_viewbox: true,
+        svg_size_limit: true,
+        svg_balanced_tags: true,
+        svg_forbidden_tags: true,
+        svg_step_parity: true,
+        svg_text_density: true,
+      },
+    },
+    svg: { count: 2, rendered: 2, primitives: 5, invalid: 0, errors: [] },
+    layout: {
+      overlaps: 0,
+      outside: 0,
+      tooWide: 0,
+      renderedSvgs: 2,
+      primitives: 5,
+      fallbackHints: 0,
+      figs: [
+        { i: 0, kind: 'draw', width: 700, tooWide: false, svgs: 1, primitives: 3, fallbackHints: 0, texts: 4, overlaps: 0, outside: 0 },
+        { i: 1, kind: 'steps', width: 700, tooWide: false, svgs: 1, primitives: 2, fallbackHints: 0, texts: 5, overlaps: 0, outside: 0 },
+      ],
+    },
+    anim: { stepsViews: 1, dataStep: 2, dataSay: 3, smil: 0, any: true },
+    check: { exit: 0, failed: false, error: '', viewports: [...EXPECTED_CHECK_VIEWPORTS], issues: 0, newIssues: [] },
+    pageErrors: [],
+    screens: [],
+    ...overrides,
+  };
+}
+
+function makeTextWallBlocks() {
+  // 构造触发 visual-validator.mjs svg_text_density 门禁的文字墙卡片 SVG
+  const longLines = Array.from({ length: 8 }, (_, i) =>
+    `<text x="30" y="${45 + i * 28}" font-size="14">这是一段用来测试文字墙卡片密度的超长说明段落第${i + 1}条包含很多文字内容用来触发密度阈值</text>`
+  ).join('');
+  return [
+    { t: 'text', md: '下面是一张堆满文字的卡片图。' },
+    {
+      t: 'view',
+      kind: 'draw',
+      title: '文字墙卡片',
+      alt: '全是文字的卡片',
+      svg: `<svg viewBox="0 0 720 300"><rect x="10" y="10" width="700" height="280" rx="8" fill="#fff" stroke="#ccc"/>${longLines}</svg>`,
+    },
+  ];
+}
+
+function runVisualEval(args, envExtra = {}) {
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [VISUAL_EVAL, ...args],
+      { env: { ...process.env, ...(CHROME ? { CHROME } : {}), ...envExtra }, timeout: 180000, maxBuffer: 16 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        resolve({
+          exit: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
+          stdout: String(stdout || ''),
+          stderr: String(stderr || ''),
+        });
+      }
+    );
+  });
+}
+
+test('score(): healthy structured diagram scores 100', () => {
+  const r = makeHealthyResult();
+  assert.equal(score(r), 100);
+  assert.deepEqual(checkDryRunGate([r], { failed: false, issues: [] }), []);
+});
+
+test('score(): pure text answer gets 0 for layout and SVG and penalizes view_required', () => {
+  const blocks = [{ t: 'text', md: '纯文字回答，没有任何可视化图表。' }];
+  const visual = analyzeVisual(blocks);
+  assert.equal(visual.ok, false);
+  assert.ok(visual.failedGates.includes('view_required'));
+
+  const r = makeHealthyResult({
+    views: 0,
+    kinds: [],
+    visual,
+    svg: { count: 0, rendered: 0, primitives: 0, invalid: 0, errors: [] },
+    layout: { overlaps: 0, outside: 0, tooWide: 0, renderedSvgs: 0, primitives: 0, fallbackHints: 0, figs: [] },
+    anim: { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 0, any: false },
+  });
+  // 格式分因 view_required 扣 20（剩 10），views/svg/layout/anim 全为 0，check 正常 +5 => 15（远低于旧版 60）
+  assert.equal(score(r), 15);
+});
+
+test('score(): empty SVG or sanitized-to-empty SVG gets 0 for SVG and layout', () => {
+  const emptySvg = makeHealthyResult({
+    views: 1,
+    kinds: ['draw'],
+    svg: { count: 1, rendered: 1, primitives: 0, invalid: 0, errors: [] },
+    layout: {
+      overlaps: 0,
+      outside: 0,
+      tooWide: 0,
+      renderedSvgs: 1,
+      primitives: 0,
+      fallbackHints: 0,
+      figs: [{ i: 0, kind: 'draw', width: 700, tooWide: false, svgs: 1, primitives: 0, fallbackHints: 0, texts: 0, overlaps: 0, outside: 0 }],
+    },
+    anim: { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 0, any: false },
+  });
+  // SVG (15) = 0, Layout (25) = 0 => 30 + 15 + 0 + 0 + 0 + 5 = 50（不再是旧版 90）
+  assert.equal(score(emptySvg), 50);
+
+  const sanitizedEmpty = makeHealthyResult({
+    views: 1,
+    kinds: ['draw'],
+    svg: { count: 1, rendered: 0, primitives: 0, invalid: 0, errors: [] },
+    layout: {
+      overlaps: 0,
+      outside: 0,
+      tooWide: 0,
+      renderedSvgs: 0,
+      primitives: 0,
+      fallbackHints: 1,
+      figs: [{ i: 0, kind: 'draw', width: 700, tooWide: false, svgs: 0, primitives: 0, fallbackHints: 1, texts: 0, overlaps: 0, outside: 0 }],
+    },
+    anim: { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 0, any: false },
+  });
+  assert.equal(score(sanitizedEmpty), 50);
+});
+
+test('score() & summaryMd(): text-wall card SVG fails svg_text_density gate and deducts score', () => {
+  const blocks = makeTextWallBlocks();
+  const visual = analyzeVisual(blocks);
+  assert.equal(visual.ok, false);
+  assert.ok(visual.failedGates.includes('svg_text_density'));
+
+  const r = makeHealthyResult({ visual });
+  r.score = score(r);
+  assert.equal(r.score, 85); // 100 - 15 (svg_text_density)
+
+  const md = summaryMd({
+    dryRun: false,
+    mode: 'deep',
+    model: 'test',
+    commit: 'abc1234',
+    finishedAt: '2026-01-01T00:00:00Z',
+    baseline: { exit: 0, failed: false, issues: [] },
+    results: [r],
+  });
+  assert.match(md, /❌ svg_text_density/);
+  assert.match(md, /视觉门禁（svg_text_density）/);
+});
+
+test('score() & summaryMd(): check.mjs failure withholds +5 bonus and displays failure instead of 0', () => {
+  const r = makeHealthyResult({
+    check: {
+      exit: 2,
+      failed: true,
+      error: 'check.mjs 异常退出（exit 2）；找不到 Chrome',
+      viewports: [],
+      issues: 0,
+      newIssues: [],
+    },
+  });
+  r.score = score(r);
+  assert.equal(r.score, 95); // 不发放 check.mjs +5 分
+
+  const md = summaryMd({
+    dryRun: false,
+    mode: 'deep',
+    model: 'test',
+    commit: 'abc1234',
+    finishedAt: '2026-01-01T00:00:00Z',
+    baseline: { exit: 2, failed: true, error: '找不到 Chrome', issues: [] },
+    results: [r],
+  });
+  assert.match(md, /❌ 失败（exit 2）/);
+  assert.match(md, /基线 check\.mjs 失败/);
+  assert.doesNotMatch(md, /\| 0 \| 0 \| 0 \| \*\*95\*\* \|/);
+});
+
+test('score() & checkDryRunGate(): pageErrors deducts score and fails dry-run gate', () => {
+  const r = makeHealthyResult({
+    pageErrors: ['TypeError: Cannot read properties of undefined'],
+  });
+  assert.equal(score(r), 95);
+
+  const rMany = makeHealthyResult({
+    pageErrors: ['e1', 'e2', 'e3', 'e4', 'e5'],
+  });
+  assert.equal(score(rMany), 80); // 封顶扣 20
+
+  const failures = checkDryRunGate([r], { failed: false, issues: [] });
+  assert.equal(failures.length, 1);
+  assert.match(failures[0], /页面报错\(1\)/);
+});
+
+test('parseCheckResult(): handles healthy exit 0, CI known mobile baseline exit 1, and exit 2 failures', () => {
+  const fourOk = [
+    '宽屏（1500×900）：没问题。',
+    '中等窗口（1143×1000）：没问题。',
+    '大屏（2048×1100）：没问题。',
+    '手机（390×844）：没问题。',
+  ].join('\n');
+  const okRes = parseCheckResult({ exit: 0, stdout: fourOk, stderr: '' });
+  assert.equal(okRes.failed, false);
+  assert.equal(okRes.viewports.length, 4);
+  assert.equal(okRes.issues.length, 0);
+
+  // CI 手机视口已知基线问题：exit 1 且 4 个视口都跑完、stderr 只有常规提醒 -> 不算检查器失败
+  const ciBaselineOut = [
+    '宽屏（1500×900）：没问题。',
+    '中等窗口（1143×1000）：没问题。',
+    '大屏（2048×1100）：没问题。',
+    '手机（390×844）：2 处问题',
+    '- [备注] 已知手机端问题 1',
+    '- [备注] 已知手机端问题 2',
+  ].join('\n');
+  const ciRes = parseCheckResult({
+    exit: 1,
+    stdout: ciBaselineOut,
+    stderr: '提醒：没有 scope\n视觉校验提醒（q1）：仅提示',
+  });
+  assert.equal(ciRes.failed, false);
+  assert.equal(ciRes.viewports.length, 4);
+  assert.equal(ciRes.issues.length, 2);
+
+  // exit 2 检查器故障 -> fail-closed
+  const failExit2 = parseCheckResult({
+    exit: 2,
+    stdout: '',
+    stderr: '格式有问题：\n- 缺 learner',
+  });
+  assert.equal(failExit2.failed, true);
+  assert.match(failExit2.error, /exit 2/);
+  assert.match(failExit2.error, /格式有问题/);
+
+  // 即使 exit 1，缺少视口输出（例如 Chrome 崩溃或缺失 #vl-check）也必须判定为失败
+  const missingViewport = parseCheckResult({
+    exit: 1,
+    stdout: '宽屏（1500×900）：没问题。\n中等窗口（1143×1000）：没问题。\n大屏（2048×1100）：没问题。\n',
+    stderr: '手机：没拿到检查结果，页面可能没加载完。',
+  });
+  assert.equal(missingViewport.failed, true);
+  assert.deepEqual(missingViewport.missingViewports, ['手机']);
+
+  // 超时被杀 -> fail-closed
+  const killedRes = parseCheckResult({ exit: 1, killed: true, signal: 'SIGTERM', stdout: fourOk, stderr: '' });
+  assert.equal(killedRes.failed, true);
+});
+
+test('check.mjs integration: checkTopic failure and missing Chrome exit with code 2 and runCheck marks failed=true', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-check-fail-'));
+  try {
+    // 1. 损坏的 topic.json（触发 checkTopic 报错）
+    const badTopic = path.join(tmp, 'bad-topic');
+    fs.mkdirSync(badTopic, { recursive: true });
+    fs.writeFileSync(path.join(badTopic, 'topic.json'), JSON.stringify({ slug: 'bad-topic' }));
+
+    const resTopic = await runCheck(badTopic);
+    assert.equal(resTopic.exit, 2);
+    assert.equal(resTopic.failed, true);
+    assert.match(resTopic.stderr, /格式有问题/);
+
+    // 2. 合法 topic.json 但 Chrome 不可用
+    const okTopic = path.join(tmp, 'ok-topic');
+    fs.mkdirSync(path.join(okTopic, 'data', 'qa'), { recursive: true });
+    fs.writeFileSync(path.join(okTopic, 'topic.json'), JSON.stringify({
+      schema: 2,
+      slug: 'ok-topic',
+      title: '测试',
+      scope: '测试',
+      learner: '测试者',
+      brief: '测试',
+      starters: ['测试'],
+      createdAt: '2026-01-01T00:00:00Z',
+    }));
+
+    const resNoChrome = await runCheck(okTopic, { chrome: '/nonexistent/chrome-binary-for-test' });
+    assert.equal(resNoChrome.exit, 2);
+    assert.equal(resNoChrome.failed, true);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('E2E dry-run fixtures: pure text, empty SVG, and text-wall SVG are all penalized accurately', { skip: !CHROME }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-eval-e2e-'));
+  try {
+    // 1. 纯文字回答
+    const textFix = path.join(tmp, 'pure-text.txt');
+    const textOut = path.join(tmp, 'out-text');
+    fs.writeFileSync(textFix, '{"t":"text","md":"三次握手就是客户端和服务器互相确认能收能发。"}\n');
+    const textRun = await runVisualEval(['--dry-run', '--limit', '1', '--fixture', textFix, '--out', textOut]);
+    assert.equal(textRun.exit, 0, `pure-text run failed: ${textRun.stderr}`);
+    const textRes = JSON.parse(fs.readFileSync(path.join(textOut, 'results.json'), 'utf8'));
+    const rText = textRes.results[0];
+    assert.equal(rText.answered, true);
+    assert.equal(rText.views, 0);
+    assert.equal(rText.svg.rendered, 0);
+    assert.equal(rText.svg.primitives, 0);
+    assert.equal(rText.visual.ok, false);
+    assert.ok(rText.visual.failedGates.includes('view_required'));
+    assert.ok(rText.score <= 15, `pure text score should be <= 15, got ${rText.score}`);
+
+    // 2. 空 SVG 回答
+    const emptyFix = path.join(tmp, 'empty-svg.txt');
+    const emptyOut = path.join(tmp, 'out-empty');
+    fs.writeFileSync(emptyFix, [
+      '{"t":"text","md":"看下面的空图。"}',
+      '{"t":"view","kind":"draw","title":"空画布","alt":"空图","svg":"<svg viewBox=\\"0 0 720 200\\"></svg>"}',
+    ].join('\n') + '\n');
+    const emptyRun = await runVisualEval(['--dry-run', '--limit', '1', '--fixture', emptyFix, '--out', emptyOut]);
+    assert.equal(emptyRun.exit, 0, `empty-svg run failed: ${emptyRun.stderr}`);
+    const emptyRes = JSON.parse(fs.readFileSync(path.join(emptyOut, 'results.json'), 'utf8'));
+    const rEmpty = emptyRes.results[0];
+    assert.equal(rEmpty.answered, true);
+    assert.equal(rEmpty.svg.primitives, 0);
+    assert.equal(rEmpty.layout.primitives, 0);
+    assert.ok(rEmpty.score <= 50, `empty SVG score should be <= 50 (SVG=0, layout=0), got ${rEmpty.score}`);
+
+    // 3. 文字墙卡片 SVG 回答
+    const wallFix = path.join(tmp, 'text-wall.txt');
+    const wallOut = path.join(tmp, 'out-wall');
+    fs.writeFileSync(wallFix, makeTextWallBlocks().map((b) => JSON.stringify(b)).join('\n') + '\n');
+    const wallRun = await runVisualEval(['--dry-run', '--limit', '1', '--fixture', wallFix, '--out', wallOut]);
+    assert.equal(wallRun.exit, 0, `text-wall run failed: ${wallRun.stderr}`);
+    const wallRes = JSON.parse(fs.readFileSync(path.join(wallOut, 'results.json'), 'utf8'));
+    const rWall = wallRes.results[0];
+    assert.equal(rWall.answered, true);
+    assert.equal(rWall.visual.ok, false);
+    assert.ok(rWall.visual.failedGates.includes('svg_text_density'));
+    assert.ok(rWall.score < 100, `text-wall SVG score should be < 100, got ${rWall.score}`);
+    const wallMd = fs.readFileSync(path.join(wallOut, 'summary.md'), 'utf8');
+    assert.match(wallMd, /svg_text_density/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

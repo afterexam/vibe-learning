@@ -18,7 +18,7 @@ import readline from 'node:readline';
 import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { HERE, SLUG, embed, renderTopic, codeRev, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
+import { HERE, SLUG, embed, renderTopic, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
 import { SVG_POLICY, createGateMap, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, summarizeTelemetry } from './visual-validator.mjs';
 import { repairAnswer } from './answer-repair.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, reportFeedback, crumb, inRequest, routeOf, count, head, tail, hostOf } from './sentry.mjs';
@@ -194,7 +194,8 @@ async function handle(req, res) {
 
   const slug = parts[0];
   const dir = path.join(ROOT, slug);
-  if (!SLUG.test(slug) || !fs.existsSync(path.join(dir, 'topic.json'))) return json(res, 404, { error: 'not_found' });
+  if (!SLUG.test(slug)) return json(res, 404, { error: 'not_found' });
+  try { await fsp.access(path.join(dir, 'topic.json')); } catch { return json(res, 404, { error: 'not_found' }); }
   if (parts.length === 1) {
     if (!url.pathname.endsWith('/')) {
       res.writeHead(302, { Location: '/' + slug + '/' + url.search });
@@ -212,7 +213,7 @@ async function handle(req, res) {
   const p = url.searchParams;
   switch (`${req.method} ${parts[2]}`) {
     case 'GET rev':
-      return json(res, 200, rev(dir, p));
+      return json(res, 200, await revAsync(dir, p));
     case 'POST upload':
       return saveUpload(req, res, dir);
     case 'POST cancel':
@@ -299,7 +300,7 @@ async function handle(req, res) {
       return json(res, 200, { ok: true, recorded: !!rec });
     }
     case 'GET files':
-      return json(res, 200, { files: listFiles(dir) });
+      return json(res, 200, { files: await listFilesAsync(dir) });
     case 'GET file': {
       const f = filePath(dir, p.get('name'));
       if (!f || !fs.existsSync(f)) return json(res, 404, { error: 'not_found' });
@@ -322,6 +323,7 @@ function markTopicDirty(slug) {
   if (!slug || !SLUG.test(slug)) return;
   HOME_DIRTY.add(slug);
   homeMutationGen++;
+  invalidateRevCache(path.join(ROOT, slug));
 }
 function markTopicDirtyForPath(filePath) {
   const rel = path.relative(ROOT, filePath);
@@ -329,6 +331,7 @@ function markTopicDirtyForPath(filePath) {
   const segs = rel.split(path.sep);
   if (!SLUG.test(segs[0])) return;
   if (segs[1] === 'topic.json' || (segs[1] === 'data' && segs[2] === 'qa')) markTopicDirty(segs[0]);
+  else if (segs[1] === 'files') invalidateRevCache(path.join(ROOT, segs[0]));
 }
 async function homeMapLimit(items, limit, fn) {
   const out = new Array(items.length);
@@ -1255,34 +1258,42 @@ function listCol(data, col, orderBy) {
 }
 
 // ---------- 资料：files/ 下 AI 存的东西 ----------
-function listFiles(dir) {
+const REV_STAT_CONCURRENCY = 12;
+const REV_FILE_LIMIT = 300;
+async function listFilesAsync(dir, { sort = true } = {}) {
   const base = path.join(dir, 'files');
   let realBase;
   try {
-    const realDir = fs.realpathSync(dir);
-    realBase = fs.realpathSync(base);
+    const [realDir, rb] = await Promise.all([fsp.realpath(dir), fsp.realpath(base)]);
+    realBase = rb;
     if (!realBase.startsWith(realDir + path.sep)) return [];
   } catch {
     return [];
   }
-  const out = [];
-  const walk = (d, rel) => {
+  const entries = [];
+  const walk = async (d, rel) => {
+    if (entries.length >= REV_FILE_LIMIT) return;
     let names = [];
-    try { names = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    try { names = await fsp.readdir(d, { withFileTypes: true }); } catch { return; }
     for (const e of names) {
-      if (e.name.startsWith('.') || e.isSymbolicLink() || out.length >= 300) continue;
+      if (entries.length >= REV_FILE_LIMIT) break;
+      if (e.name.startsWith('.') || e.isSymbolicLink()) continue;
       const r = rel ? rel + '/' + e.name : e.name;
-      if (e.isDirectory()) walk(path.join(d, e.name), r);
-      else if (e.isFile()) {
-        try {
-          const st = fs.statSync(path.join(d, e.name));
-          out.push({ name: r, size: st.size, mtime: st.mtimeMs });
-        } catch { /* skip unreadable/vanished entry */ }
-      }
+      if (e.isDirectory()) await walk(path.join(d, e.name), r);
+      else if (e.isFile()) entries.push({ full: path.join(d, e.name), name: r });
     }
   };
-  walk(realBase, '');
-  return out.sort((a, b) => b.mtime - a.mtime);
+  await walk(realBase, '');
+  const statted = await homeMapLimit(entries, REV_STAT_CONCURRENCY, async ({ full, name }) => {
+    try {
+      const st = await fsp.stat(full);
+      return { name, size: st.size, mtime: st.mtimeMs };
+    } catch {
+      return null; /* skip unreadable/vanished entry */
+    }
+  });
+  const out = statted.filter(Boolean);
+  return sort ? out.sort((a, b) => b.mtime - a.mtime) : out;
 }
 
 function filePath(dir, name) {
@@ -1446,7 +1457,7 @@ function readRaw(req, max) {
 const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function loginPage(res, code, err, next) {
   const themeCss = fs.readFileSync(path.join(HERE, 'vendor', 'vl-theme.css'), 'utf8').replace(/<\/style/gi, '<\\/style');
-  res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY' });
+  res.writeHead(code, htmlHeaders({ csp: LOGIN_CSP, xFrameOptions: 'DENY' }));
   res.end(`<!DOCTYPE html>
 <html lang="zh-CN">
 <title>Vibe Learning</title>
@@ -1624,11 +1635,98 @@ function parseLiveOffsets(raw) {
   return out;
 }
 
-// 页面每两秒问一次：页面代码、项目本身（topic.json）、每份问答、资料目录各自的变化。变了的才重新取
-function rev(dir, params) {
-  const mtime = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
-  const files = listFiles(dir);
-  const out = { page: codeRev(), topic: mtime(path.join(dir, 'topic.json')), files: files.length + ':' + (files[0]?.mtime ?? 0), docs: {}, modes: availableModes() };
+// 页面每两秒问一次：页面代码、项目本身（topic.json）、每份问答、资料目录各自的变化。变了的才重新取。
+// 按项目目录合并并发扫描并做短 TTL 快照缓存；服务端写入通过 markTopicDirty/markTopicDirtyForPath 立即失效，
+// lives/live 始终绕过缓存逐请求实时计算。
+const REV_TTL_MS = 750;
+const REV_CACHE = new Map(); // resolved dir -> { snap, expiresAt, gen }
+const REV_INFLIGHT = new Map(); // resolved dir -> Promise<{ snap, gen }>
+const REV_GEN = new Map(); // resolved dir -> number
+
+function invalidateRevCache(dir) {
+  if (!dir) return;
+  const key = path.resolve(dir);
+  REV_GEN.set(key, (REV_GEN.get(key) || 0) + 1);
+  REV_CACHE.delete(key);
+}
+
+async function scanColDocsAsync(dir) {
+  const docs = {};
+  for (const col of COLS) {
+    const colDir = path.join(dir, 'data', col);
+    let names = [];
+    try { names = await fsp.readdir(colDir); } catch { continue; }
+    const jsonNames = names.filter((n) => n.endsWith('.json'));
+    const mtimes = await homeMapLimit(jsonNames, REV_STAT_CONCURRENCY, async (n) => {
+      try { return (await fsp.stat(path.join(colDir, n))).mtimeMs; } catch { return 0; }
+    });
+    for (let i = 0; i < jsonNames.length; i++) {
+      docs[col + '/' + jsonNames[i].slice(0, -5)] = mtimes[i];
+    }
+  }
+  return docs;
+}
+
+async function scanRevDisk(dir) {
+  const [page, topic, files, docs, modes] = await Promise.all([
+    codeRevAsync(),
+    fsp.stat(path.join(dir, 'topic.json')).then((st) => st.mtimeMs, () => 0),
+    listFilesAsync(dir, { sort: false }),
+    scanColDocsAsync(dir),
+    availableModesAsync(),
+  ]);
+  let maxMtime = files.length ? files[0].mtime : 0;
+  for (let i = 1; i < files.length; i++) {
+    if (files[i].mtime > maxMtime) maxMtime = files[i].mtime;
+  }
+  return {
+    page,
+    topic,
+    files: files.length + ':' + maxMtime,
+    docs,
+    modes,
+  };
+}
+
+async function getRevSnapshot(dir) {
+  const key = path.resolve(dir);
+  const wantGen = REV_GEN.get(key) || 0;
+  const now = Date.now();
+  const cached = REV_CACHE.get(key);
+  if (cached && cached.gen === wantGen && cached.expiresAt > now) {
+    return cached.snap;
+  }
+  const startScan = () => {
+    const startGen = REV_GEN.get(key) || 0;
+    const p = scanRevDisk(dir)
+      .then((snap) => {
+        if ((REV_GEN.get(key) || 0) === startGen) {
+          REV_CACHE.set(key, { snap, expiresAt: Date.now() + REV_TTL_MS, gen: startGen });
+        }
+        return { snap, gen: startGen };
+      })
+      .finally(() => {
+        if (REV_INFLIGHT.get(key) === p) REV_INFLIGHT.delete(key);
+      });
+    REV_INFLIGHT.set(key, p);
+    return p;
+  };
+  let res = await (REV_INFLIGHT.get(key) || startScan());
+  if (res.gen < wantGen) {
+    res = await (REV_INFLIGHT.get(key) || startScan());
+  }
+  return res.snap;
+}
+
+async function revAsync(dir, params) {
+  const snap = await getRevSnapshot(dir);
+  const out = {
+    page: snap.page,
+    topic: snap.topic,
+    files: snap.files,
+    docs: snap.docs,
+    modes: snap.modes,
+  };
   const exclude = new Set(String(params?.get('excludeLive') || '').split(',').filter(Boolean));
   const offsets = parseLiveOffsets(params?.get('liveOffsets'));
   const Ls = [...(LIVE_BY_DIR.get(dir)?.values() || [])].map((L) => {
@@ -1645,11 +1743,6 @@ function rev(dir, params) {
     return base;
   });
   if (Ls.length) { out.lives = Ls; out.live = Ls[0]; }
-  for (const col of COLS) {
-    let names = [];
-    try { names = fs.readdirSync(path.join(dir, 'data', col)); } catch { continue; }
-    for (const n of names) if (n.endsWith('.json')) out.docs[col + '/' + n.slice(0, -5)] = mtime(path.join(dir, 'data', col, n));
-  }
   return out;
 }
 
@@ -2555,16 +2648,13 @@ function availableModes() {
   return ms;
 }
 async function availableModesAsync() {
-  let s = {};
-  try { const parsed = JSON.parse(await fsp.readFile(path.join(ROOT, 'settings.json'), 'utf8')); if (parsed && typeof parsed === 'object') s = parsed; } catch { /* 没有 */ }
-  const want = String(process.env.VIBE_LEARNING_AGENT || s.agent || '').toLowerCase();
-  let kind;
-  if (want === 'app' || want === 'antigravity-app') kind = 'app';
-  else if (want === 'agy' || want === 'antigravity') kind = 'agy';
-  else if (want === 'claude') kind = 'claude';
-  else if (want === 'openai' || want === 'api') kind = 'openai';
-  else kind = agentKind();
-  if (kind !== 'openai') return ['deep'];
+  let want = String(process.env.VIBE_LEARNING_AGENT || '').toLowerCase();
+  if (!want) {
+    let s = {};
+    try { const parsed = JSON.parse(await fsp.readFile(path.join(ROOT, 'settings.json'), 'utf8')); if (parsed && typeof parsed === 'object') s = parsed; } catch { /* 没有 */ }
+    want = String(s.agent || '').toLowerCase();
+  }
+  if (want !== 'openai' && want !== 'api') return ['deep'];
   const ms = ['deep'];
   if (process.env.VIBE_LEARNING_FAST_KEY) ms.push('fast');
   const wk = process.env.VIBE_LEARNING_WAJO_KEY
@@ -2934,9 +3024,69 @@ function json(res, code, v) {
   res.end(JSON.stringify(v));
 }
 
-function html(res, body) {
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-  res.end(body);
+const LOGIN_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+// Antigravity 2.0 本机 MCP Apps 面板（antigravity/app.html）嵌着学习页：只在非公开、无密码门的本机模式放行受控白名单
+const APP_FRAME_ANCESTORS = ['http://127.0.0.1:*', 'http://localhost:*', 'vscode-webview:', 'antigravity:'];
+const FRAME_SCHEME = /^(?!https?:$)[a-z][a-z0-9+.-]*:$/i;
+const FRAME_ORIGIN = /^https?:\/\/(?:\[[0-9a-f:]+\]|[A-Za-z0-9.-]+)(?::(?:\d+|\*))?$/i;
+
+function parseFrameAncestors(raw) {
+  const out = [];
+  for (const part of String(raw || '').trim().split(/\s+/)) {
+    if (!part) continue;
+    if (FRAME_SCHEME.test(part) || FRAME_ORIGIN.test(part)) {
+      if (!out.includes(part)) out.push(part);
+    }
+  }
+  return out;
 }
 
-export { checkAnswer, stripSvgProlog, repairJson };
+function hasPasswordGate() {
+  return Boolean(String(process.env.VIBE_LEARNING_PASSWORD_HASH || '').trim() || fs.existsSync(PW_FILE));
+}
+
+function framePolicy() {
+  // 公网暴露或启用密码门时强制同源防嵌套，不允许通过配置放宽
+  if (PUBLIC_HOST || hasPasswordGate()) return { frameAncestors: "'self'", xFrameOptions: 'SAMEORIGIN' };
+  const extra = parseFrameAncestors(process.env.VIBE_LEARNING_FRAME_ANCESTORS);
+  if (extra.length) return { frameAncestors: ["'self'", ...extra].join(' '), xFrameOptions: null };
+  if (agentKind() === 'app') return { frameAncestors: ["'self'", ...APP_FRAME_ANCESTORS].join(' '), xFrameOptions: null };
+  return { frameAncestors: "'self'", xFrameOptions: 'SAMEORIGIN' };
+}
+
+function buildPageCsp(nonce, frameAncestors) {
+  return [
+    "default-src 'self'",
+    `script-src 'self' 'nonce-${nonce}'`,
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    "connect-src 'self' https: http:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    `frame-ancestors ${frameAncestors}`,
+  ].join('; ');
+}
+
+function htmlHeaders({ csp, xFrameOptions }) {
+  const h = {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': csp,
+  };
+  if (xFrameOptions) h['X-Frame-Options'] = xFrameOptions;
+  return h;
+}
+
+function html(res, body) {
+  const nonce = crypto.randomBytes(16).toString('base64');
+  const { frameAncestors, xFrameOptions } = framePolicy();
+  const content = String(body ?? '').replace(/^<script>$/gm, `<script nonce="${nonce}">`);
+  res.writeHead(200, htmlHeaders({ csp: buildPageCsp(nonce, frameAncestors), xFrameOptions }));
+  res.end(content);
+}
+
+export { checkAnswer, stripSvgProlog, repairJson, revAsync, listFilesAsync, invalidateRevCache };
