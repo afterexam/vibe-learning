@@ -7,6 +7,9 @@ export const DEFAULT_REPAIR_ATTEMPTS = 2;
 const NEIGHBOR_CHARS = 600;
 const ANSWER_CONTEXT_CHARS = 3000;
 const QUESTION_CHARS = 1200;
+const ANCHOR_CHARS = 200;
+const BRIEF_CHARS = 600;
+const VALID_BLOCK_TYPES = new Set(['text', 'view', 'saved', 'fold']);
 
 const str = (v) => typeof v === 'string' && v.trim().length > 0;
 const clip = (s, n) => { const t = String(s ?? '').trim(); return t.length > n ? t.slice(0, n) + '…' : t; };
@@ -91,24 +94,76 @@ function slotText(s) {
   return '';
 }
 
-const RULES_VIEW = [
-  '- 仅 draw 与 steps 视图使用 svg 字段；其余 11 类结构化视图（tree/web/flow/compare/cause/analogy/layers/instance/timeline/scale/formula）不使用 svg，必须补齐该类型对应的必填结构化字段（若需画自定义 SVG 请改用 kind: "draw"）。',
+const RULES_VIEW_SCHEMA_WIDE = '- 仅 draw 与 steps 视图使用 svg 字段；其余 11 类结构化视图（tree/web/flow/compare/cause/analogy/layers/instance/timeline/scale/formula）不使用 svg，必须补齐该类型对应的必填结构化字段（若需画自定义 SVG 请改用 kind: "draw"）。';
+const RULES_VIEW_SCHEMA_CARD = '- 侧栏备注卡片仅允许 draw 视图使用 svg 字段（禁用 steps 翻页图）；其余 11 类结构化视图（tree/web/flow/compare/cause/analogy/layers/instance/timeline/scale/formula）不使用 svg，必须补齐该类型对应的必填结构化字段（若需画自定义 SVG 请改用 kind: "draw"）。';
+const RULES_VIEW_COMMON = [
   '- svg 是完整的 `<svg viewBox=\'0 0 宽 高\'>…</svg>`（写 viewBox，不写 width/height），体积小于 30KB，所有标签严格闭合。',
   '- 不用 `<style>`、`<script>`、`<image>`、`<foreignObject>`、`<a>`、外部链接和 onclick 之类的事件属性；颜色写在 style 里，用 var(--ink)、var(--accent) 这些配色变量，在 fill:var(--marker) 图形上写字必须配 fill:var(--marker-ink)，在 fill:var(--accent) 图形上写字必须配 fill:var(--accent-ink)。',
   `- 用位置、包含、箭头和颜色表达结构：移除平铺的纯文字矩形卡片框，补充关系连线（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的嵌套包含结构；每个标签 \`<text>\` 不超过 ${MAX_LABEL_UNITS} 字（汉字逐字计、英文按词计），整图标签合计不超过 ${MAX_LABEL_TOTAL_UNITS} 字，不写成文字幻灯片。`,
+];
+const RULES_VIEW_STEPS = [
   `- steps 图的话：写在 steps[].md，或按「话写在图里」每页一句短话包在 \`<g data-say>\` 里（每页不超过 ${MAX_SAY_UNITS_PER_STEP} 字），不堆段落。`,
   '- steps 图：steps 数组 2–7 步，每步有 md（或 say）；svg 里的 data-step 写成「2」或「2-3」，data-say 写正整数页码，页码都在 1 到 steps 步数之间。',
-  '- 公式写 `$…$`，JSON 里反斜杠写两个；字符串里的双引号要转义（svg 属性用单引号最省事）。',
-].join('\n');
+];
+const RULES_VIEW_CARD = [
+  '- 侧栏备注卡片（300px 窄卡）：使用 kind: "draw" 精简小图，viewBox 宽 300（如 `viewBox=\'0 0 300 180\'`），高度不超过 200，四周留至少 10 安全边距，字号不低于 13，元素不超过 4 样，禁用 steps 翻页图。',
+];
+const RULES_VIEW_FORMULA = '- 公式写 `$…$`，JSON 里反斜杠写两个；字符串里的双引号要转义（svg 属性用单引号最省事）。';
+const viewRules = (isCard) => (isCard
+  ? [RULES_VIEW_SCHEMA_CARD, ...RULES_VIEW_COMMON, ...RULES_VIEW_CARD, RULES_VIEW_FORMULA]
+  : [RULES_VIEW_SCHEMA_WIDE, ...RULES_VIEW_COMMON, ...RULES_VIEW_STEPS, RULES_VIEW_FORMULA]).join('\n');
 const OUTPUT_ONE = '只输出一行 JSON（一个完整的 JSON 对象），不要代码块，不要道歉或解释，不要输出别的块。';
 
+function formatRepairContext(context) {
+  if (!context || typeof context !== 'object') return '';
+  const parts = [];
+  if (context.card === true) {
+    parts.push('【展示场景：侧栏备注卡片（300px 窄卡）】\n必须使用 300px 宽画布（viewBox=\'0 0 300 180\'，高度不超过 200），元素不超过 4 样，禁用 steps 翻页图。');
+  }
+  const anchorRaw = context.anchor && typeof context.anchor.text === 'string'
+    ? context.anchor.text.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+    : '';
+  if (anchorRaw) {
+    parts.push('【划词锚点（学习者选中的原文）】\n' + clip(anchorRaw, ANCHOR_CHARS));
+  }
+  if (context.retell) {
+    parts.push('【复述检验场景】\n学习者正在用自己的话复述模型。配图须遵循双图模型对比规范：第一张画他讲的模型（讲错处用红色 var(--r-contrast) 标出，漏掉处画虚线空框），第二张在他那张基础上改出正确模型（改动处用黄色 var(--marker) 或主色 var(--accent) 点出）；若全讲对则只画一张。');
+  }
+  if (str(context.brief)) {
+    parts.push('【主题底稿（画面约定与背景）】\n' + clip(context.brief, BRIEF_CHARS));
+  }
+  return parts.length ? parts.join('\n\n') + '\n\n' : '';
+}
+
+// 从未解析的受损块原文前缀推断预期块类型
+export function inferExpectedBlockType(raw) {
+  const head = String(raw ?? '').trim().slice(0, 400);
+  const m = /"t"\s*:\s*"([a-z]+)"/.exec(head);
+  if (m && VALID_BLOCK_TYPES.has(m[1])) return m[1];
+  if (/"svg"\s*:\s*"<svg/i.test(head)) return 'view';
+  return null;
+}
+
+function validateNonViewBlock(cand, where) {
+  if (!cand || typeof cand !== 'object' || !str(cand.t) || !VALID_BLOCK_TYPES.has(cand.t)) {
+    return [where + '：块类型 ' + JSON.stringify(cand && cand.t != null ? cand.t : null) + ' 不在合法白名单（text/view/saved/fold）内'];
+  }
+  if (cand.t === 'text') return str(cand.md) ? [] : [where + '：text 块缺少非空 md 字段'];
+  if (cand.t === 'saved') return str(cand.path) ? [] : [where + '：saved 块缺少非空 path 字段'];
+  if (cand.t === 'fold') return str(cand.title) && str(cand.md) ? [] : [where + '：fold 块缺少非空 title 或 md 字段'];
+  return [];
+}
+
 // 修一块（坏图，或解析不了 / 没写完的一块）的提示词：只给这一块的原文、具体的错、问题和前后的话
-export function buildBlockRepairPrompt({ question = '', before = '', after = '', blockRaw = '', errors = [], kind = 'view', attempt = 1, ordinal = 1 } = {}) {
+export function buildBlockRepairPrompt({ question = '', before = '', after = '', blockRaw = '', errors = [], kind = 'view', attempt = 1, ordinal = 1, context = null } = {}) {
+  const isCard = !!(context && context.card === true);
+  const ctxBlock = formatRepairContext(context);
   const what = kind === 'view' ? '第 ' + ordinal + ' 张图' : '第 ' + ordinal + ' 块';
   return (
     '你在学习页里给学习者讲解。这一问的回答已经写好、正在显示，其中' + what + '没通过格式与视觉校验（第 ' + attempt + ' 次修正）。\n' +
     '只重写这一块，别的文字和图都不要动，也不要重新回答问题。\n\n' +
     (str(question) ? '【学习者的问题】\n' + clip(question, QUESTION_CHARS) + '\n\n' : '') +
+    ctxBlock +
     (str(before) ? '【这一块前面的话】\n' + clipHead(before, NEIGHBOR_CHARS) + '\n\n' : '') +
     (str(after) ? '【这一块后面的话】\n' + clip(after, NEIGHBOR_CHARS) + '\n\n' : '') +
     '【原来这一块的原文】\n' + String(blockRaw) + '\n\n' +
@@ -117,22 +172,29 @@ export function buildBlockRepairPrompt({ question = '', before = '', after = '',
     (kind === 'view'
       ? '- 还是 {"t":"view",…} 块，保持原来的 kind、title 和画面意思（图讲的东西不变），只改出问题的地方。\n'
       : '- 原来是什么块就还是什么块（text 还是 text，view 还是 view），内容意思不变，只把 JSON 写对、写完整。\n') +
-    RULES_VIEW + '\n'
+    viewRules(isCard) + '\n'
   );
 }
 
 // 回答里一张图都没有：只请模型补一张图插进去，不重答
-export function buildMissingViewPrompt({ question = '', answerText = '', attempt = 1, errors = [] } = {}) {
+export function buildMissingViewPrompt({ question = '', answerText = '', attempt = 1, errors = [], context = null } = {}) {
+  const isCard = !!(context && context.card === true);
+  const ctxBlock = formatRepairContext(context);
+  const answerBudget = Math.max(1200, ANSWER_CONTEXT_CHARS - ctxBlock.length);
+  const formatLine = isCard
+    ? '- 格式：{"t":"view","kind":"draw","title":"图题","alt":"画了什么、用了什么比喻","svg":"<svg viewBox=\'0 0 300 180\'>…</svg>"}；侧栏 300px 窄卡高度不超过 200、元素不超过 4 样，禁用 kind "steps" 翻页图。\n'
+    : '- 格式：{"t":"view","kind":"draw","title":"图题","alt":"画了什么、用了什么比喻","svg":"<svg viewBox=\'0 0 720 240\'>…</svg>"}；有先后过程或元素多于 4 个时用 kind "steps"（steps 写在 svg 前）。\n';
   return (
     '你在学习页里给学习者讲解。这一问的回答已经写好、正在显示，但里面一张图都没有（第 ' + attempt + ' 次补图）。\n' +
     '每个回答都要有图：照下面已经写好的回答，补画一张图，插在第一段话后面。只补图，不改文字，也不要重新回答问题。\n\n' +
     (str(question) ? '【学习者的问题】\n' + clip(question, QUESTION_CHARS) + '\n\n' : '') +
-    '【已经写好的回答】\n' + clip(answerText, ANSWER_CONTEXT_CHARS) + '\n\n' +
+    ctxBlock +
+    '【已经写好的回答】\n' + clip(answerText, answerBudget) + '\n\n' +
     (errors.length ? '【上一次补的图没通过校验】\n' + errors.map((e, i) => (i + 1) + '. ' + e).join('\n') + '\n\n' : '') +
     '要求：\n- ' + OUTPUT_ONE + '\n' +
-    '- 格式：{"t":"view","kind":"draw","title":"图题","alt":"画了什么、用了什么比喻","svg":"<svg viewBox=\'0 0 720 240\'>…</svg>"}；有先后过程或元素多于 4 个时用 kind "steps"（steps 写在 svg 前）。\n' +
+    formatLine +
     '- 图只画回答里讲到的东西，用回答里的真术语，不复述大段文字。\n' +
-    RULES_VIEW + '\n'
+    viewRules(isCard) + '\n'
   );
 }
 
@@ -159,7 +221,7 @@ async function mapLimit(items, limit, fn) {
 //   text：模型的原始输出；question：学习者的问题；run(prompt, meta) → Promise<{ text, error }>：调一次模型（不流给页面）。
 //   onStatus(s)：告诉页面在修哪张图；maxAttempts：每块最多修几轮（默认 2）。
 // 返回 { text, changed, cancelled, repaired, dropped, bestEffort, inserted, calls, rounds, targets, validation, details }
-export async function repairAnswer({ text, question = '', run, onStatus = () => {}, maxAttempts = DEFAULT_REPAIR_ATTEMPTS, requireView = true, concurrency = 3 } = {}) {
+export async function repairAnswer({ text, question = '', context = null, run, onStatus = () => {}, maxAttempts = DEFAULT_REPAIR_ATTEMPTS, requireView = true, concurrency = 3 } = {}) {
   const src = String(text ?? '');
   const result = { text: src, changed: false, cancelled: false, repaired: 0, dropped: 0, bestEffort: 0, inserted: 0, calls: 0, rounds: 0, targets: 0, validation: null, details: [] };
   if (!src.trim()) { result.validation = validateAnswer(src, { requireView }); return result; }
@@ -175,19 +237,30 @@ export async function repairAnswer({ text, question = '', run, onStatus = () => 
 
   // 每个出问题的块是一个目标；解析得了但引号没转义的，规范化重写一下就好，不用调模型
   let viewNo = 0;
+  let validViewCount = 0;
   const targets = [];
   slots.forEach((s, idx) => {
     if (s.obj && s.obj.t === 'view') viewNo++;
-    if (!s.obj) { targets.push({ kind: 'block', idx, ordinal: idx + 1, errors: [s.truncated ? s.parseError : '第 ' + (idx + 1) + ' 个 JSON 对象解析不了（' + s.parseError + '），多半是图里 SVG 的引号没转义'], cur: s.raw, best: null }); return; }
+    if (!s.obj) {
+      const expectedType = inferExpectedBlockType(s.raw);
+      targets.push({ kind: 'block', idx, ordinal: idx + 1, expectedType, wantView: false, errors: [s.truncated ? s.parseError : '第 ' + (idx + 1) + ' 个 JSON 对象解析不了（' + s.parseError + '），多半是图里 SVG 的引号没转义'], cur: s.raw, best: null });
+      return;
+    }
     if (s.normalized) { s.raw = JSON.stringify(s.obj); s.rewritten = true; }
     if (s.obj.t === 'view') {
       const v = viewCheck(s.obj, '第 ' + viewNo + ' 张图');
-      if (!v.ok) targets.push({ kind: 'view', idx, ordinal: viewNo, errors: v.errors, cur: JSON.stringify(s.obj), best: { obj: s.obj, errors: v.errors.length, renderable: renderable(s.obj) } });
+      if (v.ok) validViewCount++;
+      else targets.push({ kind: 'view', idx, ordinal: viewNo, expectedType: 'view', wantView: true, errors: v.errors, cur: JSON.stringify(s.obj), best: { obj: s.obj, errors: v.errors.length, renderable: renderable(s.obj) } });
     }
   });
+  for (const t of targets) {
+    if (t.kind === 'block') {
+      t.wantView = t.expectedType === 'view' || (requireView && validViewCount === 0 && t.expectedType !== 'text');
+    }
+  }
   const hasView = slots.some((s) => s.obj && s.obj.t === 'view');
-  const unparsed = targets.some((t) => t.kind === 'block');
-  let missing = requireView && !hasView && !unparsed ? { kind: 'missing', errors: [], best: null, done: false } : null;
+  const hasUnparsedView = targets.some((t) => t.kind === 'block' && t.wantView);
+  let missing = requireView && !hasView && !hasUnparsedView ? { kind: 'missing', wantView: true, errors: [], best: null, done: false } : null;
   result.targets = targets.length + (missing ? 1 : 0);
 
   const answerContext = () => slots.map(slotText).filter(Boolean).join('\n');
@@ -210,8 +283,8 @@ export async function repairAnswer({ text, question = '', run, onStatus = () => 
     onStatus(status);
     const outs = await mapLimit(jobs, concurrency, async (t) => {
       const prompt = t.kind === 'missing'
-        ? buildMissingViewPrompt({ question, answerText: answerContext(), attempt, errors: t.lastErrors || [] })
-        : buildBlockRepairPrompt({ question, ...neighbors(t.idx), blockRaw: t.cur, errors: t.errors, kind: t.kind === 'view' ? 'view' : 'block', attempt, ordinal: t.ordinal });
+        ? buildMissingViewPrompt({ question, answerText: answerContext(), attempt, errors: t.lastErrors || [], context })
+        : buildBlockRepairPrompt({ question, ...neighbors(t.idx), blockRaw: t.cur, errors: t.errors, kind: t.wantView ? 'view' : 'block', attempt, ordinal: t.ordinal, context });
       result.calls++;
       let r;
       try { r = await run(prompt, { attempt, target: t.kind, ordinal: t.ordinal || 0, status }); } catch (e) { r = { error: 'upstream_error', message: String(e && e.message || e), text: '' }; }
@@ -220,13 +293,21 @@ export async function repairAnswer({ text, question = '', run, onStatus = () => 
     if (outs.some((r) => r && r.error === 'cancelled')) { result.cancelled = true; break; }
     jobs.forEach((t, k) => {
       const r = outs[k];
-      const wantView = t.kind !== 'block';
+      const wantView = !!t.wantView;
       const cand = r && !r.error ? pickCandidate(r.text || '', wantView) : null;
       const where = t.kind === 'missing' ? '补的图' : t.kind === 'view' ? '第 ' + t.ordinal + ' 张图' : '第 ' + t.ordinal + ' 块';
       let errs;
-      if (!cand) errs = [r && r.error ? '修图时调模型失败（' + r.error + '）' : where + '：没有输出可解析的 JSON 块'];
-      else if (cand.t === 'view') errs = viewCheck(cand, where).errors;
-      else errs = str(cand.t) ? [] : [where + '：不是合法的块'];
+      if (!cand) {
+        errs = [r && r.error
+          ? '修图时调模型失败（' + r.error + '）'
+          : (wantView ? where + '：没有输出合法的 {"t":"view",…} 图块' : where + '：没有输出可解析的 JSON 块')];
+      } else if (wantView) {
+        errs = cand.t === 'view' ? viewCheck(cand, where).errors : [where + '：必须输出 {"t":"view",…} 图块'];
+      } else if (cand.t === 'view') {
+        errs = viewCheck(cand, where).errors;
+      } else {
+        errs = validateNonViewBlock(cand, where);
+      }
       if (cand && !errs.length) {
         if (t.kind === 'missing') { t.done = true; t.obj = cand; }
         else { t.fixed = true; t.obj = cand; }
@@ -235,11 +316,11 @@ export async function repairAnswer({ text, question = '', run, onStatus = () => 
       }
       result.details.push({ target: t.kind, ordinal: t.ordinal || 0, attempt, ok: false, errors: errs.slice(0, 5) });
       if (t.kind === 'missing') { t.lastErrors = errs; if (cand && cand.t === 'view' && renderable(cand) && (!t.best || errs.length < t.best.errors)) t.best = { obj: cand, errors: errs.length }; return; }
-      // 下一轮接着修这次的输出（如果它至少解析得了），带上它自己的错
-      if (cand) {
+      // 下一轮接着修这次的输出（仅当候选块类型合法时才替换 cur，避免非法块覆盖受损原文）
+      if (cand && VALID_BLOCK_TYPES.has(cand.t) && (!wantView || cand.t === 'view')) {
         t.cur = JSON.stringify(cand);
         t.errors = errs;
-        const rr = cand.t === 'view' ? renderable(cand) : str(cand.t);
+        const rr = cand.t === 'view' ? renderable(cand) : false;
         if (rr && (!t.best || !t.best.renderable || errs.length < t.best.errors)) t.best = { obj: cand, errors: errs.length, renderable: true };
       } else if (r && !r.error) {
         t.errors = [...errs, ...t.errors].slice(0, 8);

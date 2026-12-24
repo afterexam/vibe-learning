@@ -1757,6 +1757,7 @@ function qaMeta(v) {
   if (!v || typeof v !== 'object' || !ID.test(String(v.id ?? ''))) return null;
   const out = { id: String(v.id), at: typeof v.at === 'string' ? v.at : new Date().toISOString(), q: String(v.q ?? '').slice(0, 20000) };
   for (const k of ['thread', 'near', 'anchor', 'retell']) if (v[k] != null) out[k] = v[k];
+  if (v.card === true) out.card = true;
   const im = upNames(v.images);
   if (im.length) out.images = im;
   const fn = cleanFnames(v.fnames, im);
@@ -2052,6 +2053,12 @@ async function ask(req, res, dir) {
     rep = await repairAnswer({
       text: finalResult.text,
       question: qa0 ? qa0.q : '',
+      context: {
+        card: !!(qa0 && qa0.card === true),
+        anchor: qa0 && qa0.anchor ? qa0.anchor : null,
+        retell: qa0 && qa0.retell ? qa0.retell : null,
+        brief: typeof stored?.brief === 'string' ? stored.brief : '',
+      },
       maxAttempts: Math.max(0, MAX_REPAIR_ATTEMPTS - repairAttempts),
       onStatus: (s) => { if (live) live.status = s; send({ status: s }); },
       run: (prompt, meta) => {
