@@ -27,6 +27,7 @@ import {
   telemetryFilePath,
 } from '../visual-validator.mjs';
 import { checkTopic } from '../render.mjs';
+import { checkAnswer } from '../serve.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVE = path.join(REPO, 'serve.mjs');
@@ -1221,6 +1222,149 @@ process.stdin.on('end', () => {
   assert.equal(telLines[0].ok, true);
   assert.equal(telLines[0].repairAttempts, 1);
   assert.equal(telLines[0].repairedBlocks, 1);
+});
+
+test('Narrow card gate (card: true): rejects steps and oversized viewBox across validateSvgMarkup, validateViewBlock, validateBlocks, validateAnswer, and checkAnswer', () => {
+  const validCardSvg =
+    '<svg viewBox="0 0 300 180">' +
+    '<rect x="16" y="45" width="90" height="60" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="61" y="80" text-anchor="middle" font-size="14">cwnd</text>' +
+    '<line x1="106" y1="75" x2="184" y2="75" style="stroke:var(--accent);stroke-width:2"/>' +
+    '<circle cx="220" cy="75" r="26" style="fill:var(--sheet);stroke:var(--ink-3)"/>' +
+    '<text x="220" y="80" text-anchor="middle" font-size="14">发送</text>' +
+    '</svg>';
+  const exactBoundCardSvg = validCardSvg.replace('0 0 300 180', '0 0 300 200');
+  const oversizedDrawSvg = validCardSvg.replace('0 0 300 180', '0 0 360 220');
+  const wideOnlySvg = validCardSvg.replace('0 0 300 180', '0 0 301 180');
+  const tallOnlySvg = validCardSvg.replace('0 0 300 180', '0 0 300 201');
+  const wideStepsSvg =
+    '<svg viewBox="0 0 720 340">' +
+    '<rect x="30" y="60" width="200" height="80" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="130" y="106" text-anchor="middle" font-size="16">发送端</text>' +
+    '<line data-step="2" x1="230" y1="100" x2="460" y2="100" style="stroke:var(--accent);stroke-width:2"/>' +
+    '<rect data-step="2" x="460" y="60" width="200" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/>' +
+    '<text data-step="2" x="560" y="106" text-anchor="middle" font-size="16">接收端</text>' +
+    '</svg>';
+
+  const textBlock = { t: 'text', md: 'cwnd 控制一次能发出去的在途字节数。' };
+  const validCardView = { t: 'view', kind: 'draw', title: 'cwnd 示意图', alt: '窄卡小图', svg: validCardSvg };
+  const oversizedDrawView = { t: 'view', kind: 'draw', title: '超宽图', alt: '360x220', svg: oversizedDrawSvg };
+  const wideStepsView = {
+    t: 'view',
+    kind: 'steps',
+    title: '拥塞窗口演变',
+    alt: '两步翻页图',
+    steps: [{ md: '第一步：发送端初始化' }, { md: '第二步：发往接收端' }],
+    svg: wideStepsSvg,
+  };
+
+  // 1. 合法 300x180 与边界 300x200 均通过
+  assert.equal(validateSvgMarkup(validCardSvg, { card: true }).ok, true);
+  assert.equal(validateSvgMarkup(exactBoundCardSvg, { card: true }).ok, true);
+  assert.equal(validateViewBlock(validCardView, { card: true }).ok, true);
+  assert.equal(validateBlocks([textBlock, validCardView], { card: true }).ok, true);
+  const validCardAnswer = [JSON.stringify(textBlock), JSON.stringify(validCardView)].join('\n');
+  assert.equal(validateAnswer(validCardAnswer, { card: true }).ok, true);
+  assert.equal(checkAnswer(validCardAnswer, { card: true }).ok, true);
+
+  // 2. 360x220 / 301x180 / 300x201 在 card: true 下触发 svg_root_and_viewbox 门禁失败，且报错含实际宽高与上限
+  for (const [svg, dim] of [[oversizedDrawSvg, '360×220'], [wideOnlySvg, '301×180'], [tallOnlySvg, '300×201']]) {
+    const r = validateSvgMarkup(svg, { card: true });
+    assert.equal(r.ok, false);
+    assert.equal(r.gates.svg_root_and_viewbox, false);
+    assert.ok(r.errors.some((e) => e.includes(dim) && e.includes('300') && e.includes('200')), r.errors.join('; '));
+  }
+  const oversizedAnswer = [JSON.stringify(textBlock), JSON.stringify(oversizedDrawView)].join('\n');
+  for (const res of [
+    validateViewBlock(oversizedDrawView, { card: true }),
+    validateBlocks([textBlock, oversizedDrawView], { card: true }),
+    validateAnswer(oversizedAnswer, { card: true }),
+    checkAnswer(oversizedAnswer, { card: true }),
+  ]) {
+    assert.equal(res.ok, false);
+    assert.equal(res.gates.svg_root_and_viewbox, false);
+    assert.ok(res.errors.some((e) => e.includes('360×220') && e.includes('300') && e.includes('200')), res.errors.join('; '));
+  }
+
+  // 3. 720x340 steps 图在 card: true 下触发 view_schema 门禁失败，并给出中文报错
+  const stepsAnswer = [JSON.stringify(textBlock), JSON.stringify(wideStepsView)].join('\n');
+  for (const res of [
+    validateViewBlock(wideStepsView, { card: true }),
+    validateBlocks([textBlock, wideStepsView], { card: true }),
+    validateAnswer(stepsAnswer, { card: true }),
+    checkAnswer(stepsAnswer, { card: true }),
+  ]) {
+    assert.equal(res.ok, false);
+    assert.equal(res.gates.view_schema, false);
+    assert.ok(res.errors.some((e) => e.includes('steps') && e.includes('窄卡')), res.errors.join('; '));
+  }
+
+  // 4. card 未传或为 false 时保持既有宽页行为不变
+  assert.equal(validateViewBlock(wideStepsView).ok, true);
+  assert.equal(validateViewBlock(wideStepsView, { card: false }).ok, true);
+  assert.equal(validateAnswer(stepsAnswer).ok, true);
+  assert.equal(checkAnswer(stepsAnswer, { card: false }).ok, true);
+  assert.equal(validateAnswer(oversizedAnswer).ok, true);
+  assert.equal(checkAnswer(oversizedAnswer).ok, true);
+});
+
+test('customSubmit enforces narrow-card gates when qa.card is true', async (t) => {
+  const h = await startServerHarness(t, '');
+  const textBlock = { t: 'text', md: 'cwnd 表示拥塞窗口。' };
+  const validCardSvg =
+    '<svg viewBox="0 0 300 180">' +
+    '<rect x="16" y="45" width="90" height="60" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="61" y="80" text-anchor="middle" font-size="14">cwnd</text>' +
+    '<line x1="106" y1="75" x2="184" y2="75" style="stroke:var(--accent);stroke-width:2"/>' +
+    '<circle cx="220" cy="75" r="26" style="fill:var(--sheet);stroke:var(--ink-3)"/>' +
+    '<text x="220" y="80" text-anchor="middle" font-size="14">发送</text>' +
+    '</svg>';
+  const stepsAnswer = [
+    JSON.stringify(textBlock),
+    JSON.stringify({
+      t: 'view',
+      kind: 'steps',
+      title: '翻页图',
+      alt: '翻页图',
+      steps: [{ md: '第一步' }, { md: '第二步' }],
+      svg: '<svg viewBox="0 0 720 340"><rect x="30" y="60" width="200" height="80"/><text x="130" y="106">A</text><line data-step="2" x1="230" y1="100" x2="460" y2="100"/><circle data-step="2" cx="500" cy="100" r="30"/><text data-step="2" x="500" y="106">B</text></svg>',
+    }),
+  ].join('\n');
+  const oversizedAnswer = [
+    JSON.stringify(textBlock),
+    JSON.stringify({ t: 'view', kind: 'draw', title: '大图', alt: '大图', svg: validCardSvg.replace('0 0 300 180', '0 0 360 220') }),
+  ].join('\n');
+  const validCardAnswer = [
+    JSON.stringify(textBlock),
+    JSON.stringify({ t: 'view', kind: 'draw', title: '小图', alt: '小图', svg: validCardSvg }),
+  ].join('\n');
+
+  const rSteps = await fetch(`${h.base}/test-topic/api/submit`, {
+    method: 'POST',
+    headers: { Origin: h.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ qa: { id: 'qa-card-steps', q: '问', card: true, at: '2026-01-01T00:00:00Z' }, text: stepsAnswer }),
+  });
+  assert.equal(rSteps.status, 422);
+  const jSteps = await rSteps.json();
+  assert.equal(jSteps.gates.view_schema, false);
+
+  const rBig = await fetch(`${h.base}/test-topic/api/submit`, {
+    method: 'POST',
+    headers: { Origin: h.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ qa: { id: 'qa-card-big', q: '问', card: true, at: '2026-01-01T00:00:00Z' }, text: oversizedAnswer }),
+  });
+  assert.equal(rBig.status, 422);
+  const jBig = await rBig.json();
+  assert.equal(jBig.gates.svg_root_and_viewbox, false);
+
+  const rOk = await fetch(`${h.base}/test-topic/api/submit`, {
+    method: 'POST',
+    headers: { Origin: h.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ qa: { id: 'qa-card-ok', q: '问', card: true, at: '2026-01-01T00:00:00Z' }, text: validCardAnswer }),
+  });
+  assert.equal(rOk.status, 200);
+  const jOk = await rOk.json();
+  assert.equal(jOk.ok, true);
 });
 
 // ============================================================================

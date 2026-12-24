@@ -1965,6 +1965,35 @@ function qaMeta(v) {
   if (fn) out.fnames = fn;
   return out;
 }
+// 按需回查同一线程首条已落盘问答的 anchor 与 retell，仅注入修图 context，不写回当次问答记录（保留 undoQA 既有语义）
+async function resolveThreadRepairContext(dir, qa0) {
+  let anchor = qa0 && qa0.anchor ? qa0.anchor : null;
+  let retell = qa0 && qa0.retell ? qa0.retell : null;
+  const thread = qa0 && typeof qa0.thread === 'string' ? qa0.thread.trim() : '';
+  if (!thread || (anchor && retell)) return { anchor, retell };
+  const qaDir = path.join(dir, 'data', 'qa');
+  let names = [];
+  try {
+    names = (await fsp.readdir(qaDir)).filter((n) => n.endsWith('.json'));
+  } catch {
+    return { anchor, retell };
+  }
+  const selfId = qa0 && typeof qa0.id === 'string' ? qa0.id : '';
+  const loaded = await homeMapLimit(names, DREAM_FILE_CONCURRENCY, async (name) => {
+    const q = await readJsonAsync(path.join(qaDir, name));
+    if (!q || typeof q !== 'object' || q.thread !== thread) return null;
+    if (selfId && q.id === selfId) return null;
+    if (!q.anchor && !q.retell) return null;
+    return { name, at: qaTime(q.at), anchor: q.anchor || null, retell: q.retell || null };
+  });
+  const matched = loaded.filter(Boolean).sort((a, b) => (a.at - b.at) || a.name.localeCompare(b.name));
+  for (const item of matched) {
+    if (!anchor && item.anchor) anchor = item.anchor;
+    if (!retell && item.retell) retell = item.retell;
+    if (anchor && retell) break;
+  }
+  return { anchor, retell };
+}
 // ---------- 提问时附的图和文件 ----------
 // 图：页面先压小（最长边 1600），一张一张 POST api/upload（JSON，data: 地址）；
 // 文件（只在均衡模式：PDF、Word、表格、压缩包、文本……）：原样字节 POST api/upload，文件名放在 X-Filename 头里，边收边写盘。
@@ -2240,7 +2269,8 @@ async function ask(req, res, dir) {
     activeRun = null;
     finalResult = r;
     if (cancelled || r.error) break;
-    const validation = validateAnswer(r.text || '', { requireView: true });
+    const isCard = !!(qa0 && qa0.card === true);
+    const validation = validateAnswer(r.text || '', { requireView: true, card: isCard });
     if (attempt === 0) initialValidation = validation;
     lastValidation = validation;
     if (validation.ok || String(r.text || '').trim()) break;
@@ -2251,13 +2281,14 @@ async function ask(req, res, dir) {
   if (!cancelled && finalResult && !finalResult.error && lastValidation && !lastValidation.ok && String(finalResult.text || '').trim()) {
     console.log(new Date().toISOString(), '视觉校验未通过，定向修图', path.basename(dir), qa?.id || '-', lastValidation.errors.join('；'));
     const t0 = Date.now();
+    const threadCtx = await resolveThreadRepairContext(dir, qa0);
     rep = await repairAnswer({
       text: finalResult.text,
       question: qa0 ? qa0.q : '',
       context: {
         card: !!(qa0 && qa0.card === true),
-        anchor: qa0 && qa0.anchor ? qa0.anchor : null,
-        retell: qa0 && qa0.retell ? qa0.retell : null,
+        anchor: (qa0 && qa0.anchor) || threadCtx.anchor || null,
+        retell: (qa0 && qa0.retell) || threadCtx.retell || null,
         brief: typeof stored?.brief === 'string' ? stored.brief : '',
       },
       maxAttempts: Math.max(0, MAX_REPAIR_ATTEMPTS - repairAttempts),
@@ -2394,7 +2425,7 @@ async function ask(req, res, dir) {
 
 function answerFormatCheck(r, { mode, dir, qa, thread, detached }) {
   try {
-    const c = checkAnswer(r.text);
+    const c = checkAnswer(r.text, { card: !!(qa && qa.card === true) });
     const errMsg = !c.ok ? (c.errors || []).join('；') : '';
     if (!errMsg) return;
     report('回答格式不对：' + errMsg.replace(/（[^）]*）/, '').slice(0, 80), { level: 'warning', tags: { phase: /^L\d+-/.test(thread || '') ? 'leaf' : 'answer', mode, model: r.model, error_code: 'answer_format' }, extra: { slug: path.basename(dir), node_id: qa ? qa.id : '', thread: thread || '', detached: !!detached, check_error: errMsg, output_chars: r.text.length, output_head: head(r.text), output_tail: tail(r.text, 800) }, fingerprint: ['answer-format', mode, errMsg.replace(/\d+/g, 'N').replace(/（[^）]*）/, '').slice(0, 40)] });
@@ -2440,7 +2471,8 @@ function stripSvgProlog(src) {
 // 检查交回来的回答：和学习页一样按大括号切出每个对象（LaTeX 少写的反斜杠照样补），
 // 再照 Antigravity App 模式交答案时的规矩查：每个对象都要解析得了、最后一个要写完、svg 要是完整的 <svg>…</svg>
 // 解析完再过共享视觉校验器的全部质量门禁（纯文字回退、SVG 不完整/超大/标签不闭合/对比度/结构错误等都拒绝）。
-function checkAnswer(text) {
+function checkAnswer(text, opts = {}) {
+  const isCard = !!(opts && opts.card === true);
   const objs = [];
   let depth = 0, start = -1, inStr = false, escp = false, n = 0, repaired = false;
   // 解析失败时各门禁全算未通过（和 validateAnswer 解析失败时的 gates 一致）
@@ -2480,7 +2512,7 @@ function checkAnswer(text) {
   if (!objs.length) return fail('回答里没有一行 JSON（要照回答格式一行一个 JSON 对象）');
   const usable = objs.filter((o) => (o.t === 'text' && typeof o.md === 'string' && o.md.trim()) || (o.t === 'view' && typeof o.kind === 'string') || (o.t === 'saved' && typeof o.path === 'string'));
   if (!usable.length) return fail('回答里的 JSON 对象没有一个是 text 或 view');
-  const v = validateBlocks(objs, { requireView: true });
+  const v = validateBlocks(objs, { requireView: true, card: isCard });
   if (!v.ok) return { ok: false, objs, error: v.errors[0], errors: v.errors, gates: v.gates, repaired };
   return { ok: true, objs, errors: [], gates: v.gates, repaired };
 }
@@ -2490,10 +2522,11 @@ async function customSubmit(req, res, dir) {
   if (body === undefined) return;
   const qa = qaMeta(body?.qa);
   if (!qa) return json(res, 400, { error: 'qa' });
+  const isCard = !!(qa && qa.card === true);
   const text = Array.isArray(body?.blocks) ? body.blocks.map((b) => (typeof b === 'string' ? b : JSON.stringify(b))).join('\n') : String(body?.text ?? '');
   const subTags = (code) => ({ phase: 'submit', mode: CUSTOM, error_code: code, http_status: 422, thread_kind: /^L\d+-/.test(String(qa.thread || '')) ? 'leaf' : 'answer' });
   if (!text.trim()) {
-    const emptyRes = validateAnswer('', { requireView: true });
+    const emptyRes = validateAnswer('', { requireView: true, card: isCard });
     appendTelemetry(dir, {
       endpoint: 'custom_submit',
       qaId: qa.id,
@@ -2508,7 +2541,7 @@ async function customSubmit(req, res, dir) {
     report('自定义 API 交回空回答', { level: 'warning', tags: subTags('empty'), extra: { slug: path.basename(dir), node_id: qa.id, blocks: Array.isArray(body?.blocks) ? body.blocks.length : null }, fingerprint: ['custom-submit-format', 'empty'] });
     return json(res, 422, { error: 'format', message: '模型没有回答任何内容', errors: emptyRes.errors, gates: emptyRes.gates });
   }
-  const r = checkAnswer(text);
+  const r = checkAnswer(text, { card: isCard });
   appendTelemetry(dir, {
     endpoint: 'custom_submit',
     qaId: qa.id,
@@ -3305,6 +3338,7 @@ function html(res, body) {
 
 export {
   checkAnswer,
+  resolveThreadRepairContext,
   stripSvgProlog,
   repairJson,
   revAsync,
