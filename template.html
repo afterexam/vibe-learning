@@ -1380,7 +1380,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     for (const fo of fos) {
       if (!force && fo.dataset.vlmTight === '1') continue;
       if (fo.dataset.vlmX === undefined) continue;
-      if (svgElHidden(fo)) continue;
+      if (fo.closest(SVG_DEFS_SEL)) continue;
       const box = fo.querySelector('.vlm-box');
       const span = fo.querySelector('.vlm');
       if (!box || !span) continue;
@@ -1634,6 +1634,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     enforceSvgMinWidth(svg);
   }
   function retightenAllMathFOs() {
+    document.querySelectorAll('.dw > svg foreignObject.vlm-fo').forEach((fo) => {
+      delete fo.dataset.vlmTight;
+    });
     document.querySelectorAll('.dw > svg').forEach((svg) => {
       if (!svg.querySelector('foreignObject.vlm-fo')) return;
       if (!tightenMathFOs(svg, true)) return;
