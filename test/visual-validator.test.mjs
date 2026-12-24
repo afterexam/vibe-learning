@@ -805,6 +805,54 @@ test('Generic shape highlight contrast: detects <circle>, <ellipse>, and <polygo
   assert.equal(rSafeShapes.metrics.highlightInkMismatches, 0);
 });
 
+test('validateSvgMarkup skips highlight contrast check for semi-transparent shapes (opacity / fill-opacity < 0.5) while still flagging opaque ones', () => {
+  // 半透明圆形（style opacity:.15）与半透明矩形（attr fill-opacity / style fill-opacity）及祖先 <g> 复合透明度均应放行
+  const translucentSvg =
+    '<svg viewBox="0 0 640 240">' +
+    '<circle cx="100" cy="80" r="40" style="fill:var(--marker);opacity:.15"/>' +
+    '<text x="100" y="85" text-anchor="middle" style="fill:var(--ink)">甲</text>' +
+    '<rect x="180" y="40" width="100" height="80" fill="var(--accent)" fill-opacity="0.2"/>' +
+    '<text x="230" y="85" text-anchor="middle" style="fill:var(--ink)">乙</text>' +
+    '<g opacity="0.3">' +
+    '<rect x="310" y="40" width="100" height="80" style="fill:var(--marker)"/>' +
+    '<text x="360" y="85" text-anchor="middle" style="fill:var(--ink)">丙</text>' +
+    '</g>' +
+    '<g style="opacity:0.7"><g fill-opacity="0.6">' +
+    '<ellipse cx="480" cy="80" rx="50" ry="30" style="fill:var(--accent)"/>' +
+    '<text x="480" y="85" text-anchor="middle" style="fill:var(--ink)">丁</text>' +
+    '</g></g>' +
+    '<g opacity="0.2">' +
+    '<circle cx="100" cy="180" r="35" opacity="1" style="fill:var(--marker)"/>' +
+    '<text x="100" y="185" text-anchor="middle" style="fill:var(--ink)">戊</text>' +
+    '</g>' +
+    '<polygon points="240,145 290,180 240,215 190,180" style="fill:var(--marker);fill-opacity:40%"/>' +
+    '<text x="240" y="185" text-anchor="middle" style="fill:var(--ink)">己</text>' +
+    '</svg>';
+  const rTranslucent = validateSvgMarkup(translucentSvg);
+  assert.equal(rTranslucent.ok, true, rTranslucent.errors.join('; '));
+  assert.equal(rTranslucent.gates.svg_highlight_contrast, true);
+  assert.equal(rTranslucent.metrics.highlightInkMismatches, 0);
+
+  // 不透明的圆形、矩形、以及子元素覆盖继承 fill-opacity 或 style 覆盖属性的情况仍必须报错
+  const opaqueSvg =
+    '<svg viewBox="0 0 640 200">' +
+    '<circle cx="100" cy="80" r="40" style="fill:var(--marker);opacity:0.8"/>' +
+    '<text x="100" y="85" text-anchor="middle" style="fill:var(--ink)">不透明圆</text>' +
+    '<rect x="180" y="40" width="110" height="80" style="fill:var(--accent)"/>' +
+    '<text x="235" y="85" text-anchor="middle" style="fill:var(--ink)">不透明矩</text>' +
+    '<g fill-opacity="0.2">' +
+    '<rect x="320" y="40" width="110" height="80" fill-opacity="1" style="fill:var(--marker)"/>' +
+    '<text x="375" y="85" text-anchor="middle" style="fill:var(--ink)">覆盖实心</text>' +
+    '</g>' +
+    '<circle cx="520" cy="80" r="40" opacity="0.1" style="fill:var(--accent);opacity:0.9"/>' +
+    '<text x="520" y="85" text-anchor="middle" style="fill:var(--ink)">样式优先</text>' +
+    '</svg>';
+  const rOpaque = validateSvgMarkup(opaqueSvg);
+  assert.equal(rOpaque.ok, false);
+  assert.equal(rOpaque.gates.svg_highlight_contrast, false);
+  assert.equal(rOpaque.metrics.highlightInkMismatches, 4);
+});
+
 test('buildRepairPrompt includes actionable guidance for removing card grids, shortening labels, and adding structural encoding', () => {
   const prompt = buildRepairPrompt(
     '原始提示词',

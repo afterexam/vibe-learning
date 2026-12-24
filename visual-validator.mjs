@@ -580,6 +580,55 @@ const HIGHLIGHT_BG_TO_INK = Object.freeze({
   '--accent': '--accent-ink',
 });
 const LOW_CONTRAST_HIGHLIGHT_TEXT_FILLS = new Set(['--ink', '--ink-2', '--ink-3']);
+const MIN_SOLID_FILL_OPACITY = 0.5;
+
+function parseOpacityValue(raw) {
+  const s = String(raw ?? '').replace(/\s*!important\s*$/i, '').trim();
+  if (!s) return null;
+  const pct = /^([+-]?(?:\d+\.?\d*|\.\d+))%$/.exec(s);
+  if (pct) {
+    const val = Number(pct[1]) / 100;
+    return Number.isFinite(val) ? Math.min(1, Math.max(0, val)) : null;
+  }
+  const num = /^([+-]?(?:\d+\.?\d*|\.\d+))$/.exec(s);
+  if (!num) return null;
+  const val = Number(num[1]);
+  return Number.isFinite(val) ? Math.min(1, Math.max(0, val)) : null;
+}
+
+// 从标签属性解析 opacity 与 fill-opacity（内联 style 优先于同名属性）
+function parseOpacityProps(attrs) {
+  let styleOpacity = null;
+  let attrOpacity = null;
+  let styleFillOpacity = null;
+  let attrFillOpacity = null;
+  for (const a of attrs) {
+    if (a.lower === 'style') {
+      for (const decl of String(a.value || '').split(';')) {
+        const colon = decl.indexOf(':');
+        if (colon === -1) continue;
+        const prop = decl.slice(0, colon).trim().toLowerCase();
+        if (prop === 'opacity') {
+          const val = parseOpacityValue(decl.slice(colon + 1));
+          if (val !== null) styleOpacity = val;
+        } else if (prop === 'fill-opacity') {
+          const val = parseOpacityValue(decl.slice(colon + 1));
+          if (val !== null) styleFillOpacity = val;
+        }
+      }
+    } else if (a.lower === 'opacity') {
+      const val = parseOpacityValue(a.value);
+      if (val !== null) attrOpacity = val;
+    } else if (a.lower === 'fill-opacity') {
+      const val = parseOpacityValue(a.value);
+      if (val !== null) attrFillOpacity = val;
+    }
+  }
+  return {
+    opacity: styleOpacity ?? attrOpacity,
+    fillOpacity: styleFillOpacity ?? attrFillOpacity,
+  };
+}
 
 function normalizeFillValue(raw) {
   const s = String(raw ?? '').replace(/\s*!important\s*$/i, '').trim();
@@ -735,6 +784,8 @@ export function validateSvgMarkup(svg, opts = {}) {
     const curSayId = parentFrame ? parentFrame.sayId : 0;
     const curOffset = parentFrame ? { dx: parentFrame.dx, dy: parentFrame.dy } : { dx: 0, dy: 0 };
     const curFill = parentFrame ? parentFrame.fill : null;
+    const curOpacity = parentFrame ? parentFrame.opacity : 1;
+    const curFillOpacity = parentFrame ? parentFrame.fillOpacity : 1;
     const curStepStart = parentFrame ? parentFrame.stepStart : 1;
     const curStepEnd = parentFrame ? parentFrame.stepEnd : Infinity;
 
@@ -747,6 +798,10 @@ export function validateSvgMarkup(svg, opts = {}) {
       const attrs = parseSvgAttributes(tok.attrs);
       const ownFill = parseFillToken(attrs);
       const effectiveFill = ownFill ?? curFill;
+      const ownOpacity = parseOpacityProps(attrs);
+      const effectiveOpacity = curOpacity * (ownOpacity.opacity ?? 1);
+      const effectiveFillOpacity = ownOpacity.fillOpacity ?? curFillOpacity;
+      const effectiveFillAlpha = effectiveOpacity * effectiveFillOpacity;
       const ownStepRange = parseStepRange(attrs);
       const effectiveStepStart = ownStepRange ? Math.max(curStepStart, ownStepRange[0]) : curStepStart;
       const effectiveStepEnd = ownStepRange ? Math.min(curStepEnd, ownStepRange[1]) : curStepEnd;
@@ -813,6 +868,7 @@ export function validateSvgMarkup(svg, opts = {}) {
         smilViolations.push(`<${tok.tag}> 缺少合法的 attributeName 属性`);
       }
       if (curDefsDepth === 0) {
+        const isSolidFill = effectiveFill !== 'none' && effectiveFillAlpha >= MIN_SOLID_FILL_OPACITY;
         if (CONNECTOR_PRIMITIVE_TAGS.has(tok.lower)) {
           metrics.connectorCount++;
           metrics.primitiveCount++;
@@ -823,7 +879,7 @@ export function validateSvgMarkup(svg, opts = {}) {
           if (tok.lower === 'circle') geom = parseCircleGeometry(tok.attrs, curOffset, metrics.viewBox);
           else if (tok.lower === 'ellipse') geom = parseEllipseGeometry(tok.attrs, curOffset, metrics.viewBox);
           else if (tok.lower === 'polygon') geom = parsePolygonGeometry(tok.attrs, curOffset);
-          if (geom && effectiveFill !== 'none') {
+          if (geom && isSolidFill) {
             solidShapes.push({
               type: tok.lower,
               ...geom,
@@ -847,7 +903,7 @@ export function validateSvgMarkup(svg, opts = {}) {
               stepEnd: effectiveStepEnd,
             };
             rects.push(rectRec);
-            if (effectiveFill !== 'none') {
+            if (isSolidFill) {
               solidShapes.push({ type: 'rect', ...rectRec });
             }
           }
@@ -885,6 +941,8 @@ export function validateSvgMarkup(svg, opts = {}) {
           dx: curOffset.dx + ownShift.dx,
           dy: curOffset.dy + ownShift.dy,
           fill: effectiveFill,
+          opacity: effectiveOpacity,
+          fillOpacity: effectiveFillOpacity,
           stepStart: effectiveStepStart,
           stepEnd: effectiveStepEnd,
         });
