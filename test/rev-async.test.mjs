@@ -1,0 +1,398 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
+import { revAsync, listFilesAsync, invalidateRevCache } from '../serve.mjs';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SERVE = path.join(REPO, 'serve.mjs');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+    srv.on('error', reject);
+  });
+}
+
+function writeJson(file, obj) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(obj, null, 2) + '\n', 'utf8');
+}
+
+function seedTopic(root, slug, { filesCount = 3, qaCount = 3, withFilesDir = true, withQaDir = true } = {}) {
+  const dir = path.join(root, slug);
+  fs.mkdirSync(dir, { recursive: true });
+  writeJson(path.join(dir, 'topic.json'), {
+    schema: 2,
+    slug,
+    title: `Topic ${slug}`,
+    learner: 'tester',
+    scope: 'rev async test',
+    brief: 'brief',
+    starters: ['q1'],
+  });
+  if (withFilesDir) {
+    const filesDir = path.join(dir, 'files');
+    fs.mkdirSync(filesDir, { recursive: true });
+    for (let i = 0; i < filesCount; i++) {
+      const sub = i % 5 === 0 ? path.join(filesDir, `dir-${i % 10}`) : filesDir;
+      fs.mkdirSync(sub, { recursive: true });
+      fs.writeFileSync(path.join(sub, `file-${String(i).padStart(3, '0')}.md`), `# File ${i}\n`, 'utf8');
+    }
+  }
+  if (withQaDir) {
+    const qaDir = path.join(dir, 'data', 'qa');
+    fs.mkdirSync(qaDir, { recursive: true });
+    for (let i = 0; i < qaCount; i++) {
+      const id = `q-${String(i).padStart(3, '0')}`;
+      writeJson(path.join(qaDir, `${id}.json`), {
+        id,
+        at: '2026-01-01T00:00:00.000Z',
+        q: `Question ${i}`,
+        blocks: [{ t: 'text', md: `Answer ${i}` }],
+      });
+    }
+  }
+  return dir;
+}
+
+async function startServer(t, { extraEnv = {} } = {}) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-rev-async-'));
+  const vlHome = path.join(tmp, 'home');
+  fs.mkdirSync(vlHome, { recursive: true });
+
+  const port = await getFreePort();
+  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, [SERVE, 'run'], {
+    cwd: REPO,
+    env: {
+      ...process.env,
+      VIBE_LEARNING_HOME: vlHome,
+      VIBE_LEARNING_PORT: String(port),
+      VIBE_LEARNING_DREAM: 'off',
+      ...extraEnv,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  t.after(async () => {
+    child.kill('SIGTERM');
+    await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        resolve();
+      }, 2000);
+      child.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  let ready = false;
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(`${base}/__vl`);
+      if (r.ok) { ready = true; break; }
+    } catch { /* retry */ }
+    await sleep(100);
+  }
+  assert.equal(ready, true, 'serve.mjs did not become ready in time');
+
+  async function req(method, urlPath, body) {
+    const headers = {};
+    if (method !== 'GET') headers.Origin = base;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const res = await fetch(`${base}${urlPath}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let json = null;
+    try { json = JSON.parse(text); } catch { /* ignore */ }
+    return { status: res.status, text, json };
+  }
+
+  return { tmp, vlHome, base, req };
+}
+
+test('revAsync performs zero sync fs calls and preserves response shape and edge cases', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-rev-nosync-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const dir = seedTopic(tmp, 'normal', { filesCount: 5, qaCount: 4 });
+  // Add hidden file and symlink inside files/ to verify they are skipped
+  fs.writeFileSync(path.join(dir, 'files', '.hidden'), 'secret', 'utf8');
+  fs.symlinkSync(path.join(dir, 'topic.json'), path.join(dir, 'files', 'link.json'));
+
+  const emptyDir = seedTopic(tmp, 'empty', { withFilesDir: false, withQaDir: false });
+  const cappedDir = seedTopic(tmp, 'capped', { filesCount: 315, qaCount: 2 });
+
+  const syncFns = ['existsSync', 'statSync', 'readdirSync', 'realpathSync', 'readFileSync'];
+  const originals = {};
+  const syncHits = [];
+  for (const name of syncFns) {
+    originals[name] = fs[name];
+    fs[name] = function (...args) {
+      syncHits.push({ name, arg: String(args[0] ?? '') });
+      return originals[name].apply(this, args);
+    };
+  }
+
+  let rNormal, rEmpty, rCapped, filesList;
+  try {
+    invalidateRevCache(dir);
+    invalidateRevCache(emptyDir);
+    invalidateRevCache(cappedDir);
+
+    rNormal = await revAsync(dir);
+    rEmpty = await revAsync(emptyDir);
+    rCapped = await revAsync(cappedDir);
+    filesList = await listFilesAsync(dir);
+  } finally {
+    for (const name of syncFns) fs[name] = originals[name];
+  }
+
+  assert.deepEqual(syncHits, [], `Expected 0 sync fs calls, saw: ${JSON.stringify(syncHits)}`);
+
+  assert.equal(typeof rNormal.page, 'number');
+  assert.ok(rNormal.page > 0);
+  assert.equal(typeof rNormal.topic, 'number');
+  assert.ok(rNormal.topic > 0);
+  assert.ok(rNormal.files.startsWith('5:'), `Expected 5 files, got ${rNormal.files}`);
+  assert.equal(Object.keys(rNormal.docs).length, 4);
+  assert.ok(Array.isArray(rNormal.modes) && rNormal.modes.includes('deep'));
+  assert.equal(rNormal.lives, undefined);
+  assert.equal(rNormal.live, undefined);
+
+  assert.equal(rEmpty.files, '0:0');
+  assert.deepEqual(rEmpty.docs, {});
+
+  assert.ok(rCapped.files.startsWith('300:'), `Expected 300-file cap, got ${rCapped.files}`);
+  assert.equal(filesList.length, 5);
+  assert.ok(filesList.every((f) => !f.name.startsWith('.') && f.name !== 'link.json'));
+});
+
+test('revAsync coalesces 10 concurrent calls into a single disk scan and honors short TTL + invalidation', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-rev-coalesce-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const dir = seedTopic(tmp, 'coalesce', { filesCount: 20, qaCount: 20 });
+  const qaDir = path.join(dir, 'data', 'qa');
+  invalidateRevCache(dir);
+
+  const origReaddir = fsp.readdir;
+  let qaReaddirCount = 0;
+  fsp.readdir = function (p, ...args) {
+    if (path.resolve(String(p)) === path.resolve(qaDir)) qaReaddirCount++;
+    return origReaddir.call(this, p, ...args);
+  };
+
+  try {
+    // 10 concurrent cold requests -> 1 underlying scan
+    const batch = await Promise.all(Array.from({ length: 10 }, () => revAsync(dir)));
+    assert.equal(qaReaddirCount, 1, `Expected 1 qa readdir for 10 concurrent calls, got ${qaReaddirCount}`);
+    for (const r of batch) {
+      assert.equal(Object.keys(r.docs).length, 20);
+      assert.ok(r.files.startsWith('20:'));
+    }
+
+    // Immediate follow-up within TTL -> cache hit, still 1 scan
+    await revAsync(dir);
+    assert.equal(qaReaddirCount, 1, 'Expected cache hit within TTL');
+
+    // Explicit invalidation -> immediate rescan on next call
+    invalidateRevCache(dir);
+    await revAsync(dir);
+    assert.equal(qaReaddirCount, 2, 'Expected rescan immediately after invalidation');
+
+    // Wait past TTL (750ms) -> external edit becomes visible automatically
+    await sleep(850);
+    writeJson(path.join(qaDir, 'q-ext.json'), { id: 'q-ext', at: '2026-01-02T00:00:00Z', q: 'ext', blocks: [] });
+    const afterTtl = await revAsync(dir);
+    assert.equal(qaReaddirCount, 3, 'Expected rescan after TTL expiry');
+    assert.ok('qa/q-ext' in afterTtl.docs, 'External QA file should be visible after TTL');
+  } finally {
+    fsp.readdir = origReaddir;
+  }
+});
+
+test('HTTP write endpoints (POST add, PUT doc, DELETE doc) immediately invalidate rev cache and 404 still works', async (t) => {
+  const h = await startServer(t);
+  seedTopic(h.vlHome, 'write-test', { filesCount: 2, qaCount: 2 });
+
+  // Invalid / missing topic -> 404
+  const badSlug = await h.req('GET', '/BAD_SLUG/api/rev');
+  assert.equal(badSlug.status, 404);
+  const missingSlug = await h.req('GET', '/does-not-exist/api/rev');
+  assert.equal(missingSlug.status, 404);
+
+  // Warm cache
+  const r0 = await h.req('GET', '/write-test/api/rev');
+  assert.equal(r0.status, 200);
+  assert.equal(Object.keys(r0.json.docs).length, 2);
+
+  // POST add -> immediate GET rev sees new doc (no stale TTL read)
+  const addRes = await h.req('POST', '/write-test/api/add?col=qa', {
+    q: 'Added question',
+    blocks: [{ t: 'text', md: 'Added answer' }],
+  });
+  assert.equal(addRes.status, 200);
+  const newId = addRes.json.id;
+  assert.ok(newId);
+
+  const r1 = await h.req('GET', '/write-test/api/rev');
+  assert.equal(r1.status, 200);
+  assert.ok(`qa/${newId}` in r1.json.docs, 'POST add must immediately invalidate rev cache');
+  const mtime1 = r1.json.docs[`qa/${newId}`];
+
+  // Wait briefly so filesystem mtime advances, then PUT doc -> immediate GET rev sees new mtime
+  await sleep(25);
+  const putRes = await h.req('PUT', `/write-test/api/doc?path=qa/${newId}`, {
+    q: 'Updated question',
+    blocks: [{ t: 'text', md: 'Updated answer' }],
+  });
+  assert.equal(putRes.status, 200);
+
+  const r2 = await h.req('GET', '/write-test/api/rev');
+  assert.equal(r2.status, 200);
+  assert.ok(r2.json.docs[`qa/${newId}`] > mtime1, 'PUT doc must immediately invalidate rev cache');
+
+  // DELETE doc -> immediate GET rev drops the deleted doc
+  const delRes = await h.req('DELETE', `/write-test/api/doc?path=qa/${newId}`);
+  assert.equal(delRes.status, 200);
+
+  const r3 = await h.req('GET', '/write-test/api/rev');
+  assert.equal(r3.status, 200);
+  assert.equal(`qa/${newId}` in r3.json.docs, false, 'DELETE doc must immediately invalidate rev cache');
+});
+
+test('lives/live fields bypass rev snapshot cache and compute per-request offsets and excludeLive', async (t) => {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-rev-live-bin-'));
+  t.after(() => fs.rmSync(binDir, { recursive: true, force: true }));
+
+  const mockClaude = path.join(binDir, 'claude');
+  fs.writeFileSync(mockClaude, `#!${process.execPath}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const emit = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+const delta = (t) => emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: t } } });
+(async () => {
+  const p1 = JSON.stringify({ t: 'text', md: 'hello-stream-part-1' }) + '\\n';
+  delta(p1);
+  await sleep(1500);
+  emit({ type: 'result', subtype: 'success', is_error: false, result: p1 });
+})();
+`, { mode: 0o755 });
+
+  const h = await startServer(t, {
+    extraEnv: {
+      VIBE_LEARNING_AGENT: 'claude',
+      PATH: `${binDir}:${process.env.PATH || ''}`,
+    },
+  });
+  seedTopic(h.vlHome, 'live-test', { filesCount: 1, qaCount: 1 });
+
+  // Warm rev snapshot cache
+  const warm = await h.req('GET', '/live-test/api/rev');
+  assert.equal(warm.status, 200);
+  assert.equal(warm.json.lives, undefined);
+
+  // Start a streaming ask in the background
+  const askPromise = fetch(`${h.base}/live-test/api/ask`, {
+    method: 'POST',
+    headers: { Origin: h.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      qa: { id: 'live-q1', q: 'Live question?' },
+      turns: [{ role: 'user', content: 'Live question?' }],
+    }),
+  });
+
+  // Poll until live text arrives
+  let fullLive = null;
+  for (let i = 0; i < 30; i++) {
+    const r = await h.req('GET', '/live-test/api/rev');
+    if (r.json?.live?.text && r.json.live.text.length > 10) {
+      fullLive = r.json.live;
+      break;
+    }
+    await sleep(50);
+  }
+  assert.ok(fullLive, 'Expected active live stream in rev response');
+  assert.equal(fullLive.id, 'live-q1');
+
+  // Immediately (well within 750ms TTL) query with excludeLive and with liveOffsets
+  const [rExcluded, rDelta, rFull] = await Promise.all([
+    h.req('GET', '/live-test/api/rev?excludeLive=live-q1'),
+    h.req('GET', '/live-test/api/rev?liveOffsets=live-q1:5:0'),
+    h.req('GET', '/live-test/api/rev'),
+  ]);
+
+  assert.equal(rExcluded.json.live.text, undefined);
+  assert.equal(rExcluded.json.live.delta, undefined);
+
+  assert.equal(rDelta.json.live.offset, 5);
+  assert.equal(rDelta.json.live.text, undefined);
+  assert.equal(rDelta.json.live.delta, fullLive.text.slice(5));
+
+  assert.equal(rFull.json.live.text, fullLive.text);
+
+  // Let ask finish cleanly
+  const askRes = await askPromise;
+  await askRes.text();
+});
+
+test('300 files + 300 QAs with 10 concurrent revAsync calls stays non-blocking and coalesces to 1 scan', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-rev-bench-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const dir = seedTopic(tmp, 'bench', { filesCount: 300, qaCount: 300 });
+  const qaDir = path.join(dir, 'data', 'qa');
+  invalidateRevCache(dir);
+
+  const origReaddir = fsp.readdir;
+  let qaScans = 0;
+  fsp.readdir = function (p, ...args) {
+    if (path.resolve(String(p)) === path.resolve(qaDir)) qaScans++;
+    return origReaddir.call(this, p, ...args);
+  };
+
+  // Yield a tick before measuring so setup work does not pollute the measurement
+  await sleep(10);
+  const hist = monitorEventLoopDelay({ resolution: 1 });
+  hist.enable();
+
+  let revDone = false;
+  let ticksDuringScan = 0;
+  const tickTimer = setInterval(() => {
+    if (!revDone) ticksDuringScan++;
+  }, 1);
+
+  let results;
+  try {
+    results = await Promise.all(Array.from({ length: 10 }, () => revAsync(dir)));
+    revDone = true;
+  } finally {
+    clearInterval(tickTimer);
+    hist.disable();
+    fsp.readdir = origReaddir;
+  }
+
+  assert.equal(results.length, 10);
+  assert.ok(results[0].files.startsWith('300:'));
+  assert.equal(Object.keys(results[0].docs).length, 300);
+  assert.equal(qaScans, 1, `Expected 1 coalesced scan for 10 concurrent calls, got ${qaScans}`);
+  assert.ok(ticksDuringScan >= 1, `Expected event loop to remain responsive (timer ticks during scan >= 1, got ${ticksDuringScan})`);
+});
