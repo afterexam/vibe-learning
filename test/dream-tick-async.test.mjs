@@ -558,25 +558,28 @@ test('topicDream preserves title changes made after model answers and before wri
     writeJson(path.join(dir, 'data', 'qa', `q${i}.json`), makeQa(`q${i}`), oldTime + i * 1000);
   }
 
-  // Stub claude: emit the answer first, then simulate another request renaming the topic before topicDream writes back
+  // Stub claude: update topic.json atomically (temp file + renameSync) before emitting the answer,
+  // simulating a concurrent title/mode edit after topicDream's initial read and before write-back without a race.
   const stub = `#!/usr/bin/env node
 const fs = require('node:fs');
 const topicFile = ${JSON.stringify(topicFile)};
 const chunks = [];
 process.stdin.on('data', (c) => chunks.push(c));
 process.stdin.on('end', () => {
+  const cur = JSON.parse(fs.readFileSync(topicFile, 'utf8'));
+  cur.title = '模型答完后改的新标题';
+  cur.mode = 'deep';
+  const tmpFile = topicFile + '.tmp.' + process.pid;
+  fs.writeFileSync(tmpFile, JSON.stringify(cur, null, 2) + '\\n', 'utf8');
+  fs.renameSync(tmpFile, topicFile);
+
   const result = JSON.stringify({
     brief: '整理后的底稿。',
     starters: ['继续深入？'],
     scope: '新范围',
     digest: { subject: '计算机', text: '已掌握核心概念（qa: q3）。' },
   });
-  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result }) + '\\n', () => {
-    const cur = JSON.parse(fs.readFileSync(topicFile, 'utf8'));
-    cur.title = '模型答完后改的新标题';
-    cur.mode = 'deep';
-    fs.writeFileSync(topicFile, JSON.stringify(cur, null, 2) + '\\n', 'utf8');
-  });
+  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result }) + '\\n');
 });
 `;
   fs.writeFileSync(path.join(binDir, 'claude'), stub, { mode: 0o755 });
