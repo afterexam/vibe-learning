@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const INSTALL_SH = path.join(REPO, 'install.sh');
 const INSTALL_PS1 = path.join(REPO, 'install.ps1');
+const CHECK_SYNTAX_SH = path.join(REPO, 'scripts', 'check-syntax.sh');
 const PACKAGE_JSON = path.join(REPO, 'package.json');
 const README_MD = path.join(REPO, 'README.md');
 const LICENSE_FILE = path.join(REPO, 'LICENSE');
@@ -275,6 +276,155 @@ test('release workflow packages versioned archives and SHA256SUMS.txt with minim
 test('install.sh has valid bash syntax', () => {
   const res = spawnSync('bash', ['-n', INSTALL_SH], { encoding: 'utf8' });
   assert.equal(res.status, 0, res.stderr);
+});
+
+test('install.ps1 has valid PowerShell syntax', (t) => {
+  const probe = spawnSync('pwsh', ['--version'], { encoding: 'utf8' });
+  const isCI = Boolean(process.env.CI && process.env.CI !== 'false' && process.env.CI !== '0');
+  if (probe.error?.code === 'ENOENT') {
+    if (isCI) {
+      assert.fail('pwsh is required in CI to validate install.ps1 syntax');
+    }
+    t.skip('pwsh is not installed locally');
+    return;
+  }
+
+  const res = spawnSync(
+    'pwsh',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      [
+        '$ErrorActionPreference = "Stop"',
+        '$tokens = $null',
+        '$errors = $null',
+        '[void][System.Management.Automation.Language.Parser]::ParseFile($env:VL_PS1_FILE, [ref]$tokens, [ref]$errors)',
+        'if ($errors -and $errors.Count -gt 0) {',
+        '  foreach ($err in $errors) { [Console]::Error.WriteLine($err.ToString()) }',
+        '  exit 1',
+        '}',
+      ].join('\n'),
+    ],
+    {
+      encoding: 'utf8',
+      env: { ...process.env, VL_PS1_FILE: INSTALL_PS1 },
+    },
+  );
+  assert.equal(res.status, 0, res.stderr || res.stdout);
+});
+
+test('scripts/check-syntax.sh passes on the repository and covers first-party JS and JSON manifests', () => {
+  const res = spawnSync('bash', [CHECK_SYNTAX_SH], { cwd: REPO, encoding: 'utf8' });
+  assert.equal(res.status, 0, `stdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+  assert.match(res.stdout, /node --check vendor\/vl-a11y\.js/);
+  assert.match(res.stdout, /node --check vendor\/vl-overlay\.js/);
+  assert.match(res.stdout, /node --check vendor\/vl-custom-api\.js/);
+  assert.doesNotMatch(res.stdout, /vendor\/marked\.min\.js/);
+  assert.doesNotMatch(res.stdout, /vendor\/purify\.min\.js/);
+  assert.match(res.stdout, /json parse package\.json/);
+  assert.match(res.stdout, /json parse plugin\.json/);
+  assert.match(res.stdout, /json parse mcp_config\.json/);
+  assert.match(res.stdout, /json parse eval\/questions\.json/);
+});
+
+test('scripts/check-syntax.sh rejects broken JS, JSON, and PowerShell syntax and enforces pwsh in CI', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-syntax-check-test-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  function resolveCmd(name) {
+    return execFileSync('bash', ['-c', 'command -v "$1"', '_', name], { encoding: 'utf8' }).trim();
+  }
+
+  // Minimal PATH without pwsh so missing-pwsh behavior is testable even on CI runners with pwsh
+  const noPwshBin = path.join(tmp, 'no-pwsh-bin');
+  fs.mkdirSync(noPwshBin, { recursive: true });
+  fs.symlinkSync(process.execPath, path.join(noPwshBin, 'node'));
+  fs.symlinkSync(resolveCmd('bash'), path.join(noPwshBin, 'bash'));
+  fs.symlinkSync(resolveCmd('dirname'), path.join(noPwshBin, 'dirname'));
+
+  function makeFixtureRepo(name, files) {
+    const dir = path.join(tmp, name);
+    fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+    fs.copyFileSync(CHECK_SYNTAX_SH, path.join(dir, 'scripts', 'check-syntax.sh'));
+    for (const [rel, content] of Object.entries(files)) {
+      const target = path.join(dir, rel);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content, 'utf8');
+    }
+    return dir;
+  }
+
+  // 1. Broken first-party vendor/vl-*.js
+  const badJsRepo = makeFixtureRepo('bad-js', {
+    'vendor/vl-broken.js': 'function broken( {\n',
+  });
+  const badJsRes = spawnSync('bash', [path.join(badJsRepo, 'scripts', 'check-syntax.sh')], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: noPwshBin, CI: '' },
+  });
+  assert.notEqual(badJsRes.status, 0, 'broken vendor/vl-*.js must fail check-syntax.sh');
+
+  // 2. Broken JSON manifest
+  const badJsonRepo = makeFixtureRepo('bad-json', {
+    'plugin.json': '{ "broken": }\n',
+  });
+  const badJsonRes = spawnSync('bash', [path.join(badJsonRepo, 'scripts', 'check-syntax.sh')], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: noPwshBin, CI: '' },
+  });
+  assert.notEqual(badJsonRes.status, 0, 'broken JSON manifest must fail check-syntax.sh');
+
+  // 3. Broken PowerShell script
+  const badPs1Repo = makeFixtureRepo('bad-ps1', {
+    'install.ps1': 'function Broken {\n',
+  });
+  const hasRealPwsh = spawnSync('pwsh', ['--version'], { encoding: 'utf8' }).error?.code !== 'ENOENT';
+  if (hasRealPwsh) {
+    const badPs1Res = spawnSync('bash', [path.join(badPs1Repo, 'scripts', 'check-syntax.sh')], {
+      encoding: 'utf8',
+    });
+    assert.notEqual(badPs1Res.status, 0, 'broken install.ps1 must fail check-syntax.sh under pwsh');
+  } else {
+    const stubPwshBin = path.join(tmp, 'stub-pwsh-bin');
+    fs.mkdirSync(stubPwshBin, { recursive: true });
+    fs.symlinkSync(process.execPath, path.join(stubPwshBin, 'node'));
+    fs.symlinkSync(resolveCmd('bash'), path.join(stubPwshBin, 'bash'));
+    fs.symlinkSync(resolveCmd('dirname'), path.join(stubPwshBin, 'dirname'));
+    makeExecutable(
+      path.join(stubPwshBin, 'pwsh'),
+      `#!/usr/bin/env bash
+if [ -z "\${VL_PS1_FILE:-}" ] || [ ! -f "$VL_PS1_FILE" ]; then
+  echo "missing VL_PS1_FILE" >&2
+  exit 2
+fi
+echo "Missing closing '}' in statement block" >&2
+exit 1
+`,
+    );
+    const badPs1Res = spawnSync('bash', [path.join(badPs1Repo, 'scripts', 'check-syntax.sh')], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: stubPwshBin, CI: '' },
+    });
+    assert.notEqual(badPs1Res.status, 0, 'pwsh parse failure must fail check-syntax.sh');
+    assert.match(badPs1Res.stderr, /Missing closing/);
+  }
+
+  // 4. Missing pwsh in CI must fail
+  const ciNoPwshRes = spawnSync('bash', [path.join(badPs1Repo, 'scripts', 'check-syntax.sh')], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: noPwshBin, CI: 'true' },
+  });
+  assert.notEqual(ciNoPwshRes.status, 0, 'missing pwsh must fail when CI=true');
+  assert.match(ciNoPwshRes.stderr, /pwsh/i);
+
+  // 5. Missing pwsh locally warns and skips
+  const localNoPwshRes = spawnSync('bash', [path.join(badPs1Repo, 'scripts', 'check-syntax.sh')], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: noPwshBin, CI: '' },
+  });
+  assert.equal(localNoPwshRes.status, 0, `stdout:\n${localNoPwshRes.stdout}\nstderr:\n${localNoPwshRes.stderr}`);
+  assert.match(localNoPwshRes.stderr, /warning:.*pwsh/i);
 });
 
 test('install.sh installs versioned release archive after verifying SHA256SUMS.txt', (t) => {
