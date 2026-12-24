@@ -6,7 +6,7 @@
 // 复述：白框右上角的图标、复述页（看不到原回答、图能收进思维模型、能回到原回答）、复述合集、新开一页复述再返回。
 // 删除备注：卡片上和备注页顶上的「删除」，点两下才删，连同下面挂着的备注一起删。
 // 跟着窗口大小变：没有备注的页问答在窗口正中，大窗口里问答区等比放大，目录不超出窗口。
-// 整页会不会被滚动、文字有没有撑出框、图有没有比回答区还宽、每种图有没有画出来、脚本有没有报错。有问题时退出码是 1。
+// 整页会不会被滚动、文字有没有撑出框、图有没有比回答区还宽、每种图有没有画出来、脚本有没有报错。发现排版问题时退出码是 1；格式校验报错、找不到 Chrome、超时崩溃或没拿到检查结果等检查器故障时退出码是 2。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,13 +20,13 @@ const lint = checkTopic(dir);
 for (const w of lint.warnings) console.warn('提醒：' + w);
 if (lint.errors.length) {
   console.error('格式有问题：\n' + lint.errors.map((e) => '- ' + e).join('\n'));
-  process.exit(1);
+  process.exit(2);
 }
 // 服务端 checkAnswer 回归：未转义 SVG 引号 + XML 声明都能通过并标记 repaired
 const caRes = checkAnswer('{"t":"view","kind":"draw","svg":"<?xml version="1.0"?><svg viewBox="0 0 200 80"><rect x="10" y="10" width="180" height="60"/></svg>"}');
 if (caRes.error || !caRes.repaired || !caRes.objs?.length) {
   console.error('checkAnswer 没能修复带未转义引号与 XML 声明的 SVG：', caRes.error || caRes);
-  process.exit(1);
+  process.exit(2);
 }
 // 使用共享视觉校验器汇总项目内已保存问答的 SVG 质量门禁状态
 for (const qa of (() => { try { return fs.readdirSync(path.join(dir, 'data', 'qa')).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(fs.readFileSync(path.join(dir, 'data', 'qa', n), 'utf8'))).filter(Boolean); } catch { return []; } })()) {
@@ -43,7 +43,7 @@ const chrome = process.env.CHROME || [
 ].find((p) => fs.existsSync(p));
 if (!chrome) {
   console.error('找不到 Chrome。装好 Chrome，或者用环境变量 CHROME 指定路径。');
-  process.exit(1);
+  process.exit(2);
 }
 
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
@@ -78,7 +78,7 @@ const fixture = {
     // 一张图分几页亮出来（页面上 AI 的回答用的）：底子一直在，data-step="2" 第 2 页起出来，"2-2" 只在第 2 页，"3" 第 3 页起
     { t: 'view', kind: 'steps', title: '一张图分几页亮', alt: '三页', steps: [{ md: '第一页只有底子' }, { md: '第二页多出一个框，外面亮一圈' }, { md: '第三页再多一个框，亮的那圈没了' }], svg: '<svg viewBox="0 0 720 120"><rect x="20" y="20" width="200" height="80" rx="10" style="fill:var(--accent-soft)"/><g data-step="2"><rect x="260" y="20" width="200" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/></g><rect data-step="2-2" x="255" y="15" width="210" height="90" rx="12" style="fill:none;stroke:var(--marker);stroke-width:4"/><g data-step="3"><rect x="500" y="20" width="200" height="80" rx="10" style="fill:var(--marker)"/></g></svg>' },
     // 边讲边画：每页的话画在图里（data-say），上面不放说明；翻过去以后变淡；第 2 页带同页重叠标签验证自动挪开
-    { t: 'view', kind: 'steps', title: '边讲边画', alt: '三页，话在图里', steps: [{ say: '第一页的话' }, { say: '第二页的话' }, { say: '第三页的话' }], svg: '<svg viewBox="0 0 600 120"><g data-say="1"><text x="20" y="30">第一页的话</text></g><g data-step="2"><rect x="300" y="34" width="160" height="44" rx="6" style="fill:var(--accent-soft)"/><text x="380" y="56" text-anchor="middle" font-size="13">同页标签一</text><text x="380" y="58" text-anchor="middle" font-size="13">同页标签二</text></g><g data-say="2"><text x="20" y="60">第二页的话</text></g><g data-say="3"><text x="20" y="90">第三页的话</text></g></svg>' },
+    { t: 'view', kind: 'steps', title: '边讲边画', alt: '三页，话在图里', steps: [{ say: '第一页的话' }, { say: '第二页的话' }, { say: '第三页的话' }], svg: '<svg viewBox="0 0 600 120"><g data-say="1"><text x="20" y="30" style="fill:var(--ink)">第一页的话</text></g><g data-step="2"><rect x="300" y="34" width="160" height="44" rx="6" style="fill:var(--accent-soft)"/><text x="380" y="56" text-anchor="middle" font-size="13">同页标签一</text><text x="380" y="58" text-anchor="middle" font-size="13">同页标签二</text></g><g data-say="2"><text x="20" y="60" style="fill:var(--accent)">第二页的话</text></g><g data-say="3"><text x="20" y="90" style="fill:var(--ink)">第三页的话</text></g></svg>' },
     // 动效编排：路径绘制（draw）、滑入（slide）、缩放（scale）、旋转（rotate）、脉动（pulse）、延迟（data-delay）、聚焦/淡化（data-focus）
     { t: 'view', kind: 'steps', title: '动效编排', alt: '三页动效演示', steps: [{ md: '第一步：起点框' }, { md: '第二步：连线绘制，目标框滑入' }, { md: '第三步：结果放大并脉动，旧步骤变淡' }], svg: '<svg viewBox="0 0 600 140"><g data-focus="1"><rect x="20" y="40" width="120" height="60" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="80" y="75" text-anchor="middle">起点</text></g><path data-step="2" data-anim="draw" data-dur="400ms" d="M140 70 L240 70" style="fill:none;stroke:var(--accent);stroke-width:3"/><g data-step="2" data-anim="slide" data-from="left" data-delay="120ms" data-focus="dim"><rect x="240" y="40" width="120" height="60" rx="10" style="fill:var(--sheet);stroke:var(--accent)"/><text x="300" y="75" text-anchor="middle">处理</text></g><path data-step="3" data-anim="draw" d="M360 70 L450 70" style="fill:none;stroke:var(--ok);stroke-width:3"/><g data-step="3" data-anim="scale" data-delay="150ms"><rect x="450" y="40" width="120" height="60" rx="10" style="fill:var(--marker);stroke:var(--r-causes)"/><text x="510" y="75" text-anchor="middle" style="fill:var(--marker-ink)">结果</text></g><circle data-step="3" data-anim="pulse" cx="560" cy="48" r="7" style="fill:var(--accent)"/></svg>' },    { t: 'img', items: [{ src: 'media/样例.jpg', caption: '一张截图的说明，长一点看看换行' }, { src: 'media/样例二.jpg', caption: '第二张' }] },
     { t: 'fold', kind: 'quiz', title: 'Q1　一道自测题，题目比较长，看看折起来的时候怎么换行', md: '答案。' },
@@ -411,7 +411,27 @@ const runner = `<script>
       const st = sample().querySelector('.st.says');
       if (!st) { out.push({ where: '边讲边画', kind: '没画出来（或图上面还放着说明）', detail: '' }); return; }
       if ([...st.querySelectorAll('.st-cap')].some((el) => el.offsetParent)) out.push({ where: '边讲边画', kind: '图上面不该再有说明', detail: '' });
-      const said = () => ['1', '2', '3'].map((n) => { const el = st.querySelector('.st-pic [data-say="' + n + '"]'); return !el || getComputedStyle(el).visibility === 'hidden' ? '无' : el.classList.contains('st-said') ? '淡' : '新'; }).join('');
+      const effOpacity = (node) => {
+        let a = 1;
+        for (let cur = node; cur && cur !== st; cur = cur.parentElement) {
+          const o = parseFloat(getComputedStyle(cur).opacity);
+          if (!Number.isNaN(o)) a *= o;
+        }
+        return a;
+      };
+      const said = () => {
+        const hadInstant = st.classList.contains('st-instant');
+        st.classList.add('st-instant');
+        const res = ['1', '2', '3'].map((n) => {
+          const el = st.querySelector('.st-pic [data-say="' + n + '"]');
+          if (!el || getComputedStyle(el).visibility === 'hidden') return '无';
+          const txt = el.querySelector('text, tspan, foreignObject') || el;
+          const op = effOpacity(txt);
+          return el.classList.contains('st-said') && op < 0.99 ? '淡' : op >= 0.99 ? '新' : '淡';
+        }).join('');
+        if (!hadInstant) st.classList.remove('st-instant');
+        return res;
+      };
       const want = ['新无无', '淡新无', '淡淡新'];
       for (let k = 0; k < 3; k++) {
         if (k) st.querySelector('[data-stmove="1"]').click();
@@ -451,11 +471,18 @@ const runner = `<script>
       if (!p2 || !p2.classList.contains('st-draw') || !(parseFloat(p2.style.getPropertyValue('--st-len')) > 0)) out.push({ where: '动效编排', kind: 'draw 路径没量出长度', detail: p2 ? p2.style.getPropertyValue('--st-len') : '缺元素' });
       if (!g2 || g2.style.getPropertyValue('--st-dx') !== '-24px' || g2.style.getPropertyValue('--st-delay') !== '120ms') out.push({ where: '动效编排', kind: 'slide/delay 参数没生效', detail: g2 ? g2.style.getPropertyValue('--st-dx') + '/' + g2.style.getPropertyValue('--st-delay') : '缺元素' });
       if (!f1 || !f1.classList.contains('st-focus')) out.push({ where: '动效编排', kind: '第 1 页聚焦没高亮', detail: '' });
+      const dimOpacity = (node) => {
+        const hadInstant = st.classList.contains('st-instant');
+        st.classList.add('st-instant');
+        const o = parseFloat(getComputedStyle(node).opacity);
+        if (!hadInstant) st.classList.remove('st-instant');
+        return o;
+      };
       st.querySelector('[data-stmove="1"]').click();
       if (p2 && p2.classList.contains('st-off')) out.push({ where: '动效编排', kind: '翻到第 2 页后 draw 路径还藏着', detail: '' });
-      if (f1 && !f1.classList.contains('st-dim')) out.push({ where: '动效编排', kind: '翻到第 2 页后旧聚焦没变淡', detail: '' });
+      if (f1 && (!f1.classList.contains('st-dim') || !(dimOpacity(f1) < 0.99))) out.push({ where: '动效编排', kind: '翻到第 2 页后旧聚焦没变淡', detail: f1 ? String(dimOpacity(f1)) : '' });
       st.querySelector('[data-stmove="1"]').click();
-      if (g2 && !g2.classList.contains('st-dim')) out.push({ where: '动效编排', kind: '翻到第 3 页后 data-focus="dim" 没变淡', detail: '' });
+      if (g2 && (!g2.classList.contains('st-dim') || !(dimOpacity(g2) < 0.99))) out.push({ where: '动效编排', kind: '翻到第 3 页后 data-focus="dim" 没变淡', detail: g2 ? String(dimOpacity(g2)) : '' });
       if (pulse && !pulse.classList.contains('st-pulse-on')) out.push({ where: '动效编排', kind: '第 3 页 pulse 没激活', detail: '' });
       const playBtn = st.querySelector('[data-stplay]');
       const replayBtn = st.querySelector('[data-streplay]');
@@ -950,6 +977,7 @@ const file = path.join(tmp, 'index.html');
 fs.writeFileSync(file, pageHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
 
 let total = 0;
+let runnerErrors = 0;
 for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000'], ['大屏', '2048,1100'], ['手机', '390,844']]) {
   let dom = '';
   try {
@@ -957,12 +985,19 @@ for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000
       { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 120000 });
   } catch (e) {
     console.error(`${label}：Chrome 没跑完（${e.message.split('\n')[0]}）`);
-    total++;
+    runnerErrors++;
     continue;
   }
   const m = dom.match(/<pre id="vl-check">([\s\S]*?)<\/pre>/);
-  if (!m) { console.error(`${label}：没拿到检查结果，页面可能没加载完。`); total++; continue; }
-  const issues = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+  if (!m) { console.error(`${label}：没拿到检查结果，页面可能没加载完。`); runnerErrors++; continue; }
+  let issues;
+  try {
+    issues = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+  } catch (e) {
+    console.error(`${label}：检查结果 JSON 解析失败（${e.message}）`);
+    runnerErrors++;
+    continue;
+  }
   const seen = new Set();
   const uniq = issues.filter((x) => { const k = x.where + x.kind + x.detail; if (seen.has(k)) return false; seen.add(k); return true; });
   if (!uniq.length) { console.log(`${label}（${size.replace(',', '×')}）：没问题。自己画的图和现成格式都画出来了，边讲边画的图话在图里、翻过去变淡；备注对齐、能点开、单击能展开成整页、能标颜色；左边的目录只列页、一页一行、备注页缩进、不贴正文；没有备注的页在窗口正中，大窗口里跟着放大；能标记、能取消标记、问题里也能标记、能加新备注；地图一页一块、能跳，标记在地图里、点了能跳到那处标记，按住右键能拖动地图；「返回」能一步步退回去，往上走不多记步，直接打开的备注页一层层往上，退到头带人出项目；复述图标、复述页、收进思维模型、复述合集、新开复述都对；备注能删，点两下才删，连同下面挂着的一起删。`); continue; }
@@ -971,4 +1006,5 @@ for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000
   for (const x of uniq) console.log(`- [${x.where}] ${x.kind}${x.detail ? '：' + x.detail : ''}`);
 }
 fs.rmSync(tmp, { recursive: true, force: true });
+if (runnerErrors) process.exit(2);
 process.exit(total ? 1 : 0);
