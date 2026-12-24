@@ -1,10 +1,11 @@
 # CI 和真模型出图评测
 
-两条 GitHub Actions：
+三条 GitHub Actions：
 
 | 工作流 | 文件 | 什么时候跑 | 要不要密钥 |
 |---|---|---|---|
-| 离线 CI | `.github/workflows/ci.yml` | 每个 PR、合入 main、手动 | 不要 |
+| 离线 CI | `.github/workflows/ci.yml` | 每个 PR、合入 main、手动、被发布工作流复用（`workflow_call`） | 不要 |
+| 版本发布 | `.github/workflows/release.yml` | 推送 `v*` 版本标签 | 不要（仅用内置 `GITHUB_TOKEN` 与 OIDC） |
 | 真模型出图评测 | `.github/workflows/eval-live-visual.yml` | 手动、每天北京时间 02:30（main）、PR 带 `live-eval` 标签时（加标签和之后每次推送） | 要，放在 environment `live-eval` |
 
 ## 离线 CI 做什么
@@ -17,7 +18,25 @@ Ubuntu 24.04 + Node 22（`package.json` 的 engines 是 `>=18`，但测试和评
 4. `node eval/visual-eval.mjs --dry-run --limit 2`：用本机假模型把评测整条路走一遍（见下）。
 5. `node check.mjs test/fixtures/ci-sample`：仓库自带的排版与交互检查，覆盖宽屏、中等、大屏、手机四种窗口。作为正式阻塞门禁，任一视口失败都会阻止 PR 合并。
 
-工作流只有 `contents: read` 权限，所有 action 都钉在提交 SHA 上。PR 推送新提交会自动取消同一 PR 上未完成的旧运行；合入 `main` 分支的提交不会互相取消，每次合入都会完整验证。
+工作流只有 `contents: read` 权限，所有 action 都钉在提交 SHA 上。PR 推送新提交会自动取消同一 PR 上未完成的旧运行；合入 `main` 分支的提交不会互相取消，每次合入都会完整验证。同时支持 `workflow_call`，供 `.github/workflows/release.yml` 在发版前直接复用全量离线门禁。
+
+## 版本发布（`release.yml`）做什么
+
+推送 `v*` 标签（例如 `v1.0.0`）时触发，按三个串联阶段执行，默认顶层权限为 `contents: read`，所有第三方 action 均固定在完整提交 SHA 上：
+
+1. **`verify`（只读门禁）**：通过 `uses: ./.github/workflows/ci.yml` 直接复用全量离线 CI（静态语法检查、`npm test`、评测流水线 dry-run、四视口排版与交互检查），仅保留 `contents: read` 权限。任一检查失败都会立刻终止流水线，阻止后续打包与发布。
+2. **`build`（只读构建）**：依赖 `verify`（`needs: verify`），继承顶层 `contents: read` 权限，使用 `persist-credentials: false` 检出代码，打包与安装脚本约定一致的 `vibe-learning-${TAG}.tar.gz`、`vibe-learning-${TAG}.zip` 及 `SHA256SUMS.txt`，并通过 `actions/upload-artifact` 上传为 `release-archives-${{ github.ref_name }}`。
+3. **`publish`（最小写权限发布与溯源）**：依赖 `build`（`needs: build`），仅此阶段授予 `contents: write`、`id-token: write` 与 `attestations: write`。不重新检出源码也不重新打包，直接通过 `actions/download-artifact` 下载 `build` 阶段产出的不可变文件，使用 `gh release upload --clobber` 或 `gh release create` 发布到 GitHub Releases，并调用 `actions/attest-build-provenance` 为 `.tar.gz`、`.zip` 和 `SHA256SUMS.txt` 签发 GitHub Artifact Attestations。
+
+### 校验发布产物的构建溯源证明
+
+终端用户除了通过安装脚本自动校验 `SHA256SUMS.txt`，还可以使用 GitHub CLI（`gh`）验证任意发布产物确实由本仓库的发布工作流构建：
+
+```bash
+gh attestation verify vibe-learning-v1.0.0.tar.gz --repo afterexam/vibe-learning
+gh attestation verify vibe-learning-v1.0.0.zip --repo afterexam/vibe-learning
+gh attestation verify SHA256SUMS.txt --repo afterexam/vibe-learning
+```
 
 ## 真模型出图评测做什么
 

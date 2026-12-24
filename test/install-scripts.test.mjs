@@ -13,6 +13,7 @@ const INSTALL_PS1 = path.join(REPO, 'install.ps1');
 const PACKAGE_JSON = path.join(REPO, 'package.json');
 const README_MD = path.join(REPO, 'README.md');
 const LICENSE_FILE = path.join(REPO, 'LICENSE');
+const CI_YML = path.join(REPO, '.github', 'workflows', 'ci.yml');
 const RELEASE_YML = path.join(REPO, '.github', 'workflows', 'release.yml');
 
 function sha256Buffer(buf) {
@@ -261,15 +262,62 @@ test('install.ps1 supports VIBE_LEARNING_VERSION and VIBE_LEARNING_SHA256 before
   assert.ok(assertFn.indexOf('Remove-Item') < assertFn.indexOf('Fail '));
 });
 
-test('release workflow packages versioned archives and SHA256SUMS.txt with minimal contents: write permission', () => {
+test('release workflow gates on reusable ci.yml, isolates read-only build from publish, and attests release artifacts', () => {
+  const ciYml = fs.readFileSync(CI_YML, 'utf8');
+  assert.match(ciYml, /^on:\s*\n[\s\S]*?^\s{2}pull_request:/m);
+  assert.match(ciYml, /^on:\s*\n[\s\S]*?^\s{2}push:/m);
+  assert.match(ciYml, /^on:\s*\n[\s\S]*?^\s{2}workflow_dispatch:/m);
+  assert.match(ciYml, /^on:\s*\n[\s\S]*?^\s{2}workflow_call:/m);
+
   const yml = fs.readFileSync(RELEASE_YML, 'utf8');
   assert.match(yml, /tags:\s*\n\s*-\s*'v\*'/);
   assert.match(yml, /^permissions:\s*\n\s*contents:\s*read/m);
-  assert.match(yml, /jobs:\s*\n\s*release:[\s\S]*?permissions:\s*\n\s*contents:\s*write/);
-  assert.ok(yml.includes('vibe-learning-${TAG}.tar.gz'));
-  assert.ok(yml.includes('vibe-learning-${TAG}.zip'));
-  assert.ok(yml.includes('SHA256SUMS.txt'));
-  assert.ok(yml.includes('sha256sum'));
+
+  const verifyStart = yml.indexOf('\n  verify:');
+  const buildStart = yml.indexOf('\n  build:');
+  const publishStart = yml.indexOf('\n  publish:');
+  assert.ok(verifyStart !== -1, 'release.yml must define verify job');
+  assert.ok(buildStart > verifyStart, 'release.yml must define build job after verify');
+  assert.ok(publishStart > buildStart, 'release.yml must define publish job after build');
+
+  const verifyJob = yml.slice(verifyStart, buildStart);
+  const buildJob = yml.slice(buildStart, publishStart);
+  const publishJob = yml.slice(publishStart);
+
+  // verify reuses offline ci.yml with read-only permissions
+  assert.match(verifyJob, /uses:\s*\.\/\.github\/workflows\/ci\.yml/);
+  assert.doesNotMatch(verifyJob, /\b(contents|id-token|attestations):\s*write\b/);
+
+  // build depends on verify, stays read-only, packages archives + SHA256SUMS.txt, and uploads artifact
+  assert.match(buildJob, /^\s{4}needs:\s*verify\b/m);
+  assert.doesNotMatch(buildJob, /\b(contents|id-token|attestations):\s*write\b/);
+  assert.match(buildJob, /persist-credentials:\s*false/);
+  assert.ok(buildJob.includes('vibe-learning-${TAG}.tar.gz'));
+  assert.ok(buildJob.includes('vibe-learning-${TAG}.zip'));
+  assert.ok(buildJob.includes('SHA256SUMS.txt'));
+  assert.ok(buildJob.includes('sha256sum'));
+  assert.match(buildJob, /uses:\s*actions\/upload-artifact@[0-9a-f]{40}\b/);
+  assert.match(buildJob, /name:\s*release-archives-\$\{\{\s*github\.ref_name\s*\}\}/);
+
+  // publish depends on build, holds minimal write + attestation permissions, downloads artifact, releases, and attests
+  assert.match(publishJob, /^\s{4}needs:\s*build\b/m);
+  assert.match(publishJob, /permissions:\s*\n[\s\S]*?\bcontents:\s*write\b/);
+  assert.match(publishJob, /permissions:\s*\n[\s\S]*?\bid-token:\s*write\b/);
+  assert.match(publishJob, /permissions:\s*\n[\s\S]*?\battestations:\s*write\b/);
+  assert.match(publishJob, /uses:\s*actions\/download-artifact@[0-9a-f]{40}\b/);
+  assert.match(publishJob, /GH_REPO:\s*\$\{\{\s*github\.repository\s*\}\}/);
+  assert.ok(publishJob.includes('gh release upload'));
+  assert.ok(publishJob.includes('gh release create'));
+  assert.match(publishJob, /uses:\s*actions\/attest-build-provenance@[0-9a-f]{40}\b/);
+  assert.ok(publishJob.includes('dist-release/vibe-learning-${{ github.ref_name }}.tar.gz'));
+  assert.ok(publishJob.includes('dist-release/vibe-learning-${{ github.ref_name }}.zip'));
+  assert.ok(publishJob.includes('dist-release/SHA256SUMS.txt'));
+
+  // Every third-party action reference in release.yml must be pinned to a full 40-char commit SHA
+  for (const [, ref] of yml.matchAll(/uses:\s*([^\s#]+)/g)) {
+    if (ref.startsWith('./')) continue;
+    assert.match(ref, /@[0-9a-f]{40}$/, `action ${ref} must be pinned to a full commit SHA`);
+  }
 });
 
 test('install.sh has valid bash syntax', () => {
