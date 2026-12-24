@@ -537,3 +537,83 @@ process.stdin.on('end', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('topicDream preserves title changes made after model answers and before write-back without async read-write gap', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-dream-writeback-'));
+  const binDir = path.join(tmp, 'bin');
+  const root = path.join(tmp, 'home');
+  const dir = path.join(root, 'rename-race');
+  const topicFile = path.join(dir, 'topic.json');
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(root, { recursive: true });
+
+  const oldTime = Date.now() - 48 * 3600000;
+  writeJson(topicFile, {
+    slug: 'rename-race',
+    title: '原标题',
+    mode: 'fast',
+    dream: { at: new Date(oldTime).toISOString(), mode: 'fast', qaIds: [] },
+  });
+  for (let i = 1; i <= 3; i++) {
+    writeJson(path.join(dir, 'data', 'qa', `q${i}.json`), makeQa(`q${i}`), oldTime + i * 1000);
+  }
+
+  // Stub claude: emit the answer first, then simulate another request renaming the topic before topicDream writes back
+  const stub = `#!/usr/bin/env node
+const fs = require('node:fs');
+const topicFile = ${JSON.stringify(topicFile)};
+const chunks = [];
+process.stdin.on('data', (c) => chunks.push(c));
+process.stdin.on('end', () => {
+  const result = JSON.stringify({
+    brief: '整理后的底稿。',
+    starters: ['继续深入？'],
+    scope: '新范围',
+    digest: { subject: '计算机', text: '已掌握核心概念（qa: q3）。' },
+  });
+  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result }) + '\\n', () => {
+    const cur = JSON.parse(fs.readFileSync(topicFile, 'utf8'));
+    cur.title = '模型答完后改的新标题';
+    cur.mode = 'deep';
+    fs.writeFileSync(topicFile, JSON.stringify(cur, null, 2) + '\\n', 'utf8');
+  });
+});
+`;
+  fs.writeFileSync(path.join(binDir, 'claude'), stub, { mode: 0o755 });
+
+  const origPath = process.env.PATH;
+  const origFspReadFile = fsp.readFile;
+  process.env.PATH = `${binDir}${path.delimiter}${origPath}`;
+  let topicAsyncReads = 0;
+  // Also trap any second async read of topic.json (if write-back regresses to await readJsonAsync)
+  // by mutating the title while the async read is in flight, reproducing the lost-update race.
+  fsp.readFile = async function (p, ...args) {
+    if (String(p) === topicFile) {
+      topicAsyncReads++;
+      if (topicAsyncReads >= 2) {
+        const stale = await origFspReadFile.call(this, p, ...args);
+        const cur = JSON.parse(fs.readFileSync(topicFile, 'utf8'));
+        cur.title = '并发插队的新标题';
+        fs.writeFileSync(topicFile, JSON.stringify(cur, null, 2) + '\n', 'utf8');
+        return stale;
+      }
+    }
+    return origFspReadFile.call(this, p, ...args);
+  };
+  try {
+    const mod = await loadServeWithEnv(root);
+    await mod.topicDream(dir);
+
+    assert.equal(topicAsyncReads, 1, 'topicDream write-back must re-read topic.json synchronously (only 1 initial async read)');
+    const finalTopic = JSON.parse(fs.readFileSync(topicFile, 'utf8'));
+    assert.equal(finalTopic.title, '模型答完后改的新标题', 'title updated after model answered must be preserved');
+    assert.equal(finalTopic.mode, 'deep', 'mode updated after model answered must be preserved');
+    assert.equal(finalTopic.brief, '整理后的底稿。');
+    assert.equal(finalTopic.dream?.digest?.subject, '计算机');
+    assert.ok(finalTopic.dream?.qaIds?.includes('q3'));
+  } finally {
+    fsp.readFile = origFspReadFile;
+    process.env.PATH = origPath;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

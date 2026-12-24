@@ -1301,7 +1301,7 @@ async function topicDream(dir) {
   const out = await dreamAsk(dir, prompt, mode, check, '项目梦 ' + slug, 'research');
   if (!out) return DREAM_LOG('项目梦放弃，原样不动', slug);
   // 写之前重新读一遍：做梦这几分钟里页面可能改过 topic.json（整理目录、换模式……），只换这几项
-  const now = await readJsonAsync(f);
+  const now = readJson(f);
   if (!now) return; // 项目被删了
   const s = (v, n) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : '');
   now.prevDream = { brief: now.brief || '', starters: Array.isArray(now.starters) ? now.starters : [], scope: now.scope || '', sources: Array.isArray(now.sources) ? now.sources : [], at: now.dream?.at || '' };
@@ -3241,6 +3241,7 @@ export {
   dreamSlugs,
   doneQAs,
   topicDreamGate,
+  topicDream,
   globalDreamGate,
   dreamTick,
   readProfileAsync,
