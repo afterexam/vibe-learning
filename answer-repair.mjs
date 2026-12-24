@@ -72,13 +72,12 @@ export function scanAnswer(text) {
   return { slots };
 }
 
-// 一块能不能照原样（让页面的 DOMPurify 清一遍）显示：根元素、viewBox、标签闭合都对，kind 合法
+// 一块能不能照原样（让页面的 DOMPurify 清一遍）显示：Schema 合法，且 SVG 根元素、viewBox、标签闭合都对
 function renderable(obj) {
   if (!obj || obj.t !== 'view') return false;
   const r = validateViewBlock(obj, { where: '' });
   if (r.ok) return true;
-  if (r.errors.some((e) => /kind「|不是 view 块|至少需要 2 步|items 至少两样|缺少 tex|缺少 code/.test(e))) return false;
-  return r.gates.svg_root_and_viewbox !== false && r.gates.svg_balanced_tags !== false;
+  return r.gates.view_schema !== false && r.gates.svg_root_and_viewbox !== false && r.gates.svg_balanced_tags !== false;
 }
 const viewCheck = (obj, where) => validateViewBlock(obj, { where });
 
@@ -93,6 +92,7 @@ function slotText(s) {
 }
 
 const RULES_VIEW = [
+  '- 仅 draw 与 steps 视图使用 svg 字段；其余 11 类结构化视图（tree/web/flow/compare/cause/analogy/layers/instance/timeline/scale/formula）不使用 svg，必须补齐该类型对应的必填结构化字段（若需画自定义 SVG 请改用 kind: "draw"）。',
   '- svg 是完整的 `<svg viewBox=\'0 0 宽 高\'>…</svg>`（写 viewBox，不写 width/height），体积小于 30KB，所有标签严格闭合。',
   '- 不用 `<style>`、`<script>`、`<image>`、`<foreignObject>`、`<a>`、外部链接和 onclick 之类的事件属性；颜色写在 style 里，用 var(--ink)、var(--accent) 这些配色变量，在 fill:var(--marker) 图形上写字必须配 fill:var(--marker-ink)，在 fill:var(--accent) 图形上写字必须配 fill:var(--accent-ink)。',
   `- 用位置、包含、箭头和颜色表达结构：移除平铺的纯文字矩形卡片框，补充关系连线（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的嵌套包含结构；每个标签 \`<text>\` 不超过 ${MAX_LABEL_UNITS} 字（汉字逐字计、英文按词计），整图标签合计不超过 ${MAX_LABEL_TOTAL_UNITS} 字，不写成文字幻灯片。`,

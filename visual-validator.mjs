@@ -2,6 +2,9 @@
 // 零外部依赖，负责 JSON 行解析、8 项视觉质量门禁校验、定向修复提示词生成与质量遥测记录。
 import fs from 'node:fs';
 import path from 'node:path';
+import { VIEW_KINDS, SVG_VIEW_KINDS, WEB_RELATIONS, validateStructuredView } from './view-schema.mjs';
+
+export { VIEW_KINDS, SVG_VIEW_KINDS, WEB_RELATIONS, validateStructuredView };
 
 export const MAX_SVG_BYTES = 30000;
 // 文字量统一按「字」计（countTextUnits）：每个汉字/假名/谚文算 1，每个拉丁词/数字串算 1，标点不计。
@@ -87,17 +90,13 @@ export const GEOMETRIC_PRIMITIVE_TAGS = new Set([
 export const QUALITY_GATES = Object.freeze([
   'json_format',
   'view_required',
+  'view_schema',
   'svg_root_and_viewbox',
   'svg_size_limit',
   'svg_balanced_tags',
   'svg_forbidden_tags',
   'svg_step_parity',
   'svg_text_density',
-]);
-
-export const VIEW_KINDS = Object.freeze([
-  'draw', 'steps', 'tree', 'web', 'flow', 'compare', 'cause',
-  'analogy', 'layers', 'instance', 'timeline', 'scale', 'formula',
 ]);
 
 const str = (v) => typeof v === 'string' && v.trim().length > 0;
@@ -1018,7 +1017,9 @@ export function validateSvgMarkup(svg, opts = {}) {
 export function validateViewBlock(b, opts = {}) {
   const { where = 'view 块' } = opts;
   const errors = [];
+  const warnings = [];
   const gates = {
+    view_schema: true,
     svg_root_and_viewbox: true,
     svg_size_limit: true,
     svg_balanced_tags: true,
@@ -1032,16 +1033,19 @@ export function validateViewBlock(b, opts = {}) {
   };
 
   if (!b || b.t !== 'view') {
-    return { ok: false, errors: [`${where}不是 view 块`], gates };
+    gates.view_schema = false;
+    return { ok: false, errors: [`${where}不是 view 块`], warnings, gates };
   }
   if (!VIEW_KINDS.includes(b.kind)) {
-    return { ok: false, errors: [`${where}的 kind「${b.kind}」不合法`], gates };
+    gates.view_schema = false;
+    return { ok: false, errors: [`${where}的 kind「${b.kind}」不合法，只能是 ${VIEW_KINDS.join(' / ')}`], warnings, gates };
   }
   if (b.kind === 'draw') {
     mergeSvg(validateSvgMarkup(b.svg, { ...opts, where: `${where}(draw)` }));
   } else if (b.kind === 'steps') {
     const steps = arr(b.steps);
     if (steps.length < 2) {
+      gates.view_schema = false;
       gates.svg_step_parity = false;
       errors.push(`${where}(steps)：steps 至少需要 2 步`);
     } else if (typeof b.svg === 'string') {
@@ -1051,18 +1055,16 @@ export function validateViewBlock(b, opts = {}) {
         mergeSvg(validateSvgMarkup(s?.svg, { ...opts, where: `${where}(steps 第 ${i + 1} 步)` }));
       });
     }
-  } else if (typeof b.svg === 'string') {
-    mergeSvg(validateSvgMarkup(b.svg, { ...opts, where: `${where}(${b.kind})` }));
-  } else if (b.kind === 'compare') {
-    const n = arr(b.items).length;
-    if (n < 2) errors.push(`${where}(compare)：items 至少两样`);
-  } else if (b.kind === 'formula') {
-    if (!str(b.tex)) errors.push(`${where}(formula)：缺少 tex`);
-  } else if (b.kind === 'instance') {
-    if (!str(b.code) && !arr(b.rows).length) errors.push(`${where}(instance)：缺少 code 或 rows`);
+  } else {
+    const sr = validateStructuredView(b, { where });
+    if (sr.warnings?.length) warnings.push(...sr.warnings);
+    if (!sr.ok) {
+      gates.view_schema = false;
+      errors.push(...sr.errors);
+    }
   }
 
-  return { ok: errors.length === 0, errors, gates };
+  return { ok: errors.length === 0, errors, warnings, gates };
 }
 
 // 校验已解析的 blocks 数组
@@ -1070,9 +1072,11 @@ export function validateBlocks(blocks, opts = {}) {
   const { requireView = true } = opts;
   const list = arr(blocks);
   const errors = [];
+  const warnings = [];
   const gates = {
     json_format: true,
     view_required: true,
+    view_schema: true,
     svg_root_and_viewbox: true,
     svg_size_limit: true,
     svg_balanced_tags: true,
@@ -1105,12 +1109,13 @@ export function validateBlocks(blocks, opts = {}) {
     const r = validateViewBlock(v, { ...opts, where: `第 ${idx + 1} 张图` });
     for (const k of Object.keys(r.gates)) if (r.gates[k] === false) gates[k] = false;
     errors.push(...r.errors);
+    if (r.warnings?.length) warnings.push(...r.warnings);
   });
 
-  return { ok: errors.length === 0, errors, gates, viewCount: views.length };
+  return { ok: errors.length === 0, errors, warnings, gates, viewCount: views.length };
 }
 
-// 校验完整的模型原始文本输出（覆盖全部 8 项视觉质量门禁）
+// 校验完整的模型原始文本输出（覆盖全部视觉质量门禁）
 export function validateAnswer(text, opts = {}) {
   const parsed = parseAnswerObjects(text);
   if (!parsed.ok) {
@@ -1119,9 +1124,11 @@ export function validateAnswer(text, opts = {}) {
       objs: parsed.objs,
       error: parsed.error,
       errors: parsed.errors,
+      warnings: [],
       gates: {
         json_format: false,
         view_required: false,
+        view_schema: false,
         svg_root_and_viewbox: false,
         svg_size_limit: false,
         svg_balanced_tags: false,
@@ -1138,6 +1145,7 @@ export function validateAnswer(text, opts = {}) {
     objs: parsed.objs,
     error: res.errors[0] || null,
     errors: res.errors,
+    warnings: res.warnings,
     gates: res.gates,
     viewCount: res.viewCount,
   };
@@ -1158,6 +1166,7 @@ export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt 
     '\n\n严格要求：\n' +
     '- 只输出完整的 JSON 行（每行一个 JSON 对象），不要代码块，不要道歉或解释。\n' +
     '- 必须包含至少一个合法的 view 块（如 draw 或 steps），严禁退回纯文字回答。\n' +
+    '- 仅 draw 与 steps 视图支持 svg 字段；其余 11 类结构化视图（tree/web/flow/compare/cause/analogy/layers/instance/timeline/scale/formula）不使用 svg，必须补齐对应类型的必填结构化字段（若需自定义 SVG 请改为 kind: "draw"）。\n' +
     '- SVG 必须有完整 <svg viewBox="...">…</svg>、体积小于 30KB、标签严格闭合；严禁使用 <use>/<set>/<discard>/<mpath>/<style>/<image>/<foreignObject>/<a>/<script>/<iframe>、外部 href/url(...) 引用或任何 on* 内联事件属性。\n' +
     '- 连续动效仅允许受控 SMIL 标签 <animate> 与 <animateTransform>（单图 ≤ 20 个、dur ≥ 0.2s），仅使用安全属性（attributeName/type/from/to/values/dur/begin/repeatCount/keyTimes/calcMode/fill），且 attributeName 仅限视觉几何与样式属性（如 opacity/transform/stroke-dashoffset/cx/cy/x/y/r/width/height/fill/stroke），严禁修改 href/xlink:href。\n' +
     '- 声明式动效 data-anim / data-motion 仅允许 draw/slide/scale/rotate/pulse。\n' +

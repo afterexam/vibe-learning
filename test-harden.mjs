@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -117,4 +119,175 @@ test('customSubmit persists serialized repaired JSON in qa.raw', async () => {
     child.kill('SIGTERM');
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
+});
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+    srv.on('error', reject);
+  });
+}
+
+function makeScryptHash(password, { N = 16384, r = 8, p = 1 } = {}) {
+  const salt = crypto.randomBytes(16);
+  const derived = crypto.scryptSync(password, salt, 32, { N, r, p, maxmem: 256 * N * r + (1 << 20) });
+  return `scrypt$${N}$${r}$${p}$${salt.toString('base64')}$${derived.toString('base64')}`;
+}
+
+async function startServe(t, { extraEnv = {}, slug = 'demo-topic' } = {}) {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-csp-'));
+  const topicDir = path.join(tmpHome, slug);
+  fs.mkdirSync(topicDir, { recursive: true });
+  fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({
+    slug,
+    title: 'Demo Topic',
+    scope: 'scope',
+    learner: 'learner',
+    brief: 'brief',
+    course: { id: 'demo-course', name: 'Demo Course', no: 1, total: 1 },
+  }));
+  const port = await getFreePort();
+  const base = `http://127.0.0.1:${port}`;
+  const env = { ...process.env, VIBE_LEARNING_HOME: tmpHome, VIBE_LEARNING_PORT: String(port) };
+  delete env.VIBE_LEARNING_PUBLIC_HOST;
+  delete env.VIBE_LEARNING_PASSWORD_HASH;
+  delete env.VIBE_LEARNING_AGENT;
+  delete env.VIBE_LEARNING_FRAME_ANCESTORS;
+  Object.assign(env, extraEnv);
+
+  const child = spawn(process.execPath, [path.resolve('./serve.mjs'), 'run'], {
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(async () => {
+    child.kill('SIGTERM');
+    await new Promise((resolve) => {
+      const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 2000);
+      child.once('exit', () => { clearTimeout(timer); resolve(); });
+    });
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  });
+
+  let ready = false;
+  for (let i = 0; i < 60; i++) {
+    try {
+      const res = await fetch(`${base}/__vl`);
+      if (res.ok) { ready = true; break; }
+    } catch { /* wait */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(ready, true, 'serve.mjs did not start in time');
+  return { base, port, tmpHome };
+}
+
+test('HTML routes return baseline CSP with per-request nonce and SAMEORIGIN frame protection by default', async (t) => {
+  const { base } = await startServe(t);
+  const nonces = new Set();
+
+  for (const ep of ['/', '/_course/demo-course/', '/demo-topic/']) {
+    const res = await fetch(base + ep, { redirect: 'manual' });
+    assert.equal(res.status, 200, `expected 200 on ${ep}`);
+    const csp = res.headers.get('content-security-policy');
+    const xfo = res.headers.get('x-frame-options');
+    const xcto = res.headers.get('x-content-type-options');
+
+    assert.ok(csp, `missing Content-Security-Policy on ${ep}`);
+    assert.equal(xfo, 'SAMEORIGIN', `expected X-Frame-Options: SAMEORIGIN on ${ep}`);
+    assert.equal(xcto, 'nosniff', `expected X-Content-Type-Options: nosniff on ${ep}`);
+    assert.match(csp, /default-src 'self'/);
+    assert.match(csp, /style-src 'self' 'unsafe-inline'/);
+    assert.match(csp, /font-src 'self' data:/);
+    assert.match(csp, /img-src 'self' data: blob:/);
+    assert.match(csp, /media-src 'self' blob:/);
+    assert.match(csp, /connect-src 'self' https: http:/);
+    assert.match(csp, /object-src 'none'/);
+    assert.match(csp, /base-uri 'self'/);
+    assert.match(csp, /form-action 'self'/);
+    assert.match(csp, /frame-ancestors 'self'(?:;|$)/);
+
+    const m = /script-src 'self' 'nonce-([A-Za-z0-9+/=]+)'/.exec(csp);
+    assert.ok(m, `expected nonce in script-src on ${ep}: ${csp}`);
+    const nonce = m[1];
+    nonces.add(nonce);
+
+    const html = await res.text();
+    assert.equal(/^<script>$/m.test(html), false, `found bare inline <script> without nonce on ${ep}`);
+    const nonceTags = html.match(new RegExp(`<script nonce="${nonce.replace(/[+/=]/g, '\\$&')}">`, 'g')) || [];
+    assert.ok(nonceTags.length >= 2, `expected inline scripts with matching nonce on ${ep}`);
+  }
+
+  assert.equal(nonces.size, 3, 'expected a fresh random nonce per HTML response');
+});
+
+test('loginPage returns strict CSP and DENY frame protection, and public/password-gated HTML stays strictly SAMEORIGIN', async (t) => {
+  const password = 'test-csp-password';
+  const { base } = await startServe(t, {
+    extraEnv: {
+      VIBE_LEARNING_PASSWORD_HASH: makeScryptHash(password),
+      VIBE_LEARNING_PUBLIC_HOST: 'example.com',
+      VIBE_LEARNING_AGENT: 'app',
+      VIBE_LEARNING_FRAME_ANCESTORS: 'vscode-webview: http://127.0.0.1:9999',
+    },
+  });
+
+  const loginRes = await fetch(`${base}/_login`, { redirect: 'manual' });
+  assert.equal(loginRes.status, 200);
+  assert.equal(loginRes.headers.get('x-frame-options'), 'DENY');
+  assert.equal(
+    loginRes.headers.get('content-security-policy'),
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+  );
+
+  const authRes = await fetch(`${base}/_login`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { Origin: base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password }),
+  });
+  assert.equal(authRes.status, 303);
+  const cookie = (authRes.headers.get('set-cookie') || '').split(';')[0];
+  assert.match(cookie, /^vl_session=/);
+
+  for (const ep of ['/', '/demo-topic/']) {
+    const res = await fetch(base + ep, { headers: { Cookie: cookie }, redirect: 'manual' });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('x-frame-options'), 'SAMEORIGIN');
+    const csp = res.headers.get('content-security-policy') || '';
+    assert.match(csp, /frame-ancestors 'self'(?:;|$)/);
+    assert.equal(csp.includes('vscode-webview:'), false);
+  }
+});
+
+test('local non-public Antigravity app mode relaxes frame-ancestors to controlled local allowlist without wildcard', async (t) => {
+  const { base } = await startServe(t, {
+    extraEnv: { VIBE_LEARNING_AGENT: 'app' },
+  });
+
+  for (const ep of ['/', '/demo-topic/']) {
+    const res = await fetch(base + ep, { redirect: 'manual' });
+    assert.equal(res.status, 200);
+    const csp = res.headers.get('content-security-policy') || '';
+    const xfo = res.headers.get('x-frame-options');
+    assert.equal(xfo, null, `expected X-Frame-Options omitted in local app mode on ${ep}`);
+    assert.match(csp, /frame-ancestors 'self' http:\/\/127\.0\.0\.1:\* http:\/\/localhost:\* vscode-webview: antigravity:(?:;|$)/);
+    assert.equal(/frame-ancestors[^;]*\s\*(?:\s|;|$)/.test(csp), false, 'frame-ancestors must not allow wildcard *');
+  }
+});
+
+test('local non-public VIBE_LEARNING_FRAME_ANCESTORS accepts valid origins/schemes and rejects unsafe tokens', async (t) => {
+  const { base } = await startServe(t, {
+    extraEnv: {
+      VIBE_LEARNING_FRAME_ANCESTORS: '* https: vscode-webview: http://127.0.0.1:9000 https://evil.com;script-src',
+    },
+  });
+
+  const res = await fetch(`${base}/`, { redirect: 'manual' });
+  assert.equal(res.status, 200);
+  const csp = res.headers.get('content-security-policy') || '';
+  assert.equal(res.headers.get('x-frame-options'), null);
+  assert.match(csp, /frame-ancestors 'self' vscode-webview: http:\/\/127\.0\.0\.1:9000(?:;|$)/);
 });
