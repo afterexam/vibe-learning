@@ -12,6 +12,8 @@
     "stop": "node serve.mjs stop",
     "setup": "node setup.mjs",
     "check": "node check.mjs",
+    "lint": "bash scripts/check-syntax.sh",
+    "hooks:install": "git config core.hooksPath .githooks",
     "test": "node --test"
   },
   "engines": { "node": ">=18" },

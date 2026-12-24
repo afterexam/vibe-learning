@@ -5,6 +5,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SVG_POLICY, validateViewBlock } from './visual-validator.mjs';
+import { VIEW_KINDS, SVG_VIEW_KINDS, validateStructuredView } from './view-schema.mjs';
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const SLUG = /^[a-z0-9][a-z0-9-]*$/;
@@ -47,11 +48,11 @@ export function renderTopic(dir, serve = (t) => t) {
 // 页面代码最后改动的时间：模板、回答格式或 SVG 白名单契约改了，开着的页面就刷新
 export function codeRev() {
   const m = (f) => { try { return fs.statSync(path.join(HERE, f)).mtimeMs; } catch { return 0; } };
-  return Math.max(m('template.html'), m('answer-spec.md'), m('home.html'), m('vendor/vl-theme.css'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js'), m('visual-validator.mjs'));
+  return Math.max(m('template.html'), m('answer-spec.md'), m('home.html'), m('vendor/vl-theme.css'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js'), m('visual-validator.mjs'), m('view-schema.mjs'));
 }
 export async function codeRevAsync() {
   const m = async (f) => { try { return (await fsp.stat(path.join(HERE, f))).mtimeMs; } catch { return 0; } };
-  const rs = await Promise.all([m('template.html'), m('answer-spec.md'), m('home.html'), m('vendor/vl-theme.css'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js'), m('visual-validator.mjs')]);
+  const rs = await Promise.all([m('template.html'), m('answer-spec.md'), m('home.html'), m('vendor/vl-theme.css'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js'), m('visual-validator.mjs'), m('view-schema.mjs')]);
   return Math.max(...rs);
 }
 
@@ -165,9 +166,6 @@ export async function loadWorkspaceAsync(root, opts = {}) {
 }
 
 // 检查一个项目的 topic.json 和问答。页面会尽量照样显示，这里只给提醒
-const KINDS = ['draw', 'steps', 'tree', 'web', 'flow', 'compare', 'cause', 'analogy', 'layers', 'instance', 'timeline', 'scale', 'formula'];
-const WREL = ['contains', 'partOf', 'isa', 'kind', 'needs', 'usedBy', 'causes', 'because', 'contrast', 'extends', 'example'];
-
 export function checkTopic(dir) {
   const errors = [];
   const warnings = [];
@@ -209,36 +207,13 @@ function checkBlock(b, at, warnings) {
   if (b.t === 'img' && !(Array.isArray(b.items) && b.items.length && b.items.every((it) => str(it?.src)))) warnings.push(`${at}：img 要有 items，每一项要有 src`);
   if (b.t === 'fold' && (!str(b.title) || !str(b.md))) warnings.push(`${at}：fold 要有 title 和 md`);
   if (b.t !== 'view') return;
-  if (!KINDS.includes(b.kind)) { warnings.push(`${at}：kind「${b.kind}」不认识，只能是 ${KINDS.join(' / ')}`); return; }
-  const list = (v) => (Array.isArray(v) ? v : []);
-  const bad = (msg) => warnings.push(`${at}（${b.kind}）：${msg}`);
-  const k = b.kind;
-  if (k === 'draw' || k === 'steps') {
+  if (!VIEW_KINDS.includes(b.kind)) { warnings.push(`${at}：kind「${b.kind}」不认识，只能是 ${VIEW_KINDS.join(' / ')}`); return; }
+  if (SVG_VIEW_KINDS.includes(b.kind)) {
     const vr = validateViewBlock(b, { where: at });
     for (const err of vr.errors) warnings.push(err);
+  } else {
+    const sr = validateStructuredView(b, { where: at });
+    for (const err of sr.errors) warnings.push(err);
+    for (const warn of sr.warnings) warnings.push(warn);
   }
-  if (k === 'tree' && !str(b.root?.name)) bad('root 要有 name');
-  if (k === 'web') {
-    if (!str(b.center?.name)) bad('center 要有 name');
-    if (!list(b.links).length) bad('links 不能为空');
-    for (const l of list(b.links)) if (!WREL.includes(l?.rel)) bad(`rel「${l?.rel}」只能是 ${WREL.join(' / ')}`);
-    if (list(b.links).length > 10) bad('links 超过 10 个，画不下');
-  }
-  if (k === 'flow') {
-    if (!list(b.steps).length) bad('steps 不能为空');
-    const actors = new Set(list(b.actors).map((a) => a?.id));
-    if (actors.size) for (const s of list(b.steps)) for (const f of ['from', 'to', 'at']) if (s?.[f] != null && !actors.has(s[f])) bad(`步骤「${s?.title}」的 ${f}「${s[f]}」不在 actors 里`);
-  }
-  if (k === 'compare') {
-    const n = list(b.items).length;
-    if (n < 2) bad('items 至少两样');
-    for (const r of list(b.rows)) if (list(r?.values).length !== n) bad(`行「${r?.aspect}」的 values 数量要和 items 一样`);
-  }
-  if (k === 'cause' && list(b.chain).length < 2) bad('chain 至少两环');
-  if (k === 'analogy' && (!list(b.pairs).length || !str(b.breaks))) bad('要有 pairs 和 breaks（哪里不像）');
-  if (k === 'layers' && list(b.layers).length < 2) bad('layers 至少两层');
-  if (k === 'instance' && !str(b.code) && !list(b.rows).length) bad('要有 code 或 rows');
-  if (k === 'timeline' && !list(b.events).length) bad('events 不能为空');
-  if (k === 'scale' && !list(b.items).every((it) => Number.isFinite(Number(it?.value)))) bad('items 的 value 要是数字');
-  if (k === 'formula' && !str(b.tex)) bad('要有 tex');
 }
