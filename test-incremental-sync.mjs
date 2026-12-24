@@ -3,14 +3,26 @@
 // 用法：node test-incremental-sync.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+    srv.on('error', reject);
+  });
+}
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const PORT = 4291;
+const PORT = await getFreePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 const SLUG = 'bench-topic';
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-inc-test-'));
@@ -257,22 +269,70 @@ try {
 
   // ---------- 3. 真实无头 Chrome 浏览器端到端验证 ----------
   assert(CHROME, '找不到 Chrome，无法跑浏览器端到端验证');
-  const cdpPort = 9344;
+  const cdpPort = await getFreePort();
   chromeProc = spawn(CHROME, [
-    '--headless=new', '--no-sandbox', '--disable-gpu',
+    '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
     `--remote-debugging-port=${cdpPort}`,
     `--user-data-dir=${CHROME_PROF}`,
     '--window-size=1500,900',
     'about:blank',
-  ], { stdio: 'ignore' });
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
 
-  let tabs;
-  for (let i = 0; i < 50; i++) {
-    try { tabs = await (await fetch(`http://127.0.0.1:${cdpPort}/json`)).json(); if (tabs.length) break; } catch {}
-    await sleep(150);
+  let chromeStderr = '';
+  chromeProc.stderr?.on('data', (chunk) => {
+    chromeStderr = (chromeStderr + chunk.toString('utf8')).slice(-8192);
+  });
+  let chromeExit = null;
+  chromeProc.once('exit', (code, signal) => {
+    chromeExit = { code, signal };
+  });
+  let chromeSpawnErr = null;
+  chromeProc.once('error', (err) => {
+    chromeSpawnErr = err;
+  });
+
+  const cdpTimeoutMs = 30000;
+  const cdpDeadline = Date.now() + cdpTimeoutMs;
+  let wsUrl = null;
+  let lastCdpErr = '';
+  while (Date.now() < cdpDeadline) {
+    if (chromeSpawnErr) {
+      throw new Error(`Chrome 启动失败 (cdpPort=${cdpPort}): ${chromeSpawnErr.message}\nstderr:\n${chromeStderr.trim() || '(empty)'}`);
+    }
+    if (chromeExit) {
+      throw new Error(`Chrome 在 CDP 就绪前提前退出 (cdpPort=${cdpPort}, code=${chromeExit.code}, signal=${chromeExit.signal})\nstderr:\n${chromeStderr.trim() || '(empty)'}`);
+    }
+    try {
+      const res = await fetch(`http://127.0.0.1:${cdpPort}/json`, { signal: AbortSignal.timeout(2000) });
+      if (res.ok) {
+        const tabs = await res.json();
+        const page = Array.isArray(tabs)
+          ? tabs.find((t) => t && t.type === 'page' && typeof t.webSocketDebuggerUrl === 'string' && t.webSocketDebuggerUrl)
+          : null;
+        if (page) {
+          wsUrl = page.webSocketDebuggerUrl;
+          break;
+        }
+        lastCdpErr = `未找到可用 page 目标，/json 返回: ${JSON.stringify(tabs).slice(0, 300)}`;
+      } else {
+        lastCdpErr = `HTTP ${res.status}`;
+      }
+    } catch (err) {
+      lastCdpErr = err?.message || String(err);
+    }
+    await sleep(200);
   }
-  ws = new WebSocket(tabs.find((t) => t.type === 'page').webSocketDebuggerUrl);
-  await new Promise((r) => ws.addEventListener('open', r));
+  if (!wsUrl) {
+    const exitInfo = chromeExit ? `code=${chromeExit.code}, signal=${chromeExit.signal}` : 'running';
+    throw new Error(
+      `等待 Chrome CDP 就绪超时 (${cdpTimeoutMs}ms, cdpPort=${cdpPort}, chrome=${exitInfo}, lastError=${lastCdpErr})\nstderr:\n${chromeStderr.trim() || '(empty)'}`
+    );
+  }
+  ws = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', (err) => reject(new Error(`CDP WebSocket 连接失败: ${err?.message || err}`)), { once: true });
+  });
   let cid = 0;
   const pend = new Map();
   ws.addEventListener('message', (m) => {

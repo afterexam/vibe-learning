@@ -1,0 +1,58 @@
+# 按 v* 标签触发：打包版本化归档（.tar.gz 与 .zip）及 SHA256SUMS.txt 并发布到 GitHub Releases。
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build release archives and SHA256SUMS.txt
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          STAGE="$(mktemp -d)"
+          ROOT="$STAGE/vibe-learning-${TAG}"
+          OUT="dist-release"
+          mkdir -p "$ROOT" "$OUT"
+          rsync -a --exclude .git --exclude local --exclude "$OUT" ./ "$ROOT/"
+          tar -czf "$OUT/vibe-learning-${TAG}.tar.gz" -C "$STAGE" "vibe-learning-${TAG}"
+          (cd "$STAGE" && zip -qr "$GITHUB_WORKSPACE/$OUT/vibe-learning-${TAG}.zip" "vibe-learning-${TAG}")
+          (cd "$OUT" && sha256sum "vibe-learning-${TAG}.tar.gz" "vibe-learning-${TAG}.zip" > SHA256SUMS.txt)
+          cat "$OUT/SHA256SUMS.txt"
+          rm -rf "$STAGE"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "dist-release/vibe-learning-${TAG}.tar.gz" \
+              "dist-release/vibe-learning-${TAG}.zip" \
+              "dist-release/SHA256SUMS.txt" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "dist-release/vibe-learning-${TAG}.tar.gz" \
+              "dist-release/vibe-learning-${TAG}.zip" \
+              "dist-release/SHA256SUMS.txt" \
+              --title "$TAG" \
+              --generate-notes
+          fi
