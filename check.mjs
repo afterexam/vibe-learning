@@ -55,7 +55,7 @@ const fixture = {
   blocks: [
     { t: 'text', md: '一句话回答，带 **加粗** 和 `代码`。' },
     // 自己画的图：带箭头 marker（id 会被改名）、一段混进来的脚本和外部图片（要被去掉）
-    { t: 'view', kind: 'draw', title: '自己画的图', alt: '两个框，一个箭头', svg: '<svg viewBox="0 0 720 200" width="720" height="200"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--accent)"/></marker></defs><rect x="20" y="60" width="200" height="80" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="120" y="106" text-anchor="middle" font-size="16">你的电脑</text><line x1="220" y1="100" x2="480" y2="100" style="stroke:var(--accent);stroke-width:2" marker-end="url(#arrow)"/><rect x="480" y="60" width="220" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/><text x="590" y="106" text-anchor="middle" font-size="16">claude.ai</text><script>window.__BAD = 1</script><image href="http://example.com/x.png" x="0" y="0" width="10" height="10"/><rect onclick="window.__BAD = 2" x="0" y="0" width="5" height="5"/></svg>' },
+    { t: 'view', kind: 'draw', title: '自己画的图', alt: '两个框，一个箭头', svg: '<svg viewBox="0 0 720 200" width="720" height="200"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--accent)"/></marker></defs><rect x="20" y="60" width="200" height="80" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="120" y="106" text-anchor="middle" font-size="16">你的电脑</text><line x1="220" y1="100" x2="480" y2="100" style="stroke:var(--accent);stroke-width:2" marker-end="url(#arrow)"/><circle cx="240" cy="100" r="4" style="fill:var(--accent)"><animate attributeName="cx" from="240" to="460" dur="1.6s" repeatCount="indefinite"/></circle><rect x="480" y="60" width="220" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/><text x="590" y="106" text-anchor="middle" font-size="16">claude.ai</text><script>window.__BAD = 1</script><image href="http://example.com/x.png" x="0" y="0" width="10" height="10"/><rect onclick="window.__BAD = 2" x="0" y="0" width="5" height="5"/></svg>' },
     // 带 BOM、XML 声明、注释、DOCTYPE 的 SVG，且包含多行 tspan 公式（em 和无单位 dy）与非法 foreignObject
     { t: 'view', kind: 'draw', title: 'XML 声明与多行公式', alt: '带 XML 声明和多行公式的图', svg: '\uFEFF<?xml version="1.0" encoding="UTF-8"?>\n<!-- leading comment -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg viewBox="0 0 640 160"><rect x="20" y="20" width="600" height="120" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="320" y="54" text-anchor="middle" font-size="15" data-step="1" opacity="0.95"><tspan x="320" dy="0">质能关系</tspan><tspan x="320" dy="1.7em">$E = mc^2$</tspan><tspan x="320" dy="28">动量 $p = mv$</tspan></text><foreignObject x="0" y="0" width="10" height="10"><div class="bad-fo">x</div></foreignObject></svg>' },
     // 回归样例：图形超出 viewBox 边界、静态图里两行文字重叠、带公式 foreignObject
@@ -80,7 +80,7 @@ const fixture = {
     // 边讲边画：每页的话画在图里（data-say），上面不放说明；翻过去以后变淡；第 2 页带同页重叠标签验证自动挪开
     { t: 'view', kind: 'steps', title: '边讲边画', alt: '三页，话在图里', steps: [{ say: '第一页的话' }, { say: '第二页的话' }, { say: '第三页的话' }], svg: '<svg viewBox="0 0 600 120"><g data-say="1"><text x="20" y="30" style="fill:var(--ink)">第一页的话</text></g><g data-step="2"><rect x="300" y="34" width="160" height="44" rx="6" style="fill:var(--accent-soft)"/><text x="380" y="56" text-anchor="middle" font-size="13">同页标签一</text><text x="380" y="58" text-anchor="middle" font-size="13">同页标签二</text></g><g data-say="2"><text x="20" y="60" style="fill:var(--accent)">第二页的话</text></g><g data-say="3"><text x="20" y="90" style="fill:var(--ink)">第三页的话</text></g></svg>' },
     // 动效编排：路径绘制（draw）、滑入（slide）、缩放（scale）、旋转（rotate）、脉动（pulse）、延迟（data-delay）、聚焦/淡化（data-focus）
-    { t: 'view', kind: 'steps', title: '动效编排', alt: '三页动效演示', steps: [{ md: '第一步：起点框' }, { md: '第二步：连线绘制，目标框滑入' }, { md: '第三步：结果放大并脉动，旧步骤变淡' }], svg: '<svg viewBox="0 0 600 140"><g data-focus="1"><rect x="20" y="40" width="120" height="60" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="80" y="75" text-anchor="middle">起点</text></g><path data-step="2" data-anim="draw" data-dur="400ms" d="M140 70 L240 70" style="fill:none;stroke:var(--accent);stroke-width:3"/><g data-step="2" data-anim="slide" data-from="left" data-delay="120ms" data-focus="dim"><rect x="240" y="40" width="120" height="60" rx="10" style="fill:var(--sheet);stroke:var(--accent)"/><text x="300" y="75" text-anchor="middle">处理</text></g><path data-step="3" data-anim="draw" d="M360 70 L450 70" style="fill:none;stroke:var(--ok);stroke-width:3"/><g data-step="3" data-anim="scale" data-delay="150ms"><rect x="450" y="40" width="120" height="60" rx="10" style="fill:var(--marker);stroke:var(--r-causes)"/><text x="510" y="75" text-anchor="middle" style="fill:var(--marker-ink)">结果</text></g><circle data-step="3" data-anim="pulse" cx="560" cy="48" r="7" style="fill:var(--accent)"/></svg>' },    { t: 'img', items: [{ src: 'media/样例.jpg', caption: '一张截图的说明，长一点看看换行' }, { src: 'media/样例二.jpg', caption: '第二张' }] },
+    { t: 'view', kind: 'steps', title: '动效编排', alt: '三页动效演示', steps: [{ md: '第一步：起点框' }, { md: '第二步：连线绘制，目标框滑入' }, { md: '第三步：结果放大并脉动，旧步骤变淡' }], svg: '<svg viewBox="0 0 600 140"><g data-focus="1"><rect x="20" y="40" width="120" height="60" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="80" y="75" text-anchor="middle">起点</text></g><path data-step="2" data-anim="draw" data-dur="400ms" d="M140 70 L240 70" style="fill:none;stroke:var(--accent);stroke-width:3"/><g data-step="2" data-anim="slide" data-from="left" data-delay="120ms" data-focus="dim"><rect x="240" y="40" width="120" height="60" rx="10" style="fill:var(--sheet);stroke:var(--accent)"/><text x="300" y="75" text-anchor="middle">处理</text></g><path data-step="3" data-anim="draw" d="M360 70 L450 70" style="fill:none;stroke:var(--ok);stroke-width:3"/><g data-step="3" data-anim="scale" data-delay="150ms"><rect x="450" y="40" width="120" height="60" rx="10" style="fill:var(--marker);stroke:var(--r-causes)"/><text x="510" y="75" text-anchor="middle" style="fill:var(--marker-ink)">结果</text></g><circle data-step="3" data-anim="pulse" cx="560" cy="48" r="7" style="fill:var(--accent)"/><circle data-step="1" data-anim="pulse" cx="32" cy="48" r="5" style="fill:var(--accent)"/></svg>' },    { t: 'img', items: [{ src: 'media/样例.jpg', caption: '一张截图的说明，长一点看看换行' }, { src: 'media/样例二.jpg', caption: '第二张' }] },
     { t: 'fold', kind: 'quiz', title: 'Q1　一道自测题，题目比较长，看看折起来的时候怎么换行', md: '答案。' },
   ],
 };
@@ -496,6 +496,84 @@ const runner = `<script>
       if (p2 && !p2.classList.contains('st-off')) out.push({ where: '动效编排', kind: '退回第 1 页后 draw 路径没重置', detail: '' });
     },
     () => {
+      // 无障碍动效开关（#btn-motion）与悬浮提示（#vl-tooltip）：暂停/恢复 SMIL 与 pulse、不误激活旧步骤 pulse、不残留 localStorage、Esc 与模式菜单协作
+      const btn = document.getElementById('btn-motion');
+      if (!btn) { out.push({ where: '动效开关', kind: '顶栏缺少暂停动画按钮 #btn-motion', detail: '' }); return; }
+      if (btn.hidden) out.push({ where: '动效开关', kind: '有动画的页面没显示暂停动画按钮', detail: '' });
+      const smilSvg = [...sample().querySelectorAll('.dw > svg')].find((s) => s.querySelector('animate, animateTransform'));
+      if (!smilSvg) { out.push({ where: '动效开关', kind: '样例里缺少 SMIL 动图', detail: '' }); return; }
+      const fig = [...sample().querySelectorAll('.v-steps')].find((f) => (f.querySelector('.vt')?.textContent || '').trim() === '动效编排');
+      const st = fig && fig.querySelector('.st.layer');
+      const p1 = st && st.querySelector('[data-step="1"][data-anim="pulse"]');
+      const p3 = st && st.querySelector('[data-step="3"][data-anim="pulse"]');
+      if (st) st.querySelector('[data-stgo="2"]').click();
+      if (btn.getAttribute('aria-pressed') !== 'false') out.push({ where: '动效开关', kind: '初始状态不是未暂停', detail: btn.getAttribute('aria-pressed') || '' });
+      if (typeof smilSvg.animationsPaused === 'function' && smilSvg.animationsPaused()) out.push({ where: '动效开关', kind: '初始时 SMIL 动画已被暂停', detail: '' });
+      btn.click();
+      if (btn.getAttribute('aria-pressed') !== 'true') out.push({ where: '动效开关', kind: '点击暂停后 aria-pressed 没变成 true', detail: '' });
+      if (typeof smilSvg.animationsPaused === 'function' && !smilSvg.animationsPaused()) out.push({ where: '动效开关', kind: '点击暂停后 SMIL 动画没停', detail: '' });
+      if (p3 && p3.classList.contains('st-pulse-on')) out.push({ where: '动效开关', kind: '点击暂停后当前页 pulse 还在跳', detail: '' });
+      btn.click();
+      if (btn.getAttribute('aria-pressed') !== 'false') out.push({ where: '动效开关', kind: '再次点击没恢复动画', detail: '' });
+      if (typeof smilSvg.animationsPaused === 'function' && smilSvg.animationsPaused()) out.push({ where: '动效开关', kind: '恢复后 SMIL 动画仍暂停着', detail: '' });
+      if (p3 && !p3.classList.contains('st-pulse-on')) out.push({ where: '动效开关', kind: '恢复后当前页 pulse 没恢复', detail: '' });
+      if (p1 && p1.classList.contains('st-pulse-on')) out.push({ where: '动效开关', kind: '恢复动画时前几页的 pulse 也一起跳了', detail: '' });
+      try {
+        if (!matchMedia('(prefers-reduced-motion: reduce)').matches && localStorage.getItem('vl-motion-paused') !== null) {
+          out.push({ where: '动效开关', kind: '系统未设减少动态时，恢复后仍残留 vl-motion-paused', detail: String(localStorage.getItem('vl-motion-paused')) });
+        }
+      } catch { /* file:// 无存储时跳过 */ }
+      if (st) st.querySelector('[data-stgo="0"]').click();
+
+      // 悬浮提示：挂载在 body、Esc 收起且不移走焦点、与 #ask-modes-menu 共存时按一次 Esc 关菜单
+      const rt = sample().querySelector('.ico.rt');
+      if (!rt) { out.push({ where: '悬浮提示', kind: '缺少带 data-tip 的复述图标', detail: '' }); return; }
+      rt.focus();
+      const tip = document.getElementById('vl-tooltip');
+      if (!tip || tip.parentElement !== document.body || tip.hidden || tip.textContent !== '复述') {
+        out.push({ where: '悬浮提示', kind: '聚焦图标后 #vl-tooltip 没正确显示', detail: tip ? tip.textContent + ' hidden=' + tip.hidden : '缺元素' });
+      } else {
+        const tr = tip.getBoundingClientRect();
+        if (tr.left < 0 || tr.top < 0 || tr.right > innerWidth + 1 || tr.bottom > innerHeight + 1) {
+          out.push({ where: '悬浮提示', kind: '提示框超出了视口', detail: Math.round(tr.left) + ',' + Math.round(tr.top) + ',' + Math.round(tr.right) + ',' + Math.round(tr.bottom) });
+        }
+      }
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      if (tip && !tip.hidden) out.push({ where: '悬浮提示', kind: '按 Esc 没收起提示框', detail: '' });
+      if (document.activeElement !== rt) out.push({ where: '悬浮提示', kind: '按 Esc 收起提示框时焦点跑了', detail: '' });
+      const mBtn = document.getElementById('ask-modes-btn');
+      const mMenu = document.getElementById('ask-modes-menu');
+      const mWrap = document.getElementById('ask-modes');
+      const undoBtn = sample().querySelector('.ico.undo');
+      if (mBtn && mMenu && mWrap && !mWrap.hidden && undoBtn) {
+        undoBtn.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+        if (!tip || tip.hidden) out.push({ where: '悬浮提示', kind: '悬停撤销图标没显示提示框', detail: '' });
+        mBtn.click();
+        if (mMenu.hidden) out.push({ where: '悬浮提示', kind: '点模式按钮没打开模式菜单', detail: '' });
+        else {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          if (!mMenu.hidden) out.push({ where: '悬浮提示', kind: '提示框开着时按一次 Esc 没关掉模式菜单', detail: '' });
+        }
+      }
+    },
+    () => {
+      // 触发图标从页面移除后，提示框应自动收起（不依赖滚动）
+      const tmpTipBtn = document.createElement('button');
+      tmpTipBtn.type = 'button';
+      tmpTipBtn.id = 'zz-tmp-tip-btn';
+      tmpTipBtn.setAttribute('data-tip', '临时提示');
+      tmpTipBtn.style.cssText = 'position:fixed;left:24px;top:80px;width:24px;height:24px;';
+      document.body.appendChild(tmpTipBtn);
+      tmpTipBtn.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+      const tip = document.getElementById('vl-tooltip');
+      if (!tip || tip.hidden) out.push({ where: '悬浮提示', kind: '悬停临时按钮没显示提示框', detail: '' });
+      tmpTipBtn.remove();
+    },
+    () => {
+      const tip = document.getElementById('vl-tooltip');
+      if (tip && !tip.hidden) out.push({ where: '悬浮提示', kind: '触发图标被移除后提示框还留在屏幕上', detail: tip.textContent || '' });
+    },
+    () => {
       // 一步步的图：「下一步」翻到第二张，「上一步」在第一张时藏着
       const st = sample().querySelector('.st');
       if (!st) { out.push({ where: '一步步的图', kind: '没画出来', detail: '' }); return; }
@@ -665,6 +743,7 @@ const runner = `<script>
       }
       if (!document.querySelector('#rail .card[data-t="zz-t2"]')) out.push({ where: '备注页', kind: '备注的备注没显示在侧栏', detail: '' });
       if (document.querySelector('#rail .card.on, #main > .card.inline.on')) out.push({ where: '备注页', kind: '换页后上一页的新备注还在', detail: '' });
+      if (document.getElementById('btn-motion').hidden) out.push({ where: '动效开关', kind: '只有分步图的页面没显示暂停动画按钮', detail: '' });
       checkStream('备注页');
       document.getElementById('btn-map').click();
     },
@@ -798,6 +877,7 @@ const runner = `<script>
     () => {
       if (!document.querySelector('#main .thread-head') || !document.querySelector('#main .qa[data-qa="zz-n3"]')) out.push({ where: '目录', kind: '点目录里的一页，没跳过去', detail: '' });
       if (!document.querySelector('#stream .toc .toc-i.now[data-go="zz-t2"]') || !document.querySelector('#stream .toc .toc-i[data-go="zz-t1"]')) out.push({ where: '目录', kind: '跳过去以后目录不全，或没标出这一页', detail: '' });
+      if (!document.getElementById('btn-motion').hidden) out.push({ where: '动效开关', kind: '没有动画的页面还显示着暂停动画按钮', detail: '' });
       document.querySelector('#crumbs .crumb').click();
     },
     () => {
@@ -878,6 +958,7 @@ const runner = `<script>
       if (!document.querySelector('#main .rt-list .rt-card[data-go="zz-rt"]')) out.push({ where: '复述合集', kind: '合集里没有这次复述', detail: '' });
       if (!document.getElementById('ask-form').hidden) out.push({ where: '复述合集', kind: '合集页上还有输入框', detail: '' });
       if (!document.getElementById('btn-retells').classList.contains('on')) out.push({ where: '复述合集', kind: '在合集页上，顶栏的「复述」没标出来', detail: '' });
+      if (!document.getElementById('btn-motion').hidden) out.push({ where: '动效开关', kind: '没有图的页面还显示着暂停动画按钮', detail: '' });
       checkStream('复述合集');
       const c = document.querySelector('.rt-card[data-go="zz-rt"]');
       if (c) c.click();
