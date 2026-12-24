@@ -1,0 +1,400 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const INSTALL_SH = path.join(REPO, 'install.sh');
+const INSTALL_PS1 = path.join(REPO, 'install.ps1');
+const PACKAGE_JSON = path.join(REPO, 'package.json');
+const README_MD = path.join(REPO, 'README.md');
+const LICENSE_FILE = path.join(REPO, 'LICENSE');
+const RELEASE_YML = path.join(REPO, '.github', 'workflows', 'release.yml');
+
+function sha256Buffer(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function sha256File(filePath) {
+  return sha256Buffer(fs.readFileSync(filePath));
+}
+
+function makeExecutable(filePath, content) {
+  fs.writeFileSync(filePath, content, { encoding: 'utf8', mode: 0o755 });
+}
+
+function createTarGz(stageDir, rootName, outPath) {
+  execFileSync('tar', ['-czf', outPath, '-C', stageDir, rootName]);
+}
+
+function createInstallHarness(t) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-install-test-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const binDir = path.join(tmp, 'bin');
+  const homeDir = path.join(tmp, 'home');
+  const installDir = path.join(tmp, 'skill');
+  const dataDir = path.join(tmp, 'data');
+  const tmpWorkDir = path.join(tmp, 'tmpdir');
+  const fixturesDir = path.join(tmp, 'fixtures');
+  const curlLog = path.join(tmp, 'curl.log');
+  const routesFile = path.join(tmp, 'routes.json');
+
+  for (const d of [binDir, homeDir, dataDir, tmpWorkDir, fixturesDir]) {
+    fs.mkdirSync(d, { recursive: true });
+  }
+
+  // Build a minimal valid Vibe Learning release tarball
+  const appStage = path.join(tmp, 'app-stage');
+  const appRoot = path.join(appStage, 'vibe-learning-v1.0.0');
+  fs.mkdirSync(appRoot, { recursive: true });
+  fs.writeFileSync(path.join(appRoot, 'serve.mjs'), '// stub serve.mjs\n', 'utf8');
+  fs.writeFileSync(
+    path.join(appRoot, 'setup.mjs'),
+    `import fs from 'node:fs';\nimport path from 'node:path';\nfs.writeFileSync(path.join(process.env.VIBE_LEARNING_HOME, 'setup-ran.txt'), 'ok\\n');\n`,
+    'utf8',
+  );
+  const validAppTar = path.join(fixturesDir, 'vibe-learning-v1.0.0.tar.gz');
+  createTarGz(appStage, 'vibe-learning-v1.0.0', validAppTar);
+  const validAppSha = sha256File(validAppTar);
+
+  const tamperedAppTar = path.join(fixturesDir, 'vibe-learning-v1.0.0-tampered.tar.gz');
+  fs.writeFileSync(tamperedAppTar, Buffer.concat([fs.readFileSync(validAppTar), Buffer.from('TAMPERED')]));
+
+  // Build a minimal valid Node.js tarball whose bin/node proxies to real Node
+  const nodeStage = path.join(tmp, 'node-stage');
+  const nodeRoot = path.join(nodeStage, 'node-v22.99.0-darwin-arm64');
+  fs.mkdirSync(path.join(nodeRoot, 'bin'), { recursive: true });
+  makeExecutable(
+    path.join(nodeRoot, 'bin', 'node'),
+    `#!/bin/bash\nexec "${process.execPath}" "$@"\n`,
+  );
+  const validNodeTar = path.join(fixturesDir, 'node-v22.99.0-darwin-arm64.tar.gz');
+  createTarGz(nodeStage, 'node-v22.99.0-darwin-arm64', validNodeTar);
+  const validNodeSha = sha256File(validNodeTar);
+
+  const tamperedNodeTar = path.join(fixturesDir, 'node-v22.99.0-darwin-arm64-tampered.tar.gz');
+  fs.writeFileSync(tamperedNodeTar, Buffer.from('corrupted-node-archive'));
+
+  // Stub uname -> Darwin / arm64
+  makeExecutable(
+    path.join(binDir, 'uname'),
+    `#!/bin/bash\ncase "\${1:-}" in\n  -s) echo Darwin ;;\n  -m) echo arm64 ;;\n  *) echo Darwin ;;\nesac\n`,
+  );
+
+  // Stub claude
+  makeExecutable(path.join(binDir, 'claude'), '#!/bin/bash\nexit 0\n');
+
+  // Stub curl backed by routes.json (maps URL -> local file path)
+  makeExecutable(
+    path.join(binDir, 'curl'),
+    `#!/bin/bash
+set -euo pipefail
+out=""
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    --retry|--retry-delay|--max-time) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+printf '%s\\n' "$url" >> "${curlLog}"
+src="$("${process.execPath}" -e '
+  const fs = require("node:fs");
+  const routes = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  const hit = routes[process.argv[2]];
+  if (!hit) process.exit(22);
+  process.stdout.write(hit);
+' "${routesFile}" "$url")"
+if [ -n "$out" ]; then
+  cp "$src" "$out"
+else
+  cat "$src"
+fi
+`,
+  );
+
+  function setRoutes(routes) {
+    fs.writeFileSync(routesFile, JSON.stringify(routes, null, 2), 'utf8');
+  }
+
+  function runInstall(extraEnv = {}) {
+    return spawnSync('bash', [INSTALL_SH], {
+      cwd: REPO,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+        HOME: homeDir,
+        TMPDIR: tmpWorkDir,
+        VIBE_LEARNING_DIR: installDir,
+        VIBE_LEARNING_HOME: dataDir,
+        VIBE_LEARNING_NO_OPEN: '1',
+        ...extraEnv,
+      },
+    });
+  }
+
+  return {
+    tmp,
+    appRoot,
+    installDir,
+    dataDir,
+    tmpWorkDir,
+    fixturesDir,
+    curlLog,
+    validAppTar,
+    validAppSha,
+    tamperedAppTar,
+    validNodeTar,
+    validNodeSha,
+    tamperedNodeTar,
+    setRoutes,
+    runInstall,
+  };
+}
+
+test('repository URLs are unified to afterexam/vibe-learning while LICENSE keeps original copyright', () => {
+  const files = [
+    ['install.sh', fs.readFileSync(INSTALL_SH, 'utf8')],
+    ['install.ps1', fs.readFileSync(INSTALL_PS1, 'utf8')],
+    ['package.json', fs.readFileSync(PACKAGE_JSON, 'utf8')],
+    ['README.md', fs.readFileSync(README_MD, 'utf8')],
+  ];
+
+  for (const [name, content] of files) {
+    assert.ok(
+      !content.includes('Tasihi89/vibe-learning'),
+      `${name} should not contain old repo Tasihi89/vibe-learning`,
+    );
+    assert.ok(
+      content.includes('afterexam/vibe-learning'),
+      `${name} should reference afterexam/vibe-learning`,
+    );
+  }
+
+  const pkg = JSON.parse(fs.readFileSync(PACKAGE_JSON, 'utf8'));
+  assert.equal(pkg.repository?.url, 'https://github.com/afterexam/vibe-learning.git');
+
+  const installSh = fs.readFileSync(INSTALL_SH, 'utf8');
+  assert.match(installSh, /REPO="afterexam\/vibe-learning"/);
+  assert.match(
+    installSh,
+    /https:\/\/raw\.githubusercontent\.com\/afterexam\/vibe-learning\/main\/install\.sh/,
+  );
+
+  const readme = fs.readFileSync(README_MD, 'utf8');
+  assert.match(readme, /https:\/\/github\.com\/afterexam\/vibe-learning/);
+  assert.match(
+    readme,
+    /https:\/\/raw\.githubusercontent\.com\/afterexam\/vibe-learning\/main\/install\.sh/,
+  );
+
+  const license = fs.readFileSync(LICENSE_FILE, 'utf8');
+  assert.match(license, /Copyright \(c\) 2026 Tasihi89/);
+});
+
+test('install.ps1 verifies Node.js downloads via SHASUMS256.txt and Get-FileHash before Expand-Archive', () => {
+  const raw = fs.readFileSync(INSTALL_PS1);
+  // Preserve UTF-8 BOM and CRLF for Windows PowerShell 5.1 compatibility
+  assert.equal(raw[0], 0xef);
+  assert.equal(raw[1], 0xbb);
+  assert.equal(raw[2], 0xbf);
+  assert.ok(raw.includes(Buffer.from('\r\n')), 'install.ps1 should preserve CRLF line endings');
+
+  const ps1 = raw.toString('utf8');
+
+  // Mirror fallback matching install.sh
+  assert.ok(ps1.includes('https://nodejs.org/dist/latest-v$NodeMajor.x'));
+  assert.ok(ps1.includes('https://npmmirror.com/mirrors/node/latest-v$NodeMajor.x'));
+  assert.ok(!ps1.includes('nodejs.org/dist/index.json'), 'should no longer download unverified index.json');
+
+  // Inspect the Node.js download section ordering
+  const nodeSectionStart = ps1.indexOf('# ---------- 2. Node ----------');
+  const nodeSectionEnd = ps1.indexOf('# ---------- 3. 程序 ----------');
+  assert.ok(nodeSectionStart !== -1 && nodeSectionEnd > nodeSectionStart);
+  const nodeSection = ps1.slice(nodeSectionStart, nodeSectionEnd);
+
+  const shasumsIdx = nodeSection.indexOf('SHASUMS256.txt');
+  const getFileHashIdx = nodeSection.indexOf('Get-FileHash -Path $zip -Algorithm SHA256');
+  const expandIdx = nodeSection.indexOf('Expand-Archive');
+  assert.ok(shasumsIdx !== -1, 'Node section must fetch SHASUMS256.txt');
+  assert.ok(getFileHashIdx !== -1, 'Node section must call Get-FileHash -Algorithm SHA256');
+  assert.ok(expandIdx !== -1, 'Node section must call Expand-Archive');
+  assert.ok(shasumsIdx < getFileHashIdx && getFileHashIdx < expandIdx, 'SHASUMS256.txt and Get-FileHash must run before Expand-Archive');
+
+  // Case-insensitive hash comparison + CRLF/LF line splitting + cleanup on mismatch
+  assert.ok(nodeSection.includes('.ToLowerInvariant()'), 'must normalize Get-FileHash output to lowercase');
+  assert.ok(nodeSection.includes('Remove-Item -Force -ErrorAction SilentlyContinue $zip'), 'must remove mismatched/corrupted zip before switching mirrors');
+  assert.ok(nodeSection.includes('Fail \'Node 下载失败'), 'must call Fail when all mirrors fail');
+  assert.ok(ps1.includes('-split "\\r?\\n"'), 'manifest parser must handle both LF and CRLF');
+});
+
+test('install.ps1 supports VIBE_LEARNING_VERSION and VIBE_LEARNING_SHA256 before Expand-Archive', () => {
+  const ps1 = fs.readFileSync(INSTALL_PS1, 'utf8');
+  const fnStart = ps1.indexOf('function Get-Source {');
+  const fnEnd = ps1.indexOf("if ($Mode -eq 'app') {");
+  assert.ok(fnStart !== -1 && fnEnd > fnStart);
+  const getSource = ps1.slice(fnStart, fnEnd);
+
+  assert.ok(getSource.includes('VIBE_LEARNING_VERSION'));
+  assert.ok(getSource.includes('VIBE_LEARNING_SHA256'));
+  assert.ok(getSource.includes('SHA256SUMS.txt'));
+  assert.ok(getSource.includes('releases/download/$version'));
+
+  const shaCheckIdx = getSource.indexOf('Assert-FileSha256');
+  const expandIdx = getSource.indexOf('Expand-Archive');
+  assert.ok(shaCheckIdx !== -1 && expandIdx !== -1 && shaCheckIdx < expandIdx);
+
+  // Assert-FileSha256 must use Get-FileHash -Algorithm SHA256 and remove file before Fail
+  const assertFnStart = ps1.indexOf('function Assert-FileSha256(');
+  const assertFnEnd = ps1.indexOf('$Repo =', assertFnStart);
+  const assertFn = ps1.slice(assertFnStart, assertFnEnd);
+  assert.ok(assertFn.includes('Get-FileHash -Path $Path -Algorithm SHA256'));
+  assert.ok(assertFn.includes('.ToLowerInvariant()'));
+  assert.ok(assertFn.indexOf('Remove-Item') < assertFn.indexOf('Fail '));
+});
+
+test('release workflow packages versioned archives and SHA256SUMS.txt with minimal contents: write permission', () => {
+  const yml = fs.readFileSync(RELEASE_YML, 'utf8');
+  assert.match(yml, /tags:\s*\n\s*-\s*'v\*'/);
+  assert.match(yml, /^permissions:\s*\n\s*contents:\s*read/m);
+  assert.match(yml, /jobs:\s*\n\s*release:[\s\S]*?permissions:\s*\n\s*contents:\s*write/);
+  assert.ok(yml.includes('vibe-learning-${TAG}.tar.gz'));
+  assert.ok(yml.includes('vibe-learning-${TAG}.zip'));
+  assert.ok(yml.includes('SHA256SUMS.txt'));
+  assert.ok(yml.includes('sha256sum'));
+});
+
+test('install.sh has valid bash syntax', () => {
+  const res = spawnSync('bash', ['-n', INSTALL_SH], { encoding: 'utf8' });
+  assert.equal(res.status, 0, res.stderr);
+});
+
+test('install.sh installs versioned release archive after verifying SHA256SUMS.txt', (t) => {
+  const h = createInstallHarness(t);
+  const sumsFile = path.join(h.fixturesDir, 'SHA256SUMS.txt');
+  // Include CRLF and binary '*' marker to verify parser robustness
+  fs.writeFileSync(sumsFile, `${h.validAppSha.toUpperCase()} *vibe-learning-v1.0.0.tar.gz\r\n`, 'utf8');
+
+  const releaseBase = 'https://github.com/afterexam/vibe-learning/releases/download/v1.0.0';
+  h.setRoutes({
+    [`${releaseBase}/SHA256SUMS.txt`]: sumsFile,
+    [`${releaseBase}/vibe-learning-v1.0.0.tar.gz`]: h.validAppTar,
+  });
+
+  const res = h.runInstall({ VIBE_LEARNING_VERSION: 'v1.0.0' });
+  assert.equal(res.status, 0, `stdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+  assert.ok(fs.existsSync(path.join(h.installDir, 'serve.mjs')));
+  assert.equal(fs.readFileSync(path.join(h.dataDir, 'setup-ran.txt'), 'utf8').trim(), 'ok');
+  assert.deepEqual(fs.readdirSync(h.tmpWorkDir), [], 'temp directory should be clean after install');
+
+  const urls = fs.readFileSync(h.curlLog, 'utf8').trim().split('\n');
+  assert.deepEqual(urls, [
+    `${releaseBase}/SHA256SUMS.txt`,
+    `${releaseBase}/vibe-learning-v1.0.0.tar.gz`,
+  ]);
+});
+
+test('install.sh rejects tampered versioned archive and cleans up temporary files', (t) => {
+  const h = createInstallHarness(t);
+  const sumsFile = path.join(h.fixturesDir, 'SHA256SUMS.txt');
+  fs.writeFileSync(sumsFile, `${h.validAppSha}  vibe-learning-v1.0.0.tar.gz\n`, 'utf8');
+
+  const releaseBase = 'https://github.com/afterexam/vibe-learning/releases/download/v1.0.0';
+  h.setRoutes({
+    [`${releaseBase}/SHA256SUMS.txt`]: sumsFile,
+    [`${releaseBase}/vibe-learning-v1.0.0.tar.gz`]: h.tamperedAppTar,
+  });
+
+  const res = h.runInstall({ VIBE_LEARNING_VERSION: 'v1.0.0' });
+  assert.notEqual(res.status, 0, 'tampered archive must fail installation');
+  assert.match(res.stderr, /校验失败/);
+  assert.ok(!fs.existsSync(path.join(h.installDir, 'serve.mjs')), 'tampered archive must not be extracted');
+  assert.deepEqual(fs.readdirSync(h.tmpWorkDir), [], 'temp archive and directory must be cleaned up on failure');
+});
+
+test('install.sh supports explicit VIBE_LEARNING_SHA256 (case-insensitive) and rejects mismatch', (t) => {
+  const h = createInstallHarness(t);
+  const releaseBase = 'https://github.com/afterexam/vibe-learning/releases/download/v1.0.0';
+  h.setRoutes({
+    [`${releaseBase}/vibe-learning-v1.0.0.tar.gz`]: h.validAppTar,
+  });
+
+  // Uppercase SHA-256 should succeed without fetching SHA256SUMS.txt
+  const okRes = h.runInstall({
+    VIBE_LEARNING_VERSION: 'v1.0.0',
+    VIBE_LEARNING_SHA256: h.validAppSha.toUpperCase(),
+  });
+  assert.equal(okRes.status, 0, `stdout:\n${okRes.stdout}\nstderr:\n${okRes.stderr}`);
+  assert.ok(fs.existsSync(path.join(h.installDir, 'serve.mjs')));
+
+  // Wrong SHA-256 should fail and clean up
+  const badRes = h.runInstall({
+    VIBE_LEARNING_VERSION: 'v1.0.0',
+    VIBE_LEARNING_SHA256: '0'.repeat(64),
+  });
+  assert.notEqual(badRes.status, 0);
+  assert.match(badRes.stderr, /校验失败/);
+  assert.deepEqual(fs.readdirSync(h.tmpWorkDir), []);
+});
+
+test('install.sh falls back to mirror when primary Node.js archive fails SHA-256 verification', (t) => {
+  const h = createInstallHarness(t);
+  const shasums = path.join(h.fixturesDir, 'SHASUMS256.txt');
+  fs.writeFileSync(shasums, `${h.validNodeSha}  node-v22.99.0-darwin-arm64.tar.gz\r\n`, 'utf8');
+
+  h.setRoutes({
+    'https://nodejs.org/dist/latest-v22.x/SHASUMS256.txt': shasums,
+    'https://nodejs.org/dist/latest-v22.x/node-v22.99.0-darwin-arm64.tar.gz': h.tamperedNodeTar,
+    'https://npmmirror.com/mirrors/node/latest-v22.x/SHASUMS256.txt': shasums,
+    'https://npmmirror.com/mirrors/node/latest-v22.x/node-v22.99.0-darwin-arm64.tar.gz': h.validNodeTar,
+  });
+
+  const res = h.runInstall({
+    VIBE_LEARNING_SOURCE: h.appRoot,
+    VIBE_LEARNING_NODE_DOWNLOAD: '1',
+  });
+  assert.equal(res.status, 0, `stdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+  assert.match(res.stdout, /校验码对不上，换一个源/);
+  assert.ok(fs.existsSync(path.join(h.dataDir, '_node', 'bin', 'node')));
+  assert.deepEqual(fs.readdirSync(h.tmpWorkDir), [], 'temp Node download directory should be cleaned up');
+});
+
+test('install.sh fails and cleans up when all Node.js mirrors fail SHA-256 verification', (t) => {
+  const h = createInstallHarness(t);
+  const shasums = path.join(h.fixturesDir, 'SHASUMS256.txt');
+  fs.writeFileSync(shasums, `${h.validNodeSha}  node-v22.99.0-darwin-arm64.tar.gz\n`, 'utf8');
+
+  h.setRoutes({
+    'https://nodejs.org/dist/latest-v22.x/SHASUMS256.txt': shasums,
+    'https://nodejs.org/dist/latest-v22.x/node-v22.99.0-darwin-arm64.tar.gz': h.tamperedNodeTar,
+    'https://npmmirror.com/mirrors/node/latest-v22.x/SHASUMS256.txt': shasums,
+    'https://npmmirror.com/mirrors/node/latest-v22.x/node-v22.99.0-darwin-arm64.tar.gz': h.tamperedNodeTar,
+  });
+
+  const res = h.runInstall({
+    VIBE_LEARNING_SOURCE: h.appRoot,
+    VIBE_LEARNING_NODE_DOWNLOAD: '1',
+  });
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /Node 下载失败/);
+  assert.ok(!fs.existsSync(path.join(h.dataDir, '_node', 'bin', 'node')));
+  assert.deepEqual(fs.readdirSync(h.tmpWorkDir), [], 'all temp files must be cleaned up when mirrors fail');
+});
+
+test('install.sh preserves offline VIBE_LEARNING_SOURCE installation without network calls', (t) => {
+  const h = createInstallHarness(t);
+  h.setRoutes({});
+
+  const res = h.runInstall({ VIBE_LEARNING_SOURCE: h.appRoot });
+  assert.equal(res.status, 0, `stdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+  assert.ok(fs.existsSync(path.join(h.installDir, 'serve.mjs')));
+  assert.ok(!fs.existsSync(h.curlLog), 'offline install should not invoke curl');
+});

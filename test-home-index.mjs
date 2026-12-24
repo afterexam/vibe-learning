@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -12,6 +13,17 @@ import { listTopics, listModels, loadWorkspaceAsync } from './render.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SVG = (label) => `<svg viewBox="0 0 200 100"><rect width="200" height="100"/><text x="10" y="50">${label}</text></svg>`;
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+    srv.on('error', reject);
+  });
+}
 
 function writeJson(file, obj) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -124,7 +136,7 @@ async function testUnitEquivalenceAndSinglePass() {
 // ---------- Test 2: Live server caching, ETag 304, coalescing, mutations, zero sync scans ----------
 async function testLiveServer() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-srv-'));
-  const port = 4291;
+  const port = await getFreePort();
   const base = `http://127.0.0.1:${port}`;
   const origin = base;
   const probePath = path.join(root, '_fs_probe.mjs');

@@ -1445,6 +1445,7 @@ function readRaw(req, max) {
 }
 const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function loginPage(res, code, err, next) {
+  const themeCss = fs.readFileSync(path.join(HERE, 'vendor', 'vl-theme.css'), 'utf8').replace(/<\/style/gi, '<\\/style');
   res.writeHead(code, htmlHeaders({ csp: LOGIN_CSP, xFrameOptions: 'DENY' }));
   res.end(`<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1452,22 +1453,19 @@ function loginPage(res, code, err, next) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-:root { color-scheme: light dark; --paper: #F2F4F7; --sheet: #FFFFFF; --ink: #16202B; --ink-3: #7A8491; --rule: #DCE1E7; --accent: #2E44C6; --accent-ink: #FFFFFF; --bad: #B3261E;
-  --shadow: 0 1px 2px rgba(22, 32, 43, .05), 0 8px 28px rgba(22, 32, 43, .07);
-  --f-display: "Noto Serif SC", "Songti SC", "STSong", serif;
-  --f-body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif; }
-@media (prefers-color-scheme: dark) { :root { --paper: #0F141A; --sheet: #161C24; --ink: #E3E8EE; --ink-3: #737E8A; --rule: #27303B; --accent: #8D9CFF; --accent-ink: #0F141A; --bad: #F2867C;
-  --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 28px rgba(0, 0, 0, .35); } }
+${themeCss}
 html, body { margin: 0; min-height: 100%; }
 *, *::before, *::after { box-sizing: border-box; }
 body { background: var(--paper); color: var(--ink); font: 15px/1.6 var(--f-body); -webkit-font-smoothing: antialiased; }
 .box { max-width: 380px; margin: 0 auto; padding: 18vh 24px 60px; }
 h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); letter-spacing: .02em; }
-form { display: flex; gap: 8px; align-items: center; border: 1px solid var(--rule); border-radius: 18px; background: var(--sheet); padding: 8px 8px 8px 18px; box-shadow: var(--shadow); }
-form:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--rule)); }
+form { display: flex; gap: 8px; align-items: center; border: 1px solid var(--rule-ui); border-radius: 18px; background: var(--sheet); padding: 8px 8px 8px 18px; box-shadow: var(--shadow); }
+form:focus-within { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 2px; }
 input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: inherit; color: inherit; padding: 6px 0; }
+input::placeholder { color: var(--ink-3); opacity: 1; }
 button { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border: 0; border-radius: 50%; padding: 0; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
-.err { margin: 12px 0 0; text-align: center; color: var(--bad); font-size: 14px; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.err { margin: 12px 0 0; text-align: center; color: var(--err); font-size: 14px; }
 </style>
 <main class="box">
   <h1>Vibe Learning</h1>
@@ -2145,7 +2143,7 @@ function checkAnswer(text) {
   const objs = [];
   let depth = 0, start = -1, inStr = false, escp = false, n = 0, repaired = false;
   // 解析失败时各门禁全算未通过（和 validateAnswer 解析失败时的 gates 一致）
-  const failGates = { json_format: false, view_required: false, svg_root_and_viewbox: false, svg_size_limit: false, svg_balanced_tags: false, svg_forbidden_tags: false, svg_step_parity: false, svg_text_density: false };
+  const failGates = { json_format: false, view_required: false, view_schema: false, svg_root_and_viewbox: false, svg_size_limit: false, svg_balanced_tags: false, svg_forbidden_tags: false, svg_step_parity: false, svg_text_density: false };
   const fail = (msg) => ({ ok: false, objs, error: msg, errors: [msg], gates: failGates, repaired });
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];

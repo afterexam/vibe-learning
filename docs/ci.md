@@ -4,20 +4,20 @@
 
 | 工作流 | 文件 | 什么时候跑 | 要不要密钥 |
 |---|---|---|---|
-| 离线 CI | `.github/workflows/ci.yml` | 每个 PR、推到 main 以外的分支、手动 | 不要 |
+| 离线 CI | `.github/workflows/ci.yml` | 每个 PR、合入 main、手动 | 不要 |
 | 真模型出图评测 | `.github/workflows/eval-live-visual.yml` | 手动、每天北京时间 02:30（main）、PR 带 `live-eval` 标签时（加标签和之后每次推送） | 要，放在 environment `live-eval` |
 
 ## 离线 CI 做什么
 
 Ubuntu 24.04 + Node 22（`package.json` 的 engines 是 `>=18`，但测试和评测脚本用到全局 `WebSocket`，线上也是 22）：
 
-1. 没有 `package-lock.json`，所以用 `npm install --no-audit --no-fund`（只装可选依赖 `@sentry/node-core`）。以后提交了 lockfile 会自动改用 `npm ci`。
-2. 所有顶层 `.mjs`、`eval/*.mjs`、`mac/*.mjs` 跑 `node --check`。
-3. `node --test --test-concurrency=1`：会跑 `test-home-index.mjs`、`test-incremental-sync.mjs`、`test/*.test.mjs`（后两个用系统 Chrome：`CHROME=/usr/bin/google-chrome`）。`test-home-index.mjs` 和 `test-incremental-sync.mjs` 都把服务固定在 4291 端口，`node --test` 默认并行跑会抢端口，所以 CI 里一个一个跑；本机 `npm test` 偶尔失败也是这个原因。
+1. 仓库根目录已提交 `package-lock.json`（只含可选依赖 `@sentry/node-core`），CI 在 `actions/setup-node` 中启用 `cache: 'npm'`，通过 `npm ci --no-audit --no-fund` 安装依赖；中文字体 `fonts-noto-cjk` 通过 `actions/cache` 缓存到 `~/.local/share/fonts/noto-cjk`，命中时跳过 `apt-get install`。
+2. 运行 `scripts/check-syntax.sh`（本机可用 `npm run lint`）：对所有顶层 `*.mjs`、`eval/*.mjs`、`mac/*.mjs`、`test/*.mjs` 逐一执行 `node --check`，并对 `install.sh`、`scripts/*.sh`、`.githooks/pre-commit` 执行 `bash -n`。本机可运行 `npm run hooks:install` 启用 `.githooks/pre-commit`，提交前自动拦截语法错误。
+3. `npm test`（即 `node --test` 默认并发）：会跑 `test-home-index.mjs`、`test-incremental-sync.mjs`、`test/*.test.mjs`（含浏览器测试，用系统 Chrome：`CHROME=/usr/bin/google-chrome`）。所有测试的服务端口和 Chrome CDP 调试端口均由操作系统动态分配空闲端口（`port 0`），不再硬编码 `4291`/`9344` 等端口，CI 和本机直接跑 `npm test` 均可稳定并行通过；Chrome CDP 启动带就绪轮询与 `stderr` 诊断。
 4. `node eval/visual-eval.mjs --dry-run --limit 2`：用本机假模型把评测整条路走一遍（见下）。
-5. `node check.mjs test/fixtures/ci-sample`：仓库自带的排版检查，宽屏、中等、大屏、手机四种窗口。**暂时不挡 PR**（`continue-on-error`）：手机尺寸有 6 处已知问题，从 5e0e1d3「手机端正文内联卡片」起就有（5e0e1d3 之前那个提交四种窗口都没问题），是检查脚本的手机步骤没跟上新的内联卡片，还是页面真的坏了，要人看一下。修好以后把那一步的 `continue-on-error` 去掉。
+5. `node check.mjs test/fixtures/ci-sample`：仓库自带的排版与交互检查，覆盖宽屏、中等、大屏、手机四种窗口。作为正式阻塞门禁，任一视口失败都会阻止 PR 合并。
 
-工作流只有 `contents: read` 权限，所有 action 都钉在提交 SHA 上。
+工作流只有 `contents: read` 权限，所有 action 都钉在提交 SHA 上。PR 推送新提交会自动取消同一 PR 上未完成的旧运行；合入 `main` 分支的提交不会互相取消，每次合入都会完整验证。
 
 ## 真模型出图评测做什么
 
