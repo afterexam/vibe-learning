@@ -1,0 +1,690 @@
+// Vibe Learning 共享 SVG 渲染与净化管线：预处理、基于 SVG_POLICY 的 DOMPurify 钩子（含 SMIL dur 门禁）、
+// KaTeX 公式排版、文字避让与 viewBox 自动扩展、ID 前缀重写及字体就绪重算。
+// 首页（home.html）和学习页（template.html）都从 /_vendor/vl-svg.js 加载这一份。
+(() => {
+  'use strict';
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const XHTML_NS = 'http://www.w3.org/1999/xhtml';
+  const SVG_DEFS_SEL = 'defs, clipPath, mask, pattern, marker, symbol, linearGradient, radialGradient, filter';
+  const SVG_SHAPE_SEL = 'path, rect, circle, ellipse, line, polyline, polygon, text, foreignObject.vlm-fo';
+  const SVG_MIN_FONT_PX = 11;
+  const VLM_PAD_X = 2;
+  const VLM_PAD_Y = 2;
+  const SVG_MATH = /(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/;
+  const SAFE_SMIL_BEGIN_RE = /^(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?)(?:\s*;\s*(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?))*$/i;
+
+  const DEFAULT_SVG_POLICY = {
+    forbidTags: ['style', 'image', 'foreignObject', 'a', 'script', 'iframe', 'use', 'set', 'discard', 'mpath', 'animateMotion', 'animateColor'],
+    smilTags: ['animate', 'animateTransform'],
+    addTags: ['animate'],
+    smilAttrs: ['attributeName', 'type', 'from', 'to', 'values', 'dur', 'begin', 'repeatCount', 'keyTimes', 'calcMode', 'fill'],
+    addAttrs: ['from', 'to', 'calcMode'],
+    allowedAttributeNames: ['opacity', 'fill-opacity', 'stroke-opacity', 'transform', 'stroke-dashoffset', 'stroke-width', 'cx', 'cy', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'r', 'rx', 'ry', 'width', 'height', 'fill', 'stroke', 'd', 'points'],
+    allowedTransformTypes: ['translate', 'scale', 'rotate', 'skewX', 'skewY'],
+    allowedSmilFills: ['freeze', 'remove'],
+    allowedCalcModes: ['discrete', 'linear', 'paced', 'spline'],
+    allowedDataAnims: ['draw', 'slide', 'scale', 'rotate', 'pulse'],
+    maxSmilNodes: 20,
+    minSmilDurMs: 200,
+  };
+
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+  let SVG_POLICY = DEFAULT_SVG_POLICY;
+  let SMIL_TAG_SET = new Set();
+  let SMIL_ATTR_SET = new Set();
+  let ALLOWED_SMIL_ATTR_NAME_SET = new Set();
+  let ALLOWED_TRANSFORM_TYPE_SET = new Set();
+  let ALLOWED_SMIL_FILL_SET = new Set();
+  let ALLOWED_CALC_MODE_SET = new Set();
+  let ALLOWED_DATA_ANIM_SET = new Set();
+  let hooksRegistered = false;
+  const sanitizeState = { smilCount: 0, extraRemoved: [] };
+
+  function applyPolicy(policy) {
+    SVG_POLICY = policy && typeof policy === 'object' ? policy : DEFAULT_SVG_POLICY;
+    SMIL_TAG_SET = new Set((SVG_POLICY.smilTags || []).map((t) => String(t).toLowerCase()));
+    SMIL_ATTR_SET = new Set((SVG_POLICY.smilAttrs || []).map((a) => String(a).toLowerCase()));
+    ALLOWED_SMIL_ATTR_NAME_SET = new Set((SVG_POLICY.allowedAttributeNames || []).map((a) => String(a).toLowerCase()));
+    ALLOWED_TRANSFORM_TYPE_SET = new Set((SVG_POLICY.allowedTransformTypes || []).map((t) => String(t).toLowerCase()));
+    ALLOWED_SMIL_FILL_SET = new Set((SVG_POLICY.allowedSmilFills || []).map((f) => String(f).toLowerCase()));
+    ALLOWED_CALC_MODE_SET = new Set((SVG_POLICY.allowedCalcModes || []).map((c) => String(c).toLowerCase()));
+    ALLOWED_DATA_ANIM_SET = new Set((SVG_POLICY.allowedDataAnims || []).map((a) => String(a).toLowerCase()));
+  }
+
+  function stripSvgProlog(src) {
+    let s = String(src || '').replace(/^\uFEFF/, '');
+    for (;;) {
+      const next = s.replace(/^\s*(?:<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE(?:\s+[^[>]*\[[\s\S]*?\]|[^>]*)>)\s*/i, '');
+      if (next === s) break;
+      s = next;
+    }
+    return s.trim();
+  }
+
+  function parseSmilDurMs(raw) {
+    const s = String(raw == null ? '' : raw).trim().toLowerCase();
+    if (!s) return null;
+    if (s === 'indefinite') return Infinity;
+    const m = /^(\d+(?:\.\d+)?|\.\d+)\s*(ms|s|min|h)?$/.exec(s);
+    if (m) {
+      const n = parseFloat(m[1]);
+      if (!Number.isFinite(n) || n <= 0) return null;
+      const u = m[2] || 's';
+      return u === 'ms' ? n : u === 's' ? n * 1000 : u === 'min' ? n * 60000 : n * 3600000;
+    }
+    const clk = /^(?:(\d+):)?(\d{1,2}):(\d{1,2}(?:\.\d+)?)$/.exec(s);
+    if (clk) {
+      const ms = ((clk[1] ? Number(clk[1]) : 0) * 3600 + Number(clk[2]) * 60 + Number(clk[3])) * 1000;
+      return Number.isFinite(ms) && ms > 0 ? ms : null;
+    }
+    return null;
+  }
+
+  function registerPurifyHooks() {
+    if (hooksRegistered || !window.DOMPurify) return;
+    hooksRegistered = true;
+    DOMPurify.addHook('afterSanitizeAttributes', (el) => {
+      if (el.namespaceURI === SVG_NS && SMIL_TAG_SET.has(el.tagName.toLowerCase())) {
+        const attrName = (el.getAttribute('attributeName') || '').trim().toLowerCase();
+        if (!attrName || !ALLOWED_SMIL_ATTR_NAME_SET.has(attrName) || ++sanitizeState.smilCount > (SVG_POLICY.maxSmilNodes || 20)) {
+          sanitizeState.extraRemoved.push({ tag: el.tagName });
+          el.remove();
+        }
+      }
+    });
+    // 与服务端 visual-validator.mjs 共享同一 SVG 安全契约：限制非 # 链接、外部 url()、非法 data-anim 与受控 SMIL 属性（含 dur 最小时长门禁）
+    DOMPurify.addHook('uponSanitizeAttribute', (node, data) => {
+      if (node.namespaceURI !== SVG_NS) return;
+      const attrLower = String(data.attrName || '').toLowerCase();
+      const v = String(data.attrValue || '').trim();
+      if ((attrLower === 'href' || attrLower === 'xlink:href') && !v.startsWith('#')) { data.keepAttr = false; return; }
+      if (/url\(\s*['"]?(?!#)/i.test(v) || /\bjavascript\s*:/i.test(v)) { data.keepAttr = false; return; }
+      if ((attrLower === 'data-anim' || attrLower === 'data-motion') && (!v || !ALLOWED_DATA_ANIM_SET.has(v.toLowerCase()))) { data.keepAttr = false; return; }
+      const tagLower = String(node.tagName || '').toLowerCase();
+      if (SMIL_TAG_SET.has(tagLower)) {
+        if (!SMIL_ATTR_SET.has(attrLower)) { data.keepAttr = false; return; }
+        const vl = v.toLowerCase();
+        if (attrLower === 'attributename' && !ALLOWED_SMIL_ATTR_NAME_SET.has(vl)) { data.keepAttr = false; return; }
+        if (attrLower === 'type' && tagLower === 'animatetransform' && !ALLOWED_TRANSFORM_TYPE_SET.has(vl)) { data.keepAttr = false; return; }
+        if (attrLower === 'dur') {
+          const ms = parseSmilDurMs(v);
+          if (ms == null || ms < (SVG_POLICY.minSmilDurMs || 200)) { data.keepAttr = false; return; }
+        }
+        if (attrLower === 'begin' && v && !SAFE_SMIL_BEGIN_RE.test(v)) { data.keepAttr = false; return; }
+        if (attrLower === 'fill' && v && !ALLOWED_SMIL_FILL_SET.has(vl)) { data.keepAttr = false; return; }
+        if (attrLower === 'calcmode' && v && !ALLOWED_CALC_MODE_SET.has(vl)) { data.keepAttr = false; return; }
+      }
+    });
+  }
+
+  function init(options) {
+    const opts = options || {};
+    if (opts.policy) applyPolicy(opts.policy);
+    registerPurifyHooks();
+    return SVG_POLICY;
+  }
+
+  function sanitizeSvg(raw, options) {
+    const opts = options || {};
+    const text = String(raw || '');
+    if (!text.trim() || !window.DOMPurify) return '';
+    registerPurifyHooks();
+    const src = stripSvgProlog(text);
+    if (!/^<svg[\s>]/i.test(src)) {
+      if (typeof opts.onInvalid === 'function') opts.onInvalid(text);
+      return '';
+    }
+    sanitizeState.smilCount = 0;
+    sanitizeState.extraRemoved = [];
+    const svg = DOMPurify.sanitize(src, {
+      USE_PROFILES: { svg: true, svgFilters: true },
+      ADD_TAGS: SVG_POLICY.addTags,
+      ADD_ATTR: SVG_POLICY.addAttrs,
+      FORBID_TAGS: SVG_POLICY.forbidTags,
+    });
+    const removedRaw = Array.isArray(DOMPurify.removed) ? DOMPurify.removed : [];
+    const removedTags = [];
+    const removedAttrs = [];
+    for (const item of removedRaw) {
+      if (item && item.element) {
+        // DOMPurify 在纯 SVG profile 下会把内部临时 XHTML <body> 包装节点记入 removed，需过滤
+        if (item.element.tagName === 'BODY' && item.element.namespaceURI === XHTML_NS) continue;
+        removedTags.push(String(item.element.tagName || '').toLowerCase());
+      } else if (item && item.attribute) {
+        const fromTag = item.from && item.from.tagName ? String(item.from.tagName).toLowerCase() + '@' : '';
+        removedAttrs.push(fromTag + String(item.attribute.name || '').toLowerCase());
+      }
+    }
+    for (const ex of sanitizeState.extraRemoved) {
+      if (ex && ex.tag) removedTags.push(String(ex.tag).toLowerCase());
+    }
+    const removedCount = removedTags.length + removedAttrs.length;
+    if (removedCount > 0 && typeof opts.onStrip === 'function') {
+      opts.onStrip({
+        removedCount,
+        removedTags: [...new Set(removedTags)],
+        removedAttrs: [...new Set(removedAttrs)],
+      });
+    }
+    if (!svg.trim()) {
+      if (typeof opts.onEmpty === 'function') opts.onEmpty(text);
+      return '';
+    }
+    return svg;
+  }
+
+  // ---------- KaTeX 公式排版 ----------
+  // 模型在 JSON 里把 \\frac 写成了 \frac，读出来成了换页符 + rac：公式里这几个控制字符换回反斜杠加字母
+  const texFix = (t) => String(t).replace(/[\f\t\b\r\v]/g, (c) => ({ '\f': '\\f', '\t': '\\t', '\b': '\\b', '\r': '\\r', '\v': '\\v' })[c]);
+
+  function inlineMathHTML(t) {
+    const str = String(t == null ? '' : t);
+    if (!window.katex) return esc(str);
+    let out = '';
+    let last = 0;
+    const re = new RegExp(SVG_MATH.source, 'g');
+    for (let m; (m = re.exec(str));) {
+      const s0 = m.index + m[1].length;
+      let h;
+      try { h = window.katex.renderToString(texFix(m[2]).trim(), { throwOnError: false, output: 'html' }); } catch { continue; }
+      out += esc(str.slice(last, s0)) + h;
+      last = s0 + m[0].length - m[1].length;
+    }
+    return out + esc(str.slice(last));
+  }
+
+  function parseSvgLen(val, fs) {
+    if (val == null || val === '') return 0;
+    const s = String(val).trim();
+    const n = parseFloat(s);
+    if (!Number.isFinite(n)) return 0;
+    if (/em$/i.test(s) && !/rem$/i.test(s)) return n * fs;
+    if (/rem$/i.test(s)) return n * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
+    return n;
+  }
+
+  function extractFillExpr(node) {
+    if (!node) return '';
+    const inline = node.style && node.style.getPropertyValue('fill');
+    if (inline && inline.trim() && inline.trim().toLowerCase() !== 'inherit') return inline.trim();
+    const attr = node.getAttribute && node.getAttribute('fill');
+    if (attr && attr.trim() && attr.trim().toLowerCase() !== 'inherit') return attr.trim();
+    return '';
+  }
+
+  function findRuleFill(node) {
+    let matched = '';
+    const visitRules = (rules) => {
+      for (const rule of rules) {
+        if (rule.type === 1) {
+          const v = rule.style && rule.style.getPropertyValue('fill');
+          if (!v || !v.trim() || v.trim().toLowerCase() === 'inherit') continue;
+          try { if (node.matches(rule.selectorText)) matched = v.trim(); } catch { /* 忽略不支持的选择器 */ }
+        } else if (rule.type === 4 && rule.cssRules) {
+          try {
+            if (!rule.conditionText || (window.matchMedia && window.matchMedia(rule.conditionText).matches)) visitRules(rule.cssRules);
+          } catch { /* 忽略 */ }
+        }
+      }
+    };
+    for (const sheet of document.styleSheets) {
+      try { if (sheet.cssRules) visitRules(sheet.cssRules); } catch { /* 跨域样式表 */ }
+    }
+    return matched;
+  }
+
+  function extractSvgMathColor(el, parentText, svg, cs) {
+    const normalize = (v) => {
+      if (!v) return '';
+      const s = v.trim();
+      if (!s || /^none$/i.test(s) || /^url\s*\(/i.test(s)) return 'inherit';
+      return s;
+    };
+    // 沿 tspan -> text -> SVG 祖先 <g> 链优先读取显式 style.fill / fill 属性及匹配 CSS 规则，保留 var(...) 与 currentColor
+    for (let cur = el; cur && cur !== svg; cur = cur.parentElement) {
+      const explicit = extractFillExpr(cur);
+      if (explicit) return normalize(explicit);
+      const ruled = findRuleFill(cur);
+      if (ruled) return normalize(ruled);
+    }
+    const svgExplicit = extractFillExpr(svg);
+    if (svgExplicit) return normalize(svgExplicit);
+    // 未显式覆写填充色时默认跟随 .dw > svg 的 color: var(--ink) 实时继承链
+    const svgFill = svg ? getComputedStyle(svg).fill : '';
+    if (cs.fill && cs.fill !== svgFill && cs.fill !== 'none' && !/^url/i.test(cs.fill)) return cs.fill;
+    return 'inherit';
+  }
+
+  function calcMathFOTop(y, boxH, fs, base) {
+    if (/middle|central/.test(base)) return y - boxH / 2;
+    if (/hanging|text-before-edge/.test(base)) return y - boxH / 2 + 0.45 * fs;
+    return y - (boxH / 2 + 0.35 * fs);
+  }
+
+  function makeMathFO(el, parentText, txt, x, y, W, svg) {
+    const cs = getComputedStyle(el);
+    const fs = parseFloat(cs.fontSize) || parseFloat(getComputedStyle(parentText).fontSize) || 14;
+    const anchor = cs.textAnchor || el.getAttribute('text-anchor') || parentText.getAttribute('text-anchor') || 'start';
+    const base = cs.dominantBaseline || el.getAttribute('dominant-baseline') || parentText.getAttribute('dominant-baseline') || 'auto';
+    const H = fs * 4;
+    const fo = document.createElementNS(SVG_NS, 'foreignObject');
+    const left = anchor === 'middle' ? x - W / 2 : anchor === 'end' ? x - W : x;
+    const top = calcMathFOTop(y, H, fs, base);
+    fo.setAttribute('x', left);
+    fo.setAttribute('y', top);
+    fo.setAttribute('width', W);
+    fo.setAttribute('height', H);
+    fo.dataset.vlmX = String(x);
+    fo.dataset.vlmY = String(y);
+    fo.dataset.vlmFs = String(fs);
+    fo.dataset.vlmAnchor = anchor;
+    fo.dataset.vlmBase = base;
+    const cls = [parentText.getAttribute('class') || '', el !== parentText ? el.getAttribute('class') || '' : '', 'vlm-fo'].filter(Boolean).join(' ').trim();
+    fo.setAttribute('class', cls);
+    for (const a of ['data-step', 'data-say', 'data-anim', 'data-motion', 'data-from', 'data-delay', 'data-dur', 'data-focus', 'transform', 'opacity']) {
+      if (el.hasAttribute(a)) fo.setAttribute(a, el.getAttribute(a));
+      else if (parentText.hasAttribute(a)) fo.setAttribute(a, parentText.getAttribute(a));
+    }
+    const elColor = (el.style && el.style.getPropertyValue('color')) || el.getAttribute('color') ||
+      (parentText !== el && ((parentText.style && parentText.style.getPropertyValue('color')) || parentText.getAttribute('color'))) || '';
+    if (elColor && elColor.trim()) fo.style.color = elColor.trim();
+    const div = document.createElement('div');
+    div.className = 'vlm-box';
+    const justify = anchor === 'middle' ? 'center' : anchor === 'end' ? 'flex-end' : 'flex-start';
+    div.style.cssText = 'width:' + W + 'px;height:' + H + 'px;justify-content:' + justify +
+      ';font-size:' + fs + 'px;font-weight:' + cs.fontWeight + ';font-style:' + cs.fontStyle + ';font-family:' + cs.fontFamily;
+    div.style.color = extractSvgMathColor(el, parentText, svg || parentText.ownerSVGElement, cs);
+    const span = document.createElement('span');
+    span.className = 'vlm';
+    span.innerHTML = inlineMathHTML(txt);
+    div.appendChild(span);
+    fo.appendChild(div);
+    return fo;
+  }
+
+  // 按 KaTeX 渲染后的真实公式包围盒批量紧缩 foreignObject，使 transform-origin: center 天然落在公式自身几何中心
+  function tightenMathFOs(svg, force = false) {
+    if (!svgVisible(svg)) return false;
+    const fos = [...svg.querySelectorAll('foreignObject.vlm-fo')];
+    if (!fos.length) return false;
+    const plans = [];
+    for (const fo of fos) {
+      if (!force && fo.dataset.vlmTight === '1') continue;
+      if (fo.dataset.vlmX === undefined) continue;
+      if (fo.closest(SVG_DEFS_SEL)) continue;
+      const box = fo.querySelector('.vlm-box');
+      const span = fo.querySelector('.vlm');
+      if (!box || !span) continue;
+      const w = span.offsetWidth;
+      const h = span.offsetHeight;
+      if (!(w > 0 && h > 0)) continue;
+      plans.push({ fo, box, w, h });
+    }
+    if (!plans.length) return false;
+    let changed = false;
+    for (const { fo, box, w, h } of plans) {
+      const x = parseFloat(fo.dataset.vlmX);
+      const y = parseFloat(fo.dataset.vlmY);
+      const fs = parseFloat(fo.dataset.vlmFs) || 14;
+      const anchor = fo.dataset.vlmAnchor || 'start';
+      const base = fo.dataset.vlmBase || 'auto';
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      const boxW = Math.ceil(w) + VLM_PAD_X * 2;
+      const boxH = Math.ceil(h) + VLM_PAD_Y * 2;
+      const left = anchor === 'middle' ? x - boxW / 2 : anchor === 'end' ? x - w - VLM_PAD_X : x - VLM_PAD_X;
+      const top = calcMathFOTop(y, boxH, fs, base);
+      const sx = String(+left.toFixed(2));
+      const sy = String(+top.toFixed(2));
+      const sw = String(boxW);
+      const sh = String(boxH);
+      if (fo.getAttribute('x') !== sx || fo.getAttribute('y') !== sy || fo.getAttribute('width') !== sw || fo.getAttribute('height') !== sh) {
+        fo.setAttribute('x', sx);
+        fo.setAttribute('y', sy);
+        fo.setAttribute('width', sw);
+        fo.setAttribute('height', sh);
+        box.style.width = sw + 'px';
+        box.style.height = sh + 'px';
+        box.style.justifyContent = 'center';
+        changed = true;
+      }
+      fo.dataset.vlmTight = '1';
+    }
+    return changed;
+  }
+
+  function svgMath(svg) {
+    if (!window.katex || !svg) return;
+    const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+    const W = Math.max(400, (vb.length === 4 && vb[2] > 0 ? vb[2] : 600) * 2);
+    let mounted = false;
+    for (const t of [...svg.querySelectorAll('text')]) {
+      const txt = t.textContent || '';
+      if (!SVG_MATH.test(txt)) continue;
+      const tspans = [...t.querySelectorAll('tspan')];
+      const hasPositioned = tspans.some((s) => s.hasAttribute('x') || s.hasAttribute('y') || s.hasAttribute('dy'));
+      const x0 = parseFloat(t.getAttribute('x')) || 0;
+      const y0 = parseFloat(t.getAttribute('y')) || 0;
+      if (!hasPositioned) {
+        t.replaceWith(makeMathFO(t, t, txt, x0, y0, W, svg));
+        mounted = true;
+        continue;
+      }
+      const tfs = parseFloat(getComputedStyle(t).fontSize) || 14;
+      let curX = x0;
+      let curY = y0;
+      const lines = [];
+      for (const s of tspans) {
+        const sfs = parseFloat(getComputedStyle(s).fontSize) || tfs;
+        if (s.hasAttribute('x')) { const nx = parseFloat(s.getAttribute('x')); if (Number.isFinite(nx)) curX = nx; }
+        if (s.hasAttribute('dx')) curX += parseSvgLen(s.getAttribute('dx'), sfs);
+        if (s.hasAttribute('y')) { const ny = parseFloat(s.getAttribute('y')); if (Number.isFinite(ny)) curY = ny; }
+        if (s.hasAttribute('dy')) curY += parseSvgLen(s.getAttribute('dy'), sfs);
+        const stxt = s.textContent || '';
+        lines.push({ s, x: curX, y: curY, txt: stxt, hasMath: SVG_MATH.test(stxt) });
+      }
+      if (!lines.some((l) => l.hasMath)) continue;
+      const fos = [];
+      for (const l of lines) {
+        if (l.hasMath) {
+          fos.push(makeMathFO(l.s, t, l.txt, l.x, l.y, W, svg));
+        } else {
+          l.s.setAttribute('x', l.x);
+          l.s.setAttribute('y', l.y);
+          l.s.removeAttribute('dx');
+          l.s.removeAttribute('dy');
+        }
+      }
+      for (const l of lines) if (l.hasMath) l.s.remove();
+      let anchorNode = t;
+      for (const fo of fos) { anchorNode.after(fo); anchorNode = fo; }
+      const hasLeftover = [...t.childNodes].some((n) => (n.nodeType === 1) || (n.nodeType === 3 && /\S/.test(n.data)));
+      if (!hasLeftover) t.remove();
+      mounted = true;
+    }
+    if (mounted) tightenMathFOs(svg);
+  }
+
+  // ---------- 自适应布局：文字避让、viewBox 扩框与可选最小可读宽 ----------
+  const shapeRect = (el) => (el.tagName.toLowerCase() === 'foreignobject' ? (el.querySelector('.vlm') || el).getBoundingClientRect() : el.getBoundingClientRect());
+
+  function parseViewBox(svg) {
+    const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+    return vb.length === 4 && vb.every(Number.isFinite) && vb[2] > 0 && vb[3] > 0 ? vb : null;
+  }
+
+  function svgVisible(svg) {
+    if (!svg || !svg.isConnected) return false;
+    const r = svg.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+
+  function svgElHidden(el) {
+    if (el.closest(SVG_DEFS_SEL) || el.closest('.st-off')) return true;
+    // 公式外框里 KaTeX 自己的小 svg（根号、向量箭头）：它的 path 画得极宽、靠外层裁掉，不是这张图的东西；公式按外框里那行字量（shapeRect）
+    if (el.tagName.toLowerCase() !== 'foreignobject' && el.parentElement && el.parentElement.closest('foreignObject')) return true;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none') return true;
+    if (el.getAttribute('visibility') === 'hidden' || el.style.visibility === 'hidden') return true;
+    return false;
+  }
+
+  function makeSvgMapper(svg, vb) {
+    const sr = svg.getBoundingClientRect();
+    const scale = Math.min(sr.width / vb[2], sr.height / vb[3]);
+    if (!(scale > 0)) return null;
+    const ox = sr.left + (sr.width - vb[2] * scale) / 2 - vb[0] * scale;
+    const oy = sr.top + (sr.height - vb[3] * scale) / 2 - vb[1] * scale;
+    return (r) => ({
+      left: (r.left - ox) / scale,
+      top: (r.top - oy) / scale,
+      right: (r.right - ox) / scale,
+      bottom: (r.bottom - oy) / scale,
+      width: r.width / scale,
+      height: r.height / scale,
+    });
+  }
+
+  function resetTextNudges(svg) {
+    svg.querySelectorAll('[data-orig-transform]').forEach((el) => {
+      const orig = el.dataset.origTransform;
+      if (orig) el.setAttribute('transform', orig);
+      else el.removeAttribute('transform');
+    });
+  }
+
+  // 同一页或静态图里文字重叠时，把下面的字沿 y 轴往下挪开
+  function resolveTextCollisions(svg) {
+    if (!svgVisible(svg)) return false;
+    tightenMathFOs(svg);
+    const vb = parseViewBox(svg);
+    if (!vb) return false;
+    const toSvg = makeSvgMapper(svg, vb);
+    if (!toSvg) return false;
+    const items = [];
+    svg.querySelectorAll('text, foreignObject.vlm-fo').forEach((el, idx) => {
+      if (svgElHidden(el)) return;
+      if (el.tagName.toLowerCase() === 'text' && !(el.textContent || '').trim()) return;
+      const sr = shapeRect(el);
+      if (sr.width < 1 || sr.height < 1) return;
+      const b = toSvg(sr);
+      items.push({ el, idx, left: b.left, top: b.top, right: b.right, bottom: b.bottom, dy: 0 });
+    });
+    if (items.length < 2) return false;
+    items.sort((a, b) => (Math.abs(a.top - b.top) > 1 ? a.top - b.top : a.left - b.left) || a.idx - b.idx);
+    const GAP = 4;
+    let moved = false;
+    for (let i = 1; i < items.length; i++) {
+      const cur = items[i];
+      for (let pass = 0; pass < 10; pass++) {
+        let shift = 0;
+        for (let j = 0; j < i; j++) {
+          const prev = items[j];
+          const ox = Math.min(prev.right, cur.right) - Math.max(prev.left, cur.left);
+          const oy = Math.min(prev.bottom, cur.bottom) - Math.max(prev.top, cur.top);
+          if (ox > 2 && oy > 2) shift = Math.max(shift, prev.bottom - cur.top + GAP);
+        }
+        if (!(shift > 0)) break;
+        cur.top += shift;
+        cur.bottom += shift;
+        cur.dy += shift;
+        moved = true;
+      }
+    }
+    if (moved) {
+      for (const it of items) {
+        if (!(it.dy > 0)) continue;
+        if (it.el.dataset.origTransform === undefined) it.el.dataset.origTransform = it.el.getAttribute('transform') || '';
+        const orig = it.el.dataset.origTransform;
+        it.el.setAttribute('transform', ('translate(0,' + (+it.dy.toFixed(2)) + ') ' + orig).trim());
+      }
+    }
+    return moved;
+  }
+
+  // 图形或公式超出声明的 viewBox 时，自动加一点留白扩开 viewBox，不让边界把图切掉
+  function fitSvgViewBox(svg) {
+    if (!svgVisible(svg)) return;
+    tightenMathFOs(svg);
+    const vb = parseViewBox(svg);
+    if (!vb) return;
+    const toSvg = makeSvgMapper(svg, vb);
+    if (!toSvg) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    svg.querySelectorAll(SVG_SHAPE_SEL).forEach((el) => {
+      if (svgElHidden(el)) return;
+      if (el.tagName.toLowerCase() === 'text' && !(el.textContent || '').trim()) return;
+      const sr = shapeRect(el);
+      if (sr.width === 0 && sr.height === 0) return;
+      const b = toSvg(sr);
+      if (!Number.isFinite(b.left) || !Number.isFinite(b.top)) return;
+      if (b.left < minX) minX = b.left;
+      if (b.top < minY) minY = b.top;
+      if (b.right > maxX) maxX = b.right;
+      if (b.bottom > maxY) maxY = b.bottom;
+    });
+    if (!Number.isFinite(minX)) return;
+    const vx = vb[0], vy = vb[1], vx2 = vb[0] + vb[2], vy2 = vb[1] + vb[3];
+    if (minX >= vx - 0.5 && minY >= vy - 0.5 && maxX <= vx2 + 0.5 && maxY <= vy2 + 0.5) return;
+    const PAD = 8;
+    const nx1 = minX < vx - 0.5 ? Math.floor(minX - PAD) : vx;
+    const ny1 = minY < vy - 0.5 ? Math.floor(minY - PAD) : vy;
+    const nx2 = maxX > vx2 + 0.5 ? Math.ceil(maxX + PAD) : vx2;
+    const ny2 = maxY > vy2 + 0.5 ? Math.ceil(maxY + PAD) : vy2;
+    const nw = nx2 - nx1;
+    const nh = ny2 - ny1;
+    if (nw > 0 && nh > 0) {
+      svg.setAttribute('viewBox', nx1 + ' ' + ny1 + ' ' + nw + ' ' + nh);
+      svg.style.maxWidth = nw + 'px';
+    }
+  }
+
+  // 按图里最小的字算一个最小显示宽度，窄屏上至少保持 11px 可读，超宽时在 .dw 里横向滚动
+  function enforceSvgMinWidth(svg) {
+    const vb = parseViewBox(svg);
+    if (!vb) return;
+    let minFs = Infinity;
+    svg.querySelectorAll('text, tspan, .vlm-box').forEach((el) => {
+      if (el.closest(SVG_DEFS_SEL)) return;
+      if (!(el.textContent || '').trim()) return;
+      const fs = parseFloat(el.getAttribute('font-size')) || parseFloat(el.style.fontSize) || parseFloat(getComputedStyle(el).fontSize);
+      if (fs > 0 && fs < minFs) minFs = fs;
+    });
+    if (!Number.isFinite(minFs)) {
+      svg.style.maxWidth = vb[2] + 'px';
+      return;
+    }
+    const safeFs = Math.max(minFs, 6);
+    const minW = Math.ceil(vb[2] * (SVG_MIN_FONT_PX / safeFs));
+    svg.style.minWidth = minW + 'px';
+    svg.style.maxWidth = Math.max(vb[2], minW) + 'px';
+  }
+
+  function fitSvgLayout(svg, options) {
+    const opts = options || {};
+    const enforceMin = opts.enforceMinWidth !== undefined ? !!opts.enforceMinWidth : svg.dataset.vlNoMinWidth !== '1';
+    tightenMathFOs(svg);
+    if (window.__VL_SKIP_SVG_AUTOFIT) {
+      if (enforceMin) enforceSvgMinWidth(svg);
+      return;
+    }
+    resetTextNudges(svg);
+    resolveTextCollisions(svg);
+    fitSvgViewBox(svg);
+    if (enforceMin) enforceSvgMinWidth(svg);
+  }
+
+  function rewriteSvgIds(svg, prefix) {
+    if (!svg || !prefix) return;
+    const map = {};
+    svg.querySelectorAll('[id]').forEach((el) => {
+      map[el.id] = prefix + el.id;
+      el.id = prefix + el.id;
+    });
+    if (!Object.keys(map).length) return;
+    const fix = (v) => v
+      .replace(/url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/g, (m, id) => (map[id] ? 'url(#' + map[id] + ')' : m))
+      .replace(/^#(.+)$/, (m, id) => (map[id] ? '#' + map[id] : m));
+    svg.querySelectorAll('*').forEach((el) => {
+      for (const a of [...el.attributes]) {
+        const v = fix(a.value);
+        if (v !== a.value) el.setAttribute(a.name, v);
+      }
+    });
+  }
+
+  function labelDrawing(svg, label, titleIdPrefix) {
+    const text = label || '示意图';
+    if (window.VLA11y && typeof window.VLA11y.labelSvg === 'function') {
+      window.VLA11y.labelSvg(svg, text, titleIdPrefix || 'vl-svg-title-');
+      return;
+    }
+    svg.setAttribute('role', 'img');
+    const t = document.createElementNS(SVG_NS, 'title');
+    t.id = (titleIdPrefix || 'vl-svg-title-').replace(/-$/, '');
+    t.textContent = text;
+    svg.insertBefore(t, svg.firstChild);
+    svg.setAttribute('aria-labelledby', t.id);
+  }
+
+  function enhanceDrawing(svg, options) {
+    if (!svg || svg.dataset.fixed) return false;
+    const opts = options || {};
+    const enforceMin = opts.enforceMinWidth !== false;
+    svg.dataset.fixed = '1';
+    if (!enforceMin) svg.dataset.vlNoMinWidth = '1';
+    const vb = parseViewBox(svg);
+    if (vb) svg.style.maxWidth = vb[2] + 'px';
+    svg.removeAttribute('width');
+    svg.removeAttribute('height');
+    svgMath(svg);
+    labelDrawing(svg, opts.label, opts.titleIdPrefix);
+    if (opts.idPrefix) rewriteSvgIds(svg, opts.idPrefix);
+    const isStepLayer = opts.isStepLayer !== undefined ? !!opts.isStepLayer : !!svg.closest('.st.layer');
+    if (isStepLayer) {
+      if (enforceMin) enforceSvgMinWidth(svg);
+    } else {
+      fitSvgLayout(svg, { enforceMinWidth: enforceMin });
+    }
+    return true;
+  }
+
+  function retightenAllMathFOs() {
+    document.querySelectorAll('.dw > svg foreignObject.vlm-fo').forEach((fo) => {
+      delete fo.dataset.vlmTight;
+    });
+    document.querySelectorAll('.dw > svg').forEach((svg) => {
+      if (!svg.querySelector('foreignObject.vlm-fo')) return;
+      if (!tightenMathFOs(svg, true)) return;
+      const enforceMin = svg.dataset.vlNoMinWidth !== '1';
+      if (svg.closest('.st.layer')) {
+        if (!window.__VL_SKIP_SVG_AUTOFIT) {
+          resolveTextCollisions(svg);
+          fitSvgViewBox(svg);
+        }
+        if (enforceMin) enforceSvgMinWidth(svg);
+      } else {
+        fitSvgLayout(svg, { enforceMinWidth: enforceMin });
+      }
+    });
+  }
+
+  // 默认按内建策略初始化并注册 DOMPurify 钩子；页面加载后可用 VLSvg.init({ policy }) 注入服务端策略
+  applyPolicy(DEFAULT_SVG_POLICY);
+  registerPurifyHooks();
+
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(retightenAllMathFOs).catch(() => {});
+    if (typeof document.fonts.addEventListener === 'function') {
+      document.fonts.addEventListener('loadingdone', retightenAllMathFOs);
+    }
+  }
+
+  window.VLSvg = {
+    SVG_NS,
+    DEFAULT_SVG_POLICY,
+    SVG_MATH,
+    init,
+    getPolicy: () => SVG_POLICY,
+    stripSvgProlog,
+    parseSmilDurMs,
+    sanitizeSvg,
+    texFix,
+    inlineMathHTML,
+    makeMathFO,
+    tightenMathFOs,
+    svgMath,
+    shapeRect,
+    parseViewBox,
+    svgVisible,
+    resetTextNudges,
+    resolveTextCollisions,
+    fitSvgViewBox,
+    enforceSvgMinWidth,
+    fitSvgLayout,
+    rewriteSvgIds,
+    enhanceDrawing,
+    retightenAllMathFOs,
+  };
+})();
