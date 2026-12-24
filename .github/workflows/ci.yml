@@ -69,6 +69,11 @@ jobs:
       - name: Layout check (check.mjs, 4 window sizes)
         run: node check.mjs test/fixtures/ci-sample
 
+      - name: Raw SVG bounds check (check.mjs, VL_CHECK_SKIP_SVG_AUTOFIT=1)
+        env:
+          VL_CHECK_SKIP_SVG_AUTOFIT: '1'
+        run: node check.mjs test/fixtures/ci-sample
+
       - name: Upload dry-run output
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

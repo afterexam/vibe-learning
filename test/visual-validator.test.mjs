@@ -6,7 +6,7 @@ import path from 'node:path';
 import net from 'node:net';
 import http from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   QUALITY_GATES,
@@ -26,7 +26,8 @@ import {
   summarizeTelemetry,
   telemetryFilePath,
 } from '../visual-validator.mjs';
-import { checkTopic } from '../render.mjs';
+import { checkTopic, renderTopic } from '../render.mjs';
+import { MEASURE, score, checkDryRunGate, runCheck, findChrome } from '../eval/visual-eval.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVE = path.join(REPO, 'serve.mjs');
@@ -1329,4 +1330,150 @@ test('check.mjs reports zero SVG geometry errors on valid SVG fixture', () => {
   assert.ok(res.stdout.includes('中等窗口（1143×1000）：没问题'), `Expected medium viewport to pass:\n${res.stdout}`);
   assert.ok(res.stdout.includes('大屏（2048×1100）：没问题'), `Expected large viewport to pass:\n${res.stdout}`);
   assert.ok(res.stdout.includes('手机（390×844）：没问题'), `Expected mobile viewport to pass:\n${res.stdout}`);
+});
+
+const WIDE_DESKTOP_SVG =
+  '<svg viewBox="0 0 1300 200">' +
+  '<rect x="20" y="30" width="380" height="140" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+  '<text x="210" y="106" text-anchor="middle" font-size="14">左侧节点</text>' +
+  '<line x1="400" y1="100" x2="880" y2="100" style="stroke:var(--accent);stroke-width:2"/>' +
+  '<rect x="880" y="30" width="380" height="140" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/>' +
+  '<text x="1070" y="106" text-anchor="middle" font-size="14">右侧超宽节点</text>' +
+  '</svg>';
+
+test('check.mjs flags 1300x200 wide SVG horizontal overflow on all desktop viewports while keeping mobile scroll exemption', () => {
+  const res = runCheckOnSvg(WIDE_DESKTOP_SVG);
+  assert.equal(res.exitCode, 1, `Expected exitCode 1 for 1300x200 desktop SVG overflow:\n${res.stdout}`);
+
+  const sections = {};
+  let current = '';
+  for (const line of res.stdout.split('\n')) {
+    const m = /^(宽屏|中等窗口|大屏|手机)（/.exec(line);
+    if (m) {
+      current = m[1];
+      sections[current] = [line];
+    } else if (current) {
+      sections[current].push(line);
+    }
+  }
+  for (const vp of ['宽屏', '中等窗口', '大屏']) {
+    const text = (sections[vp] || []).join('\n');
+    assert.ok(text.includes('桌面端 SVG 横向溢出'), `Expected desktop SVG overflow error in ${vp}:\n${res.stdout}`);
+    assert.match(text, /scrollWidth \d+ > clientWidth \d+/, `Expected scrollWidth/clientWidth details in ${vp}:\n${res.stdout}`);
+  }
+  const mobileText = (sections['手机'] || []).join('\n');
+  assert.ok(mobileText.includes('手机（390×844）：没问题'), `Expected mobile viewport to keep scroll exemption:\n${res.stdout}`);
+});
+
+test('eval/visual-eval.mjs MEASURE detects desktop .dw overflow as tooWide and triggers score() penalty and checkDryRunGate() failure', () => {
+  const chrome = findChrome(process.env);
+  assert.ok(chrome, 'Chrome binary is required for MEASURE browser test');
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-measure-wide-'));
+  const dir = path.join(tmp, 'wide-svg-test');
+  try {
+    fs.mkdirSync(path.join(dir, 'data', 'qa'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'topic.json'),
+      JSON.stringify({ slug: 'wide-svg-test', title: '超宽 SVG 评测', learner: '初学者', scope: '测试', brief: '底稿', starters: ['问'] }),
+    );
+    const qa = {
+      id: 'qa-wide',
+      q: '超宽图评测样例',
+      at: '2026-01-01T00:00:00Z',
+      blocks: [
+        { t: 'text', md: '展示一张 1300x200 的超宽 SVG 图表。' },
+        { t: 'view', kind: 'draw', title: '超宽流程图', alt: '超宽流程图', svg: WIDE_DESKTOP_SVG },
+      ],
+    };
+    fs.writeFileSync(path.join(dir, 'data', 'qa', 'qa-wide.json'), JSON.stringify(qa));
+
+    const pageHtml = renderTopic(dir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(REPO, 'vendor')).href + '/');
+    const dataScript = `<script>window.__VL_DATA = ${JSON.stringify({ qa: [qa] }).replace(/</g, '\\u003c')};</script>`;
+    const measureScript = `<script>setTimeout(() => { const pre = document.createElement('pre'); pre.id = 'vl-measure-out'; pre.textContent = ${MEASURE}; document.body.appendChild(pre); }, 1500);</script>`;
+    const htmlFile = path.join(tmp, 'index.html');
+    fs.writeFileSync(
+      htmlFile,
+      pageHtml.replace('<div class="app"', dataScript + '\n<div class="app"').replace(/<\/html>\s*$/, measureScript + '\n</html>\n'),
+    );
+
+    const dom = execFileSync(
+      chrome,
+      ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--window-size=1500,950', '--virtual-time-budget=6000', '--dump-dom', 'file://' + htmlFile],
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 60000 },
+    );
+    const m = dom.match(/<pre id="vl-measure-out">([\s\S]*?)<\/pre>/);
+    assert.ok(m, 'Expected MEASURE output in DOM');
+    const measured = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+    assert.equal(measured.figs.length, 1);
+    const fig = measured.figs[0];
+    assert.equal(fig.tooWide, true, `Expected tooWide=true for 1300x200 SVG, got ${JSON.stringify(fig)}`);
+    assert.ok(fig.dwOverflowPx > 0, `Expected dwOverflowPx > 0, got ${JSON.stringify(fig)}`);
+
+    const evalResult = {
+      id: 'wide-svg',
+      answered: true,
+      views: 1,
+      format: { errors: [], warnings: [] },
+      visual: { ok: true, failedGates: [] },
+      svg: { count: 1, rendered: fig.svgs, primitives: fig.primitives, invalid: 0 },
+      layout: {
+        overlaps: fig.overlaps,
+        outside: fig.outside,
+        tooWide: measured.figs.filter((f) => f.tooWide).length,
+        renderedSvgs: fig.svgs,
+        primitives: fig.primitives,
+        fallbackHints: fig.fallbackHints,
+        figs: measured.figs,
+      },
+      anim: { any: true },
+      check: { exit: 0, failed: false, viewports: ['宽屏', '中等窗口', '大屏', '手机'], issues: 0, newIssues: [] },
+      pageErrors: [],
+    };
+    assert.equal(score(evalResult), 98, `Expected score() to deduct 2 points for tooWide=1, got ${score(evalResult)}`);
+    const gateFailures = checkDryRunGate([evalResult], { failed: false, issues: [] });
+    assert.equal(gateFailures.length, 1);
+    assert.match(gateFailures[0], /图超宽\(1\)/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('VL_CHECK_SKIP_SVG_AUTOFIT=1 passes on valid SVG and runCheck(skipSvgAutofit: true) catches raw viewBox clip', async () => {
+  const validRes = runCheckOnSvg(VALID_SVG, { skipAutofit: true });
+  assert.equal(validRes.exitCode, 0, `Expected exitCode 0 on valid SVG with VL_CHECK_SKIP_SVG_AUTOFIT=1:\n${validRes.stdout}`);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-runcheck-raw-'));
+  const dir = path.join(tmp, 'raw-clip');
+  try {
+    fs.mkdirSync(path.join(dir, 'data', 'qa'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'topic.json'),
+      JSON.stringify({ slug: 'raw-clip', title: '原始越界检查', learner: '初学者', scope: '测试', brief: '底稿', starters: ['问'] }),
+    );
+    fs.writeFileSync(
+      path.join(dir, 'data', 'qa', 'qa-clip.json'),
+      JSON.stringify({
+        id: 'qa-clip',
+        q: '原始越界测试',
+        at: '2026-01-01T00:00:00Z',
+        blocks: [
+          { t: 'text', md: '测试原始越界。' },
+          {
+            t: 'view',
+            kind: 'draw',
+            title: '原始越界图',
+            alt: '原始越界图',
+            svg: '<svg viewBox="0 0 300 120"><rect x="10" y="20" width="280" height="80" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="275" y="66" font-size="18">这段文字明显超出了右侧 viewBox 边界</text></svg>',
+          },
+        ],
+      }),
+    );
+    const checkRes = await runCheck(dir, { skipSvgAutofit: true });
+    assert.equal(checkRes.failed, false);
+    assert.equal(checkRes.exit, 1);
+    assert.ok(checkRes.issues.some((i) => i.includes('SVG 文字超出 viewBox')), `Expected raw viewBox clip issue:\n${checkRes.issues.join('\n')}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
