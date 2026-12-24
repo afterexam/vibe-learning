@@ -509,3 +509,181 @@ for (const width of [390, 1500]) {
     }
   });
 }
+
+test('Delayed KaTeX font load retightens hidden step layers and invisible SVGs without .vlm-box overflow', { skip: !CHROME }, async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-math-font-delay-'));
+  try {
+    const topicDir = path.join(tmpRoot, 'math-font-delay');
+    fs.mkdirSync(path.join(topicDir, 'data', 'qa'), { recursive: true });
+    fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({
+      slug: 'math-font-delay',
+      title: '字体延迟加载分步公式重测',
+      scope: '测试备用字体测量后再加载 KaTeX 字体不溢出',
+      learner: '测试',
+      starters: ['测试'],
+    }));
+
+    const qas = [
+      {
+        id: 'qa-layer-step',
+        at: 'Thu 2026-01-01 8:00 AM CST (UTC+08:00)',
+        q: 'self-attention 分步图',
+        blocks: [{
+          t: 'view',
+          kind: 'steps',
+          title: '自注意力公式',
+          alt: '分步展示自注意力公式',
+          steps: [{ md: '第一步：准备 Q, K, V' }, { md: '第二步：所有词同时算' }],
+          svg: `<svg viewBox="0 0 720 240">
+            <rect x="16" y="16" width="688" height="208" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>
+            <g data-step="1">
+              <text class="s1-formula" x="360" y="75" text-anchor="middle" font-size="14">第一步：$Q, K, V$</text>
+            </g>
+            <g data-step="2">
+              <text class="s2-formula" x="360" y="155" text-anchor="middle" font-size="14">所有词同时算：$\\text{softmax}(QK^T/\\sqrt{d_k})V$</text>
+            </g>
+          </svg>`,
+        }],
+      },
+      {
+        id: 'qa-frame-step',
+        at: 'Thu 2026-01-01 8:01 AM CST (UTC+08:00)',
+        q: '多帧分步图不可见 SVG',
+        blocks: [{
+          t: 'view',
+          kind: 'steps',
+          title: '多帧公式',
+          alt: '多帧分步公式测试',
+          steps: [
+            {
+              md: '第一帧',
+              svg: `<svg viewBox="0 0 720 180">
+                <text class="f1-formula" x="360" y="90" text-anchor="middle" font-size="14">第一帧：$E = mc^2$</text>
+              </svg>`,
+            },
+            {
+              md: '第二帧',
+              svg: `<svg viewBox="0 0 720 180">
+                <text class="f2-formula" x="360" y="90" text-anchor="middle" font-size="14">所有词同时算：$\\text{softmax}(QK^T/\\sqrt{d_k})V$</text>
+              </svg>`,
+            },
+          ],
+        }],
+      },
+    ];
+
+    const vendorUrl = pathToFileURL(path.join(HERE, 'vendor')).href;
+    const katexCssPath = path.join(HERE, 'vendor', 'katex', 'katex.min.css');
+    const katexNoFontsCss = fs.readFileSync(katexCssPath, 'utf8').replace(/@font-face\{[^}]*\}/g, '');
+    const noFontsCssPath = path.join(tmpRoot, 'katex-no-fonts.css');
+    fs.writeFileSync(noFontsCssPath, katexNoFontsCss);
+
+    const fullKatexCssUrl = pathToFileURL(katexCssPath).href;
+    const noFontsCssUrl = pathToFileURL(noFontsCssPath).href;
+
+    const baseHtml = renderTopic(topicDir)
+      .replace('"/_vendor/katex/katex.min.css"', '"' + noFontsCssUrl + '"')
+      .replaceAll('"/_vendor/', '"' + vendorUrl + '/');
+    const probe = `<script>
+try { localStorage.setItem('vl-tour-learn', '1'); localStorage.setItem('vl-tour-home', '1'); } catch {}
+window.__VL_DATA = ${JSON.stringify({ qa: qas }).replace(/</g, '\\u003c')};
+</script>`;
+    const file = path.join(tmpRoot, 'index.html');
+    fs.writeFileSync(file, baseHtml.replace('<div class="app"', probe + '\n<div class="app"'));
+
+    await withCdpPage(pathToFileURL(file).href, { width: 1280, height: 900 }, async ({ ev }) => {
+      const res = await ev(`(async () => {
+        const layerSt = document.querySelectorAll('.qa')[0].querySelector('.st.layer');
+        const fo2 = layerSt.querySelector('foreignObject.vlm-fo.s2-formula');
+        const box2 = fo2.querySelector('.vlm-box');
+        const span2 = fo2.querySelector('.vlm');
+
+        const frameSt = document.querySelectorAll('.qa')[1].querySelector('.st');
+        const frame2El = frameSt.querySelectorAll('.st-frame')[1];
+        const frame2Fo = frame2El.querySelector('foreignObject.vlm-fo.f2-formula');
+        const frame2Box = frame2Fo.querySelector('.vlm-box');
+        // 模拟帧 2 在备用字体阶段曾被量过（标记 vlmTight 且保留较窄旧宽度），且字体加载时其容器处于 display:none（!svgVisible）
+        frame2Fo.dataset.vlmTight = '1';
+        frame2Fo.setAttribute('width', '180');
+        frame2Box.style.width = '180px';
+        frame2El.style.display = 'none';
+
+        const beforeFonts = {
+          layerStep2Off: !!fo2.closest('.st-off'),
+          layerStep2Tight: fo2.dataset.vlmTight,
+          layerStep2W: parseFloat(fo2.getAttribute('width')),
+          frame2TightBefore: frame2Fo.dataset.vlmTight,
+        };
+
+        // 动态加载完整 KaTeX 样式表（含 @font-face），触发字体加载与 loadingdone -> retightenAllMathFOs
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = ${JSON.stringify(fullKatexCssUrl)};
+        await new Promise((resolve, reject) => {
+          link.onload = resolve;
+          link.onerror = reject;
+          document.head.appendChild(link);
+        });
+        await Promise.all([
+          document.fonts.load('14px KaTeX_Main'),
+          document.fonts.load('italic 14px KaTeX_Math'),
+          document.fonts.load('14px KaTeX_Size1'),
+        ]);
+        await document.fonts.ready;
+        await new Promise((r) => setTimeout(r, 80));
+
+        const afterFontsOnStep1 = {
+          layerStep2Off: !!fo2.closest('.st-off'),
+          layerStep2ClientW: box2.clientWidth,
+          layerStep2ScrollW: box2.scrollWidth,
+          layerStep2SpanW: span2.offsetWidth,
+          frame2TightCleared: frame2Fo.dataset.vlmTight === undefined,
+        };
+
+        // 恢复帧 2 可见并翻到第 2 步
+        frame2El.style.display = '';
+        layerSt.querySelector('[data-stmove="1"]').click();
+        frameSt.querySelector('[data-stmove="1"]').click();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+        const afterStep2 = {
+          layerStep2Off: !!fo2.closest('.st-off'),
+          layerStep2Tight: fo2.dataset.vlmTight,
+          layerStep2ClientW: box2.clientWidth,
+          layerStep2ScrollW: box2.scrollWidth,
+          layerStep2SpanW: span2.offsetWidth,
+          frame2Tight: frame2Fo.dataset.vlmTight,
+          frame2ClientW: frame2Box.clientWidth,
+          frame2ScrollW: frame2Box.scrollWidth,
+        };
+
+        return { beforeFonts, afterFontsOnStep1, afterStep2 };
+      })()`);
+
+      assert.equal(res.beforeFonts.layerStep2Off, true, 'step 2 starts hidden with .st-off');
+      assert.equal(res.beforeFonts.layerStep2Tight, '1', 'step 2 was initially measured with fallback font');
+      assert.equal(res.beforeFonts.frame2TightBefore, '1', 'frame 2 had stale vlmTight before fonts loaded');
+
+      assert.equal(res.afterFontsOnStep1.layerStep2Off, true, 'step 2 is still hidden on step 1');
+      assert.ok(
+        res.afterFontsOnStep1.layerStep2ScrollW <= res.afterFontsOnStep1.layerStep2ClientW + 2,
+        `step 2 .vlm-box on step 1 should not overflow (scrollWidth=${res.afterFontsOnStep1.layerStep2ScrollW}, clientWidth=${res.afterFontsOnStep1.layerStep2ClientW})`,
+      );
+      assert.equal(res.afterFontsOnStep1.frame2TightCleared, true, 'invisible frame 2 vlmTight flag should be cleared on font load');
+
+      assert.equal(res.afterStep2.layerStep2Off, false, 'step 2 is visible after advancing');
+      assert.equal(res.afterStep2.layerStep2Tight, '1', 'step 2 formula is tightened');
+      assert.ok(
+        res.afterStep2.layerStep2ScrollW <= res.afterStep2.layerStep2ClientW + 2,
+        `step 2 .vlm-box should not overflow after advancing (scrollWidth=${res.afterStep2.layerStep2ScrollW}, clientWidth=${res.afterStep2.layerStep2ClientW})`,
+      );
+      assert.equal(res.afterStep2.frame2Tight, '1', 'frame 2 formula retightened after becoming visible');
+      assert.ok(
+        res.afterStep2.frame2ScrollW <= res.afterStep2.frame2ClientW + 2,
+        `frame 2 .vlm-box should not overflow after advancing (scrollWidth=${res.afterStep2.frame2ScrollW}, clientWidth=${res.afterStep2.frame2ClientW})`,
+      );
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
