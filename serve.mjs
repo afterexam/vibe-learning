@@ -202,11 +202,12 @@ async function handle(req, res) {
       return res.end();
     }
     // 上次停的那一页跟着页面一起给，打开就直接画那一页，不先闪一下开头页
-    return html(res, renderTopic(dir, (t) => { const o = servedTopic(t); const at = readJson(path.join(dir, 'last.json')); return o && at && typeof at.t === 'string' ? Object.assign({}, o, { lastPage: at.t }) : o; }));
+    return html(res, renderTopic(dir, (t) => { const o = servedTopic(t, dir); const at = readJson(path.join(dir, 'last.json')); return o && at && typeof at.t === 'string' ? Object.assign({}, o, { lastPage: at.t }) : o; }));
   }
-  // 课程项目：截图在项目的 media/ 里；视频是 topic.json 里 course.video 写的那一个文件
+  // 课程项目：截图在项目的 media/ 里；视频是 topic.json 里 course.video 写的那一个文件，字幕走同目录或显式配置的 .vtt
   if (req.method === 'GET' && parts[1] === 'media' && parts.length === 3) return sendMedia(req, res, dir, parts[2]);
   if (req.method === 'GET' && parts[1] === 'video' && parts.length === 2) return sendVideo(req, res, dir);
+  if (req.method === 'GET' && parts[1] === 'captions' && parts.length === 2) return sendCaptions(req, res, dir);
   if (parts[1] !== 'api' || parts.length !== 3) return json(res, 404, { error: 'not_found' });
 
   const data = path.join(dir, 'data');
@@ -244,7 +245,7 @@ async function handle(req, res) {
       return json(res, r.code, r.body);
     }
     case 'GET topic':
-      return json(res, 200, { topic: servedTopic(readJson(path.join(dir, 'topic.json'))) });
+      return json(res, 200, { topic: servedTopic(readJson(path.join(dir, 'topic.json')), dir) });
     case 'GET doc': {
       const f = docFile(data, p.get('path'));
       return f ? json(res, 200, { data: readJson(f) }) : json(res, 400, { error: 'path' });
@@ -662,7 +663,7 @@ async function addLeaf(req, res, dir) {
   const leaf = { t: 'L' + topic.leaves.length + '-' + Math.random().toString(36).slice(2, 7), q };
   topic.leaves.push(leaf);
   writeJson(f, topic);
-  return json(res, 200, { leaf, topic: servedTopic(topic) });
+  return json(res, 200, { leaf, topic: servedTopic(topic, dir) });
 }
 // 上次停在哪一页：手机、电脑共用一份，下次点开这个话题直接回到那一页
 async function saveAt(req, res, dir) {
@@ -726,7 +727,7 @@ async function saveBackground(req, res, dir) {
   topic.background = lines.join('\n');
   topic.probeDone = true;
   writeJson(f, topic);
-  return json(res, 200, { topic: servedTopic(topic) });
+  return json(res, 200, { topic: servedTopic(topic, dir) });
 }
 
 // 从回答里取出第一个完整的 JSON 对象（前后多了几句话也不怕）
@@ -843,7 +844,7 @@ async function tidySave(req, res, dir) {
   if (j && body?.job && j.id === body.job) j.applied = true;
   if (body && 'titles' in body) topic.titles = cleanTitles(body.titles);
   writeJson(f, topic);
-  return json(res, 200, { topic: servedTopic(topic) });
+  return json(res, 200, { topic: servedTopic(topic, dir) });
 }
 async function titleRun(req, res, dir) {
   const body = await readBody(req, res);
@@ -860,11 +861,11 @@ async function titleRun(req, res, dir) {
   if (!title) {
     res.vlReported = true; // 模型出错的已在 runAgent 里报过；这里只报格式不对
     if (!r.error) report('追问页标题 JSON 不合格', { level: 'warning', tags: { phase: 'title', mode, model: r.model, error_code: 'bad_output', http_status: 502 }, extra: { slug: path.basename(dir), node_id: t, output_chars: String(r.text || '').length, output_head: head(r.text, 1000) }, fingerprint: ['title-format', mode] });
-    return json(res, 502, { error: r.error || 'bad_output', topic: servedTopic(topic) });
+    return json(res, 502, { error: r.error || 'bad_output', topic: servedTopic(topic, dir) });
   }
   topic.titles = cleanTitles(topic.titles);
   if (!topic.titles[t]) { topic.titles[t] = title; writeJson(f, topic); }
-  return json(res, 200, { topic: servedTopic(topic) });
+  return json(res, 200, { topic: servedTopic(topic, dir) });
 }
 
 // ---------- 做梦：后台把问答沉淀进底稿和学习画像 ----------
@@ -1417,12 +1418,21 @@ function profileFor(subject) {
 }
 const PROFILE_NOTE = '\n\n【从他以往的问答里整理的学习画像】（标了「推测」的只当推测）\n';
 // 给页面的项目：learner 后面接上画像（页面拼提示词时用的就是 learner），不存进 topic.json；做梦的内部记录不发给页面
-function servedTopic(topic) {
+function servedTopic(topic, dir = null) {
   if (!topic || typeof topic !== 'object') return topic;
   const { prevDream, ...t } = topic;
   if (t.dream) { const { qaIds, ...d } = t.dream; t.dream = d; }
   const extra = profileFor(t.dream?.digest?.subject);
   if (extra) t.learner = (typeof t.learner === 'string' && t.learner.trim() ? t.learner.trim() : learner()) + PROFILE_NOTE + extra;
+  if (dir && t.course && typeof t.course === 'object') {
+    const cap = resolveCaptions(dir, t);
+    const configuredLang = typeof t.course.captionsLang === 'string' && t.course.captionsLang.trim() ? t.course.captionsLang.trim() : '';
+    t.course = {
+      ...t.course,
+      hasCaptions: !!cap,
+      captionsLang: (cap && cap.lang) || configuredLang || 'zh',
+    };
+  }
   return t;
 }
 
@@ -1803,6 +1813,71 @@ function sendVideo(req, res, dir) {
   }
   res.writeHead(206, { 'Content-Type': type, 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   fs.createReadStream(real, { start, end }).pipe(res);
+}
+
+const CAPTIONS_EXT_OK = /\.vtt$/i;
+function inferCaptionsLang(filePath, configuredLang) {
+  if (typeof configuredLang === 'string' && configuredLang.trim()) return configuredLang.trim();
+  const base = path.basename(filePath).toLowerCase();
+  const m = /\.([a-z]{2,3}(?:-[a-z]{2,4})?)\.vtt$/i.exec(base);
+  if (m) return m[1];
+  return 'zh';
+}
+// 查找并校验课程视频的 WebVTT 字幕文件：优先 course.captions，其次与 course.video 同目录同基名的 .vtt / .zh.vtt 等
+function resolveCaptions(dir, topicObj = null) {
+  const topic = topicObj || readJson(path.join(dir, 'topic.json'));
+  if (!topic || !topic.course || typeof topic.course !== 'object') return null;
+  let realDir, roots;
+  try {
+    realDir = fs.realpathSync(dir);
+    roots = allowedVideoRoots(realDir);
+  } catch { return null; }
+
+  const checkCandidate = (candidatePath) => {
+    try {
+      const real = fs.realpathSync(candidatePath);
+      if (!CAPTIONS_EXT_OK.test(real)) return null;
+      if (!roots.some((root) => isPathInsideDir(real, root))) return null;
+      const st = fs.statSync(real);
+      if (!st.isFile()) return null;
+      return { real, size: st.size, lang: inferCaptionsLang(real, topic.course.captionsLang) };
+    } catch { return null; }
+  };
+
+  const explicit = typeof topic.course.captions === 'string' ? topic.course.captions.trim() : '';
+  if (explicit) {
+    const candidate = path.isAbsolute(explicit) ? explicit : path.resolve(dir, explicit);
+    return checkCandidate(candidate);
+  }
+
+  const videoRaw = typeof topic.course.video === 'string' ? topic.course.video.trim() : '';
+  if (!videoRaw) return null;
+  const videoCandidate = path.isAbsolute(videoRaw) ? videoRaw : path.resolve(dir, videoRaw);
+  let videoReal;
+  try {
+    videoReal = fs.realpathSync(videoCandidate);
+    if (!VIDEO_EXT_OK.test(videoReal)) return null;
+    if (!roots.some((root) => isPathInsideDir(videoReal, root))) return null;
+  } catch { return null; }
+
+  const ext = path.extname(videoReal);
+  const stem = ext ? videoReal.slice(0, -ext.length) : videoReal;
+  for (const suffix of ['.vtt', '.zh.vtt', '.zh-CN.vtt', '.en.vtt']) {
+    const hit = checkCandidate(stem + suffix);
+    if (hit) return hit;
+  }
+  return null;
+}
+function sendCaptions(req, res, dir) {
+  const cap = resolveCaptions(dir);
+  if (!cap) return json(res, 404, { error: 'not_found' });
+  res.writeHead(200, {
+    'Content-Type': 'text/vtt; charset=utf-8',
+    'Content-Length': cap.size,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  fs.createReadStream(cap.real).pipe(res);
 }
 
 // 解析 liveOffsets 参数：支持紧凑格式「id:offset:reset,id2:offset2」或 JSON 对象

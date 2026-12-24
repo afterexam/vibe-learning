@@ -563,7 +563,6 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .st-dots { display: flex; gap: 6px; flex: 1; min-width: 36px; justify-content: center; }
 .st-dot { width: 9px; height: 9px; padding: 0; border: 0; border-radius: 50%; background: var(--rule-ui); cursor: pointer; transition: background-color .2s ease, transform .2s ease; }
 .st-dot.on { background: var(--accent); transform: scale(1.15); }
-.st-bar [data-stmove]:disabled { visibility: hidden; }
 .st-bar .st-ctl { display: inline-flex; align-items: center; gap: 4px; }
 .st-bar .st-play, .st-bar .st-replay { white-space: nowrap; }
 .st-bar .st-play.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
@@ -767,7 +766,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 <div class="cpop" id="cpop" role="menu" aria-label="给这一页标颜色" hidden></div>
 <div class="modal" id="modal" hidden><div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-head"><b id="modal-title"></b><button type="button" class="btn sm" id="modal-close">关闭</button></div><div class="modal-body" id="modal-body"></div></div></div>
 <div class="toast" id="toast" role="status" hidden></div>
-<div class="vid" id="vid" role="region" aria-labelledby="vid-title" hidden><div class="vid-head" id="vid-head"><b id="vid-title">视频</b><button type="button" class="btn sm" id="vid-pos" title="切换位置（方向键微调）" aria-label="移动视频位置（按回车切换角落，方向键微调）">位置</button><button type="button" class="btn sm" id="vid-size">放大</button><button type="button" class="btn sm" id="vid-close">关闭</button></div><video id="vid-el" controls preload="none" playsinline></video></div>
+<div class="vid" id="vid" role="region" aria-labelledby="vid-title" hidden><div class="vid-head" id="vid-head"><b id="vid-title">视频</b><button type="button" class="btn sm" id="vid-pos" title="切换位置（方向键微调）" aria-label="移动视频位置（按回车切换角落，方向键微调）">位置</button><button type="button" class="btn sm" id="vid-size">放大</button><button type="button" class="btn sm" id="vid-close">关闭</button></div><video id="vid-el" controls preload="none" playsinline></video><div class="vid-cap-note" id="vid-cap-note" role="status" hidden></div></div>
 
 <script src="/_vendor/marked.min.js"></script>
 <script src="/_vendor/purify.min.js"></script>
@@ -1162,7 +1161,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const dots = ss.map((_, i) => '<button type="button" class="st-dot' + (i ? '' : ' on') + '" data-stgo="' + i + '" aria-label="第 ' + (i + 1) + ' 步"' + (i ? '' : ' aria-current="step"') + '></button>').join('');
       const multi = ss.length > 1;
       const ctl = '<span class="st-ctl"><button type="button" class="btn sm st-play" data-stplay aria-label="播放" aria-pressed="false" title="自动播放"' + (multi ? '' : ' disabled') + '>▶ 播放</button><button type="button" class="btn sm st-replay" data-streplay aria-label="重播" title="重播这一步">↻ 重播</button></span>';
-      return '<div class="st' + (layer ? ' layer' : '') + (says ? ' says' : '') + '">' + frames + (layer ? '<div class="st-pic">' + RENDER.draw(v) + '</div>' : '') + '<div class="st-bar"><button type="button" class="btn sm" data-stmove="-1" disabled>上一步</button>' + ctl + '<span class="st-dots">' + dots + '</span><button type="button" class="btn sm" data-stmove="1"' + (multi ? '' : ' disabled') + '>下一步</button></div></div>';
+      return '<div class="st' + (layer ? ' layer' : '') + (says ? ' says' : '') + '">' + frames + (layer ? '<div class="st-pic">' + RENDER.draw(v) + '</div>' : '') + '<div class="st-bar"><button type="button" class="btn sm" data-stmove="-1" aria-disabled="true">上一步</button>' + ctl + '<span class="st-dots">' + dots + '</span><button type="button" class="btn sm" data-stmove="1" aria-disabled="' + (multi ? 'false' : 'true') + '">下一步</button></div></div>';
     },
     // 自己画的图：去掉开头的 BOM、XML 声明、DOCTYPE 和注释，按统一 SVG_POLICY 清理脚本和外部资源，并检测上报 DOMPurify.removed
     draw(v) {
@@ -2207,7 +2206,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     else body = arr(TOPIC.probe).map((pq, i) => {
       const sel = S.probeSel[i] || [];
       return '<div class="probe-q"><div class="probe-t">' + esc(pq.q) + (pq.multi ? '<span class="probe-hint">（可多选）</span>' : '') + '</div><div class="probe-opts">' +
-        arr(pq.options).map((o, j) => '<button type="button" class="fq probe-o' + (sel.includes(j) ? ' on' : '') + '" data-probe="' + i + ':' + j + '">' + esc(o) + '</button>').join('') + '</div></div>';
+        arr(pq.options).map((o, j) => {
+          const on = sel.includes(j);
+          return '<button type="button" class="fq probe-o' + (on ? ' on' : '') + '" data-probe="' + i + ':' + j + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + esc(o) + '</button>';
+        }).join('') + '</div></div>';
     }).join('');
     return '<section class="empty probe"><h1>' + esc(TOPIC.title) + '</h1><p class="lead">回答之前，先勾一下你已经会的，讲法会照着调。</p>' +
       '<p class="probe-ask">你的问题：' + esc(S.homeQ) + '</p>' + body +
@@ -2541,13 +2543,28 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     return '<li class="toc-group"><button type="button" class="toc-i toc-arch" data-tidy="arch" aria-expanded="' + open + '"><span>已归档（' + arch.length + '）' + (open ? ' ▾' : ' ▸') + '</span></button>' +
       (open ? '<ul class="toc-flat">' + arch.map((a) => '<li>' + tocBtn(a.t, onPath, a.dup ? '和「' + labelPlain(tocLabel(a.dup)) + '」重复' : '重复在学的') + '</li>').join('') + '</ul>' : '') + '</li>';
   }
-  // 只重画目录（整理中、整理完、切换）：停在原来滚到的地方
+  // 只重画目录（整理中、整理完、切换）：停在原来滚到的地方，并保持键盘焦点不丢失
   function renderToc() {
     const nav = document.querySelector('#stream .toc');
     if (!nav) return;
     const top = nav.scrollTop;
-    nav.innerHTML = tocHTML();
-    nav.scrollTop = top;
+    const escAttr = (v) => String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const keyOf = (el) => {
+      if (!el || !el.getAttribute) return null;
+      if (el.hasAttribute('data-chap')) return '[data-chap="' + escAttr(el.getAttribute('data-chap')) + '"]';
+      if (el.hasAttribute('data-tidy')) return '[data-tidy="' + escAttr(el.getAttribute('data-tidy')) + '"]';
+      if (el.hasAttribute('data-go')) return '[data-go="' + escAttr(el.getAttribute('data-go')) + '"]';
+      return null;
+    };
+    const update = () => {
+      nav.innerHTML = tocHTML();
+      nav.scrollTop = top;
+    };
+    if (window.VLA11y && window.VLA11y.preserveFocus) {
+      window.VLA11y.preserveFocus(nav, update, keyOf);
+    } else {
+      update();
+    }
   }
   // 发给模型的骨架：每页 id、上一级、选中的那段、问了什么、第一个回答的开头
   function tidySkeleton(fresh) {
@@ -4008,8 +4025,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     });
     const prevBtn = st.querySelector('[data-stmove="-1"]');
     const nextBtn = st.querySelector('[data-stmove="1"]');
-    if (prevBtn) prevBtn.disabled = k === 0;
-    if (nextBtn) nextBtn.disabled = k === frames.length - 1;
+    const prevOff = k === 0;
+    const nextOff = k === frames.length - 1;
+    if (prevBtn) prevBtn.setAttribute('aria-disabled', prevOff ? 'true' : 'false');
+    if (nextBtn) nextBtn.setAttribute('aria-disabled', nextOff ? 'true' : 'false');
+    if (opts && opts.moveFocusFromDisabled) {
+      if (prevOff && document.activeElement === prevBtn && nextBtn && !nextOff) nextBtn.focus({ preventScroll: true });
+      else if (nextOff && document.activeElement === nextBtn && prevBtn && !prevOff) prevBtn.focus({ preventScroll: true });
+    }
     // 图里标着 data-step 的：「2」第 2 页起出来，「2-3」只在第 2 到 3 页
     st.querySelectorAll('.st-pic [data-step]').forEach((el) => {
       const m = parseStepRange(el.getAttribute('data-step'));
@@ -4182,6 +4205,49 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const video = $('vid-el');
   let vidTrigger = null;
   let vidCorner = 0; // 0: 右下, 1: 左下, 2: 左上, 3: 右上
+  let vidCapInit = false;
+  function syncVideoCaptions(c) {
+    const note = $('vid-cap-note');
+    const existing = video.querySelector('track[data-vl-captions]');
+    if (c && c.hasCaptions) {
+      const lang = (typeof c.captionsLang === 'string' && c.captionsLang.trim()) || 'zh';
+      const label = lang.toLowerCase().startsWith('en') ? 'English' : '中文字幕';
+      let tr = existing;
+      if (!tr) {
+        tr = document.createElement('track');
+        tr.kind = 'captions';
+        tr.setAttribute('data-vl-captions', '1');
+        tr.default = true;
+        video.appendChild(tr);
+        vidCapInit = false;
+      }
+      if (tr.getAttribute('src') !== 'captions') tr.setAttribute('src', 'captions');
+      tr.srclang = lang;
+      tr.label = label;
+      if (note) { note.hidden = true; note.textContent = ''; }
+    } else {
+      if (existing) existing.remove();
+      vidCapInit = false;
+      if (note) {
+        note.textContent = '当前视频暂无字幕文件（可在视频同目录放置同名 .vtt 字幕文件后刷新）';
+        note.hidden = false;
+      }
+    }
+  }
+  function initVideoTextTracks() {
+    if (vidCapInit) return;
+    const c = COURSE();
+    if (!c || !c.hasCaptions) return;
+    const tracks = video.textTracks;
+    if (!tracks || !tracks.length) return;
+    vidCapInit = true;
+    for (let i = 0; i < tracks.length; i++) {
+      if (tracks[i].kind === 'captions' && tracks[i].mode === 'disabled') {
+        try { tracks[i].mode = 'showing'; } catch { /* 浏览器控制字幕显示 */ }
+        break;
+      }
+    }
+  }
   function openVideo(sec, trigger) {
     const c = COURSE();
     if (!c || !c.video) return;
@@ -4189,10 +4255,15 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (t && !$('vid').contains(t)) vidTrigger = t;
     $('vid').hidden = false;
     $('vid-title').textContent = TOPIC.title;
+    syncVideoCaptions(c);
     if (!video.getAttribute('src')) { video.preload = 'metadata'; video.src = 'video'; }
     const want = sec != null ? sec : local.get('vt', 0);
     $('vid').dataset.at = String(Math.round(want));
-    const go = () => { try { video.currentTime = want; } catch { /* 还不能跳 */ } if (sec != null) video.play().catch(() => {}); };
+    const go = () => {
+      initVideoTextTracks();
+      try { video.currentTime = want; } catch { /* 还不能跳 */ }
+      if (sec != null) video.play().catch(() => {});
+    };
     if (video.readyState >= 1) go(); else video.addEventListener('loadedmetadata', go, { once: true });
     keepVideoIn();
     renderVideoBtn();
@@ -4304,6 +4375,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (ts && window.getSelection().isCollapsed) { e.preventDefault(); openVideo(+ts.dataset.ts, ts); return; }
     const sm = x.closest('[data-stmove], [data-stgo], [data-stplay], [data-streplay]');
     if (sm) {
+      if (sm.disabled || sm.getAttribute('aria-disabled') === 'true') return;
       const st = sm.closest('.st');
       if (st) {
         stLast = st;
@@ -4352,7 +4424,16 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (!pq) return;
       const sel = S.probeSel[i] || [];
       S.probeSel[i] = sel.includes(j) ? sel.filter((k) => k !== j) : pq.multi ? sel.concat(j) : [j];
-      renderStream();
+      const nextSel = S.probeSel[i];
+      const scope = po.closest('.probe-q') || document;
+      scope.querySelectorAll('.probe-o[data-probe]').forEach((btn) => {
+        const [qi, qj] = btn.dataset.probe.split(':').map(Number);
+        if (qi !== i) return;
+        const selected = nextSel.includes(qj);
+        btn.classList.toggle('on', selected);
+        if (window.VLA11y && window.VLA11y.setPressed) window.VLA11y.setPressed(btn, selected);
+        else btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      });
       return;
     }
     if (x.closest('[data-probe-go]')) { probeFinish(false); return; }
@@ -4570,7 +4651,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!st) return;
     const b = st.querySelector('[data-stmove="' + (e.key === 'ArrowRight' ? 1 : -1) + '"]');
     e.preventDefault();
-    if (b && !b.disabled) { stLast = st; b.click(); }
+    if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { stLast = st; b.click(); }
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || e.defaultPrevented) return;
@@ -5056,7 +5137,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 (() => {
   const KEY = 'vl-tour-learn';
   const steps = [
-    { sel: '.qa:not(.live-qa) .st-bar [data-stmove="1"]:not([disabled])', text: '回答里的图是一步步翻的，点「下一步」看它怎么变。' },
+    { sel: '.qa:not(.live-qa) .st-bar [data-stmove="1"]:not([disabled]):not([aria-disabled="true"])', text: '回答里的图是一步步翻的，点「下一步」看它怎么变。' },
     { sel: '.qa:not(.live-qa) .a .md', text: '哪里看不懂，就选中那几个字，在弹出来的条上接着问。它会开一个叶子分支，只围绕你选的那段讲；分支里还能再选再问。' },
     { sel: '.qa:not(.live-qa) .ico.rt', show: true, text: '觉得懂了，点这个图标用自己的话讲一遍，它会指出哪里讲对、哪里偏了。' },
     { sel: '#ask-input', text: '也可以直接在这里接着问。回答方式在右边选，关了页面回答也会继续生成。' },

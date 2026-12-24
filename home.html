@@ -75,10 +75,10 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .proj small { color: var(--ink-3); font-size: 12.5px; font-weight: 500; }
 /* 删除：平时不露，鼠标移到卡片上才出来，在卡片右下角；点一下变成红字「确定删除」，再点才删（2026-11-18） */
 .pw { position: relative; display: grid; min-width: 0; }
-.pdel { position: absolute; right: 12px; bottom: 13px; border: 0; background: var(--sheet); padding: 2px 4px; cursor: pointer; color: var(--ink-3); font: inherit; font-size: 12.5px; visibility: hidden; }
+.pdel { position: absolute; right: 12px; bottom: 13px; border: 0; background: var(--sheet); padding: 2px 4px; cursor: pointer; color: var(--ink-3); font: inherit; font-size: 12.5px; opacity: 0; }
 .pdel:hover, .pdel.arm { color: var(--r-contrast); }
 .pdel.arm { font-weight: 600; }
-.pw:hover .pdel, .pdel.arm, .pdel:focus-visible { visibility: visible; }
+.pw:hover .pdel, .pdel.arm, .pdel:focus, .pdel:focus-visible { opacity: 1; }
 .pw:hover .pdel { transform: translateY(-1px); }
 .pdel:disabled { cursor: default; color: var(--ink-3); }
 /* 一门课的页：返回首页、课名，下面按顺序一集一张卡片 */
@@ -265,6 +265,23 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     const sec = ls.reduce((n, t) => { const p = String(t.course.duration || '').split(':').map(Number); return n + (p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : 0); }, 0);
     return sec ? '约 ' + Math.round(sec / 3600) + ' 小时' : '';
   }
+  let lastListHtml = null;
+  let lastCourseHeadHtml = null;
+  const escAttr = (v) => String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const listFocusKey = (el) => {
+    if (!el || !el.getAttribute) return null;
+    if (el.matches && el.matches('button[data-del]')) return 'button[data-del="' + escAttr(el.getAttribute('data-del')) + '"]';
+    if (el.matches && el.matches('a.proj[href]')) return 'a.proj[href="' + escAttr(el.getAttribute('href')) + '"]';
+    return null;
+  };
+  function setListHtml(nextHtml) {
+    if (nextHtml === lastListHtml) return;
+    lastListHtml = nextHtml;
+    const box = $('list');
+    const update = () => { box.innerHTML = nextHtml; };
+    if (window.VLA11y && window.VLA11y.preserveFocus) window.VLA11y.preserveFocus(box, update, listFocusKey);
+    else update();
+  }
   function render() {
     renderModes();
     const ts = data.topics || [];
@@ -281,13 +298,14 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     $('projects').hidden = !ts.length;
     $('home').classList.toggle('has-list', ts.length > 0);
     $('starters').hidden = ts.length > 0;
-    $('list').innerHTML = items.map((it) => {
+    const nextHtml = items.map((it) => {
       if (!it.group) return card(it);
       const ls = it.lessons;
       const n = asked(ls);
       return '<a class="proj stack" href="' + courseUrl(it.group) + '"><b>' + esc(it.group.name) + '</b><p>' + esc(it.group.teacher) + '</p><span>' +
         [ls.length + ' 集', n ? n + ' 个问题' : '', ago(ls[0].at)].filter(Boolean).join(' · ') + '</span></a>';
     }).join('');
+    setListHtml(nextHtml);
   }
   // 一门课的页：按第几集排，一集一张卡片
   function renderCourse(ts) {
@@ -299,12 +317,19 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     $('new').hidden = true;
     $('models').hidden = true;
     $('course-head').hidden = false;
-    $('course-head').innerHTML = '<a class="back" href="/"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>我的学习</a>' +
+    const nextHeadHtml = '<a class="back" href="/"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>我的学习</a>' +
       '<h1>' + esc(c.name) + '</h1><p>' + [c.teacher, ls.length ? ls.length + ' 集' : '', hours(ls)].filter(Boolean).map(esc).join(' · ') + '</p>';
+    if (nextHeadHtml !== lastCourseHeadHtml) {
+      lastCourseHeadHtml = nextHeadHtml;
+      const head = $('course-head');
+      if (window.VLA11y && window.VLA11y.preserveFocus) window.VLA11y.preserveFocus(head, () => { head.innerHTML = nextHeadHtml; });
+      else head.innerHTML = nextHeadHtml;
+    }
     $('projects').hidden = false;
     $('projects').querySelector('.list-h').hidden = true;
-    $('list').innerHTML = ls.length ? ls.map((t) => '<a class="proj" href="/' + encodeURIComponent(t.slug) + '/"><small>' + esc(['第 ' + t.course.no + ' 集', t.course.duration.replace(/:\d\d$/, '')].filter(Boolean).join(' · ')) + '</small><b>' + esc(t.title.replace(/^[A-Za-z]+\d+\s+/, '')) + '</b><p>' + esc(t.scope) + '</p><span>' +
+    const nextHtml = ls.length ? ls.map((t) => '<a class="proj" href="/' + encodeURIComponent(t.slug) + '/"><small>' + esc(['第 ' + t.course.no + ' 集', t.course.duration.replace(/:\d\d$/, '')].filter(Boolean).join(' · ')) + '</small><b>' + esc(t.title.replace(/^[A-Za-z]+\d+\s+/, '')) + '</b><p>' + esc(t.scope) + '</p><span>' +
       [t.count ? t.count + ' 个问题' : '', ago(t.at)].filter(Boolean).join(' · ') + '</span></a>').join('') : '<p class="status">这门课还没有内容。</p>';
+    setListHtml(nextHtml);
   }
   render();
 
