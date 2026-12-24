@@ -1235,7 +1235,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     try { inner = R(v); } catch (e) {
       if (live) return ''; // 还没写完的图，缺东西画不出来是正常的，等下一段
       console.warn('图没画出来', e);
-      inner = '<p class="hint">这张图没画出来。</p>';
+      inner = '<p class="hint view-fallback">这张图没画出来。</p>';
     }
     return '<figure class="view-fig v-' + esc(v.kind) + '" aria-label="' + esc(v.alt || KINDS[v.kind]) + '">' + (v.title ? '<figcaption class="vt">' + esc(v.title) + '</figcaption>' : '') + inner + '</figure>';
   }

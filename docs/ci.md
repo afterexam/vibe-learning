@@ -27,13 +27,14 @@ Ubuntu 24.04 + Node 22（`package.json` 的 engines 是 `>=18`，但测试和评
 2. 每道题（`eval/questions.json`，现在 5 道）建一个项目，在学习页底部的输入框里问。提示词由页面自己拼、走 `api/ask`，和线上一样。
 3. 答完以后用无头 Chrome（调试协议，不装 Playwright）截整页、每张图，一步步翻的图每一页也截。
 4. 打几项客观分（满分 100，只看趋势）：
-   - 答出来了，且过 `render.mjs` 的 `checkTopic`：30
-   - 至少有一张图（view）：15
-   - 有 SVG，且每个都能被浏览器的 `DOMParser` 当 SVG 解析：15
-   - 图里的字不互相压住（可见的 `<text>` 框重叠超过 20%，每处扣 3）：15
-   - 字不出图框、图不比回答区宽（每处扣 2）：10
+   - 格式与视觉门禁：30（答出来了且过 `render.mjs` 的 `checkTopic`，有格式错误直接记 0；再按 `visual-validator.mjs` 的 8 项门禁扣分：`json_format` 扣 30、`view_required` 扣 20，其余门禁每失败一项扣 15，最低 0）
+   - 至少有一张图（`view`）：15
+   - 实际渲染含有效图元的 SVG 且能解析：15（页面实际渲染出至少 1 个含有效几何图元的可见 DOM `<svg>`，且磁盘上的 SVG 都能被浏览器 `DOMParser` 解析）
+   - 图里的字不互相压住：15（仅在有图且实际渲染出含有效几何图元的 DOM `<svg>` 时发放，否则记 0；可见 `<text>` 框重叠超过 20%，每处扣 3）
+   - 字不出图框、图不比回答区宽、无渲染回退提示：10（仅在有图且实际渲染出含有效几何图元的 DOM `<svg>` 时发放，否则记 0；字出界、图超宽或出现 `.view-fallback` 回退提示「这张图没画出来。」，每处扣 2）
    - 用了一步步翻（`steps`、`data-step`、`data-say`）或 SMIL 动画：10
-   - `check.mjs` 在这个项目上没有比空项目多出来的问题：5
+   - `check.mjs` 4 视口健康且无新问题：5（基线与当前项目的 `check.mjs` 都正常跑完 4 个视口且没有比空项目多出来的问题；任一检查器故障则不加分并在摘要中标记失败）
+   - 页面运行时报错（`pageErrors`）：每条扣 5，封顶扣 20（总分最低 0）
 5. 输出 `eval-out/`：`results.json`、`summary.md`、`screens/*.png`、`answers/*.json`（模型交回的回答）、`serve.log`。写进本次运行的 Summary，上传 artifact `live-visual-eval`（留 30 天），并在 PR 上新建或更新**同一条**评论（标记 `<!-- live-visual-eval -->`）。手动触发时，如果这个分支有开着的 PR，也评论在那里；每晚定时跑只写 Summary 和 artifact。
 
 写出去的所有文字都先把 key 和接口地址替换成 `***`。
@@ -84,4 +85,4 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 
 - PR 评论：找正文带 `<!-- live-visual-eval -->` 的那一条（由 github-actions 机器人发，每次更新同一条）。
 - 运行 Summary：同一份 Markdown 表格。
-- artifact `live-visual-eval`：`eval-out/results.json`（每题的分数、图的种类、SVG 解析错误、字重叠/出界的数、`check.mjs` 新问题、页面报错）和截图。
+- artifact `live-visual-eval`：`eval-out/results.json`（每题的分数、图的种类、视觉门禁结果、实际渲染 SVG 与几何图元数、SVG 解析错误、字重叠/出界与回退提示数、`check.mjs` 运行状态与新问题、页面报错）和截图。
