@@ -1908,8 +1908,106 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const isLesson = (qa) => !!(qa && qa.lesson && typeof qa.lesson === 'object');
   const PARTS = { pre: ['预习', '看视频前'], learn: ['学', '看完视频以后'], review: ['复习', '看完以后'] };
   const fmtTime = (sec) => { const n = Math.max(0, Math.floor(sec)); const h = Math.floor(n / 3600); const m = Math.floor((n % 3600) / 60); const x = n % 60; return h + ':' + String(m).padStart(2, '0') + ':' + String(x).padStart(2, '0'); };
-  const pageQAs = (t) => S.qas.filter((q) => pageOf(q) === t);
-  const qaById = (id) => S.qas.find((q) => q.id === id) || null;
+  // 单遍 O(N) 问答状态索引：把 S.qas 的各类派生查询收敛为一次遍历与 O(1) 哈希查找；
+  // 通过引用、长度和显式版本号自动失效，草稿（S.draft）与待答（S.pends）在查询时实时叠加
+  let qaIdx = null;
+  let qaIdxRef = null;
+  let qaIdxLen = -1;
+  let qaIdxVer = 0;
+  let qaIdxBuiltVer = -1;
+  function invalidateQAIndex() {
+    qaIdxVer++;
+    qaIdx = null;
+  }
+  function buildQAIndex(qas) {
+    const byId = new Map();
+    const byPage = new Map();
+    const anchorByThread = new Map();
+    const retellByThread = new Map();
+    const headByThread = new Map();
+    const notesByTarget = new Map();
+    const seenNotes = new Map();
+    const lastAtByThread = new Map();
+    const lastTimeByThread = new Map();
+    const lessonParts = new Set();
+    let hasLesson = false;
+    for (let i = 0; i < qas.length; i++) {
+      const q = qas[i];
+      if (!byId.has(q.id)) byId.set(q.id, q);
+      const pg = pageOf(q);
+      let list = byPage.get(pg);
+      if (!list) { list = []; byPage.set(pg, list); }
+      list.push(q);
+      if (isLesson(q)) {
+        hasLesson = true;
+        lessonParts.add(q.lesson.part);
+      }
+      const t = q.thread;
+      if (q.at) {
+        const at = String(q.at);
+        const prevT = lastTimeByThread.get(pg);
+        if (prevT == null || at > prevT) lastTimeByThread.set(pg, at);
+      }
+      if (t) {
+        const at = String(q.at);
+        const prev = lastAtByThread.get(t);
+        if (prev == null || at > prev) lastAtByThread.set(t, at);
+        if (q.anchor && !anchorByThread.has(t)) anchorByThread.set(t, q.anchor);
+        if (q.retell && !retellByThread.has(t)) retellByThread.set(t, q.retell);
+        if ((q.anchor || q.retell) && !headByThread.has(t)) headByThread.set(t, q);
+      }
+      if (q.anchor && q.anchor.qa != null) {
+        const target = q.anchor.qa;
+        let seen = seenNotes.get(target);
+        if (!seen) { seen = new Set(); seenNotes.set(target, seen); }
+        if (!seen.has(t)) {
+          seen.add(t);
+          let ns = notesByTarget.get(target);
+          if (!ns) { ns = []; notesByTarget.set(target, ns); }
+          ns.push({ t, anchor: q.anchor });
+        }
+      }
+    }
+    for (const ns of notesByTarget.values()) {
+      if (ns.length > 1) ns.sort((a, b) => a.anchor.start - b.anchor.start);
+    }
+    const retellPagesSorted = [...retellByThread.keys()].sort((a, b) => lastAtByThread.get(b).localeCompare(lastAtByThread.get(a)));
+    const retellsByRoot = new Map();
+    for (const t of retellPagesSorted) {
+      const r = retellByThread.get(t);
+      const pageList = byPage.get(t);
+      if (r && r.qa != null && pageList && pageList.length) {
+        let rs = retellsByRoot.get(r.qa);
+        if (!rs) { rs = []; retellsByRoot.set(r.qa, rs); }
+        rs.push(t);
+      }
+    }
+    return {
+      byId,
+      byPage,
+      anchorByThread,
+      retellByThread,
+      headByThread,
+      notesByTarget,
+      lastAtByThread,
+      lastTimeByThread,
+      retellPagesSorted,
+      retellsByRoot,
+      lessonParts,
+      hasLesson,
+    };
+  }
+  function getQAIndex() {
+    const qas = S.qas;
+    if (qaIdx && qaIdxRef === qas && qaIdxLen === qas.length && qaIdxBuiltVer === qaIdxVer) return qaIdx;
+    qaIdx = buildQAIndex(qas);
+    qaIdxRef = qas;
+    qaIdxLen = qas.length;
+    qaIdxBuiltVer = qaIdxVer;
+    return qaIdx;
+  }
+  const pageQAs = (t) => { const list = getQAIndex().byPage.get(t); return list ? list.slice() : []; };
+  const qaById = (id) => getQAIndex().byId.get(id) || null;
   // 回答的字：文字块，加上一步步的图每页的说明（讲的东西多半在那里）
   const answerText = (qa) => arr(qa.blocks).map((b) => (b.t === 'text' ? b.md : b.t === 'view' && b.kind === 'steps' ? arr(b.steps).map((x) => (typeof x === 'string' ? x : x && (x.md || x.say))).filter(str).join(' ') : '')).filter(str).join(' ');
   function anchorOf(t) {
@@ -1917,17 +2015,30 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (S.draft && S.draft.t === t && S.draft.anchor) return S.draft.anchor;
     const pp = S.pends.get(t);
     if (pp && pp.anchor) return pp.anchor;
-    const q = S.qas.find((x) => x.thread === t && x.anchor);
-    return q ? q.anchor : null;
+    return getQAIndex().anchorByThread.get(t) || null;
   }
   // 从这个问答的回答里长出来的备注，按在回答里的先后
   function notesOn(qaId) {
-    const seen = new Set();
-    const out = [];
-    for (const q of S.qas) if (q.anchor && q.anchor.qa === qaId && !seen.has(q.thread)) { seen.add(q.thread); out.push({ t: q.thread, anchor: q.anchor }); }
-    if (S.draft && S.draft.anchor && S.draft.anchor.qa === qaId && !seen.has(S.draft.t)) { seen.add(S.draft.t); out.push({ t: S.draft.t, anchor: S.draft.anchor }); }
-    // 刚问出第一句、还在答的备注：草稿可能已经换成新选的那段了，靠正在答的那次提问留着它
-    for (const p of S.pends.values()) if (p.anchor && p.anchor.qa === qaId && !seen.has(p.t)) { seen.add(p.t); out.push({ t: p.t, anchor: p.anchor }); }
+    const base = getQAIndex().notesByTarget.get(qaId);
+    const hasDraft = !!(S.draft && S.draft.anchor && S.draft.anchor.qa === qaId);
+    let extra = null;
+    if (hasDraft || S.pends.size) {
+      const seen = new Set(base ? base.map((n) => n.t) : undefined);
+      if (hasDraft && !seen.has(S.draft.t)) {
+        seen.add(S.draft.t);
+        extra = [{ t: S.draft.t, anchor: S.draft.anchor }];
+      }
+      // 刚问出第一句、还在答的备注：草稿可能已经换成新选的那段了，靠正在答的那次提问留着它
+      for (const p of S.pends.values()) {
+        if (p.anchor && p.anchor.qa === qaId && !seen.has(p.t)) {
+          seen.add(p.t);
+          if (!extra) extra = [];
+          extra.push({ t: p.t, anchor: p.anchor });
+        }
+      }
+    }
+    if (!extra) return base ? base.slice() : [];
+    const out = base ? base.concat(extra) : extra;
     return out.sort((a, b) => a.anchor.start - b.anchor.start);
   }
   // 复述：学习者点了某个回答白框上的图标，开一页，用自己的话讲他理解的模型。这一页第一个问答带着 retell：
@@ -1935,22 +2046,30 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const RT = '~r';
   function retellOf(t) {
     if (!t || t === RT) return null;
-    const q = S.qas.find((x) => x.thread === t && x.retell);
-    if (q) return q.retell;
+    const r = getQAIndex().retellByThread.get(t);
+    if (r) return r;
     if (S.draft && S.draft.t === t && S.draft.retell) return S.draft.retell;
     const pp = S.pends.get(t);
     return pp && pp.retell ? pp.retell : null;
   }
   // 所有复述页，最近说过话的在前。还没说第一句的（刚点开的）只在它打开着的时候算
   function retellPages() {
-    const last = {};
-    for (const q of S.qas) if (q.thread && (last[q.thread] == null || String(q.at) > last[q.thread])) last[q.thread] = String(q.at);
-    const ts = [...new Set(S.qas.filter((q) => q.retell && q.thread).map((q) => q.thread))].sort((a, b) => last[b].localeCompare(last[a]));
-    if (S.draft && S.draft.retell && S.draft.t === S.page && !ts.includes(S.draft.t)) ts.unshift(S.draft.t);
+    const idx = getQAIndex();
+    const ts = idx.retellPagesSorted.slice();
+    if (S.draft && S.draft.retell && S.draft.t === S.page && !idx.retellByThread.has(S.draft.t)) ts.unshift(S.draft.t);
     return ts;
   }
   // 复述过这个回答的页，最近的在前
-  const retellsOf = (qaId) => retellPages().filter((t) => { const r = retellOf(t); return r && r.qa === qaId && pageQAs(t).length; });
+  function retellsOf(qaId) {
+    const idx = getQAIndex();
+    const base = idx.retellsByRoot.get(qaId);
+    const out = base ? base.slice() : [];
+    if (S.draft && S.draft.retell && S.draft.t === S.page && S.draft.retell.qa === qaId && !idx.retellByThread.has(S.draft.t)) {
+      const pageList = idx.byPage.get(S.draft.t);
+      if (pageList && pageList.length) out.unshift(S.draft.t);
+    }
+    return out;
+  }
   // 一页叫什么：开头那一页是项目名；备注页是选中的那段；复述页是复述的那个问题
   function pageLabel(t) {
     if (!t) return TOPIC.title;
@@ -1981,9 +2100,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   // 页的颜色：存在这条备注第一个问答（带 anchor 的那个）的 color 里。开头那一页不标
   const TAGS = [['red', '红'], ['pink', '粉'], ['coral', '珊瑚'], ['orange', '橙'], ['brown', '棕'], ['sand', '沙'], ['lime', '青柠'], ['green', '绿'], ['mint', '薄荷'], ['teal', '青'], ['cyan', '湖蓝'], ['sky', '天蓝'], ['indigo', '靛蓝'], ['violet', '紫罗兰'], ['purple', '紫'], ['magenta', '品红'], ['gray', '灰'], ['slate', '石板']];
-  const headOf = (t) => (t ? S.qas.find((x) => x.thread === t && (x.anchor || x.retell)) || null : null);
-  const colorOf = (t) => { const h = headOf(t); return h && TAGS.some(([k]) => k === h.color) ? h.color : ''; };
-  const tagAttr = (t) => (colorOf(t) ? ' data-tag="' + colorOf(t) + '"' : '');
+  const TAG_SET = new Set(TAGS.map(([k]) => k));
+  const headOf = (t) => (t ? getQAIndex().headByThread.get(t) || null : null);
+  const colorOf = (t) => { const h = headOf(t); return h && TAG_SET.has(h.color) ? h.color : ''; };
+  const tagAttr = (t) => { const c = colorOf(t); return c ? ' data-tag="' + c + '"' : ''; };
   const cpickHTML = (t, cls) => '<button type="button" class="' + cls + '" data-cpick="' + esc(t) + '"' + tagAttr(t) + ' title="给这一页标颜色" aria-label="给这一页标颜色">' + (cls === 'cpick' ? '颜色' : '') + '</button>';
 
   // ---------- 给 Claude 的材料 ----------
@@ -2185,6 +2305,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const pre = 'pending:' + p.qid + ':';
     for (const k of Object.keys(S.stepAt)) if (k.startsWith(pre)) { S.stepAt[qa.id + ':' + k.slice(pre.length)] = S.stepAt[k]; delete S.stepAt[k]; }
     S.qas.push(qa);
+    invalidateQAIndex();
     if (S.draft && S.draft.t === p.t) S.draft = null;
     renderStream();
     if (window.VLA11y) window.VLA11y.announce(interrupted ? '回答中断，已显示收到的部分' : '回答完成', { key: 'ask:' + p.qid, force: true });
@@ -2511,11 +2632,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const group = retellPages().length ? flat(item(RT)).replace(/^<li>/, '<li class="toc-group">') : '';
     // 按时间：开头那一页还在最上面，下面每一页（备注页、复述页）不缩进，按这一页最后一次提问排，最新的在前
     if (S.tocTime) {
-      const last = {};
-      for (const q of S.qas) { const t = pageOf(q); if (q.at && (last[t] == null || String(q.at) > last[t])) last[t] = String(q.at); }
-      const ts = [...new Set(tocOrder().concat(retellPages().filter((t) => pageQAs(t).length)))].filter((t) => last[t]).sort((a, b) => last[b].localeCompare(last[a]));
+      const last = getQAIndex().lastTimeByThread;
+      const ts = [...new Set(tocOrder().concat(retellPages().filter((t) => pageQAs(t).length)))].filter((t) => last.has(t)).sort((a, b) => last.get(b).localeCompare(last.get(a)));
       const when = (iso) => { const d = new Date(iso); if (isNaN(d)) return ''; const n = new Date(); const p = (x) => String(x).padStart(2, '0'); return d.toDateString() === n.toDateString() ? p(d.getHours()) + ':' + p(d.getMinutes()) : (d.getMonth() + 1) + '/' + d.getDate(); };
-      return tocHeadHTML() + '<ul><li>' + tocBtn('', onPath) + '</li>' + ts.map((t) => '<li>' + tocBtn(t, onPath).replace('</span></button>', '</span><small class="toc-at">' + esc(when(last[t])) + '</small></button>') + '</li>').join('') + '</ul>';
+      return tocHeadHTML() + '<ul><li>' + tocBtn('', onPath) + '</li>' + ts.map((t) => '<li>' + tocBtn(t, onPath).replace('</span></button>', '</span><small class="toc-at">' + esc(when(last.get(t))) + '</small></button>') + '</li>').join('') + '</ul>';
     }
     if (!S.tocRaw && TOPIC.tidy) {
       const { chs, par, arch } = tidyTree();
@@ -2787,7 +2907,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const qs = pageQAs(t);
     let main = t === RT ? retellsHTML() : (t ? headHTML(t) : '') + streamHTML(t, qs);
     if (!main) main = emptyHTML();
-    const notes = qs.flatMap((q) => notesOn(q.id));
+    const notesByQa = new Map();
+    const notes = [];
+    for (const q of qs) {
+      const ns = notesOn(q.id);
+      notesByQa.set(q.id, ns);
+      for (const n of ns) notes.push(n);
+    }
     const trail = t ? trailHTML() : '';
     const oldToc = document.querySelector('#stream .toc');
     const tocTop = oldToc ? oldToc.scrollTop : 0;
@@ -2807,7 +2933,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     linkTimes($('stream'));
     applySteps($('stream'));
     if (motionCtrl) motionCtrl.sync($('stream'));
-    for (const qa of qs) { applyMarks(qa); applyAnchors(qa); }
+    for (const qa of qs) { applyMarks(qa); applyAnchors(qa, notesByQa.get(qa.id)); }
     if (NARROW.matches) for (const c of [...$('rail').querySelectorAll('.card')]) if (!pageQAs(c.dataset.t).length) { c.classList.add('inline'); $('main').appendChild(c); }
     document.querySelectorAll('.card-input').forEach((el) => { if (el.value) fit(el, 120); });
     if (focused) { const el = document.querySelector('.card-input[data-t="' + CSS.escape(focused) + '"]'); if (el) el.focus({ preventScroll: true }); }
@@ -3008,6 +3134,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     // 正看着的就是这一页：先退回它出自的那一页（之前到过就退回那一步）
     if (ts.includes(S.page)) navigate(parentOf(t));
     S.qas = S.qas.filter((q) => !gone.includes(q));
+    invalidateQAIndex();
     if (S.draft && ts.includes(S.draft.t)) S.draft = null;
     if (ts.includes(S.active)) S.active = null;
     for (const x of ts) delete S.inputs[x];
@@ -3019,6 +3146,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         // 没删掉的放回去
         const have = new Set(S.qas.map((q) => q.id));
         S.qas = S.qas.concat(gone.slice(i).filter((q) => !have.has(q.id))).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+        invalidateQAIndex();
         toast('没能删完，稍后再试。');
         renderStream();
         return;
@@ -3063,6 +3191,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (whole && (ts.includes(S.page))) navigate(parentOf(t));
     else if (ts.includes(S.page)) navigate(t);
     S.qas = S.qas.filter((q) => !gone.includes(q));
+    invalidateQAIndex();
     if (S.draft && ts.includes(S.draft.t)) S.draft = null;
     if (ts.includes(S.active)) S.active = null;
     for (const x of ts) delete S.inputs[x];
@@ -3076,6 +3205,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       try { await S.db.doc('qa/' + gone[i].id).delete(); } catch {
         const have = new Set(S.qas.map((q) => q.id));
         S.qas = S.qas.concat(gone.slice(i).filter((q) => !have.has(q.id))).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+        invalidateQAIndex();
         toast('没能撤完，稍后再试。');
         renderStream();
         return;
@@ -3100,7 +3230,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     $('btn-retells').hidden = S.page !== RT && !retellPages().some((t) => pageQAs(t).length);
     $('btn-retells').classList.toggle('on', S.page === RT);
     // 顶栏只列这一集笔记里有的段（新做的课只有预习、复习两段）
-    const parts = new Set(COURSE() ? S.qas.filter(isLesson).map((q) => q.lesson.part) : []);
+    const parts = COURSE() ? getQAIndex().lessonParts : new Set();
     $('parts-nav').hidden = !parts.size;
     $('parts-nav').querySelectorAll('[data-part]').forEach((b) => { b.hidden = !parts.has(b.dataset.part); });
     renderVideoBtn();
@@ -3225,7 +3355,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       el.scrollIntoView({ block: opt.note || hl ? 'center' : 'start' });
       const f = hl ? (hl.namespaceURI === SVG_NS ? hl.closest('.view-fig') : hl) : fig || (opt.qa ? el.querySelector('.a') : el);
       if (f) { f.classList.remove('flash'); void f.offsetWidth; f.classList.add('flash'); }
-    } else box.scrollTop = scrollMemo[S.page] != null ? scrollMemo[S.page] : S.page || (COURSE() && S.qas.some(isLesson)) ? 0 : box.scrollHeight; // 课程那一集从头看起
+    } else box.scrollTop = scrollMemo[S.page] != null ? scrollMemo[S.page] : S.page || (COURSE() && getQAIndex().hasLesson) ? 0 : box.scrollHeight; // 课程那一集从头看起
     layoutRail();
   }
   window.addEventListener('popstate', (e) => {
@@ -3375,6 +3505,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const head = headOf(t);
     if (!head) return;
     if (c) head.color = c; else delete head.color;
+    invalidateQAIndex();
     patchColor(t);
     // 开着地图时就地重画，停在原来看的位置
     if (!$('mapview').hidden) { const sc = $('map-scroll'); const l = sc.scrollLeft; const tp = sc.scrollTop; openMap(); sc.scrollLeft = l; sc.scrollTop = tp; }
@@ -3521,13 +3652,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       });
     }
   }
-  function applyAnchors(qa) {
+  function applyAnchors(qa, qaNotes) {
     const root = answerOf(qa);
     if (!root) return;
     const full = root.textContent;
-    for (const n of notesOn(qa.id)) {
+    for (const n of (qaNotes || notesOn(qa.id))) {
       const r = locate(full, n.anchor);
-      if (r) wrapRange(root, r[0], r[1], (svg) => { const el = svg ? document.createElementNS(SVG_NS, 'tspan') : document.createElement('span'); el.setAttribute('class', 'cm' + (S.active === n.t ? ' on' : '')); el.dataset.t = n.t; if (colorOf(n.t)) el.dataset.tag = colorOf(n.t); return el; });
+      if (r) wrapRange(root, r[0], r[1], (svg) => { const el = svg ? document.createElementNS(SVG_NS, 'tspan') : document.createElement('span'); el.setAttribute('class', 'cm' + (S.active === n.t ? ' on' : '')); el.dataset.t = n.t; const c = colorOf(n.t); if (c) el.dataset.tag = c; return el; });
     }
   }
   function selectionInfo() {
@@ -4661,6 +4792,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   renderComposer();
   if (window.__VL_DATA) {
     S.qas = arr(window.__VL_DATA.qa).slice().sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    invalidateQAIndex();
     window.__VL_TEST = {
       setLive(L) { S.lives = L ? [L] : []; S.liveAt = Date.now(); liveChanged(); },
       scan,
@@ -4694,6 +4826,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           saveQA(fixed);
           return fixed;
         });
+        invalidateQAIndex();
         const draftCleared = !!(S.draft && S.draft.retell && pageQAs(S.draft.t).length);
         if (draftCleared) S.draft = null;
         if (first) {
