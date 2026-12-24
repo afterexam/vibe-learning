@@ -472,6 +472,7 @@ const runner = `<script>
       // 无障碍动效开关（#btn-motion）与悬浮提示（#vl-tooltip）：暂停/恢复 SMIL 与 pulse、不误激活旧步骤 pulse、不残留 localStorage、Esc 与模式菜单协作
       const btn = document.getElementById('btn-motion');
       if (!btn) { out.push({ where: '动效开关', kind: '顶栏缺少暂停动画按钮 #btn-motion', detail: '' }); return; }
+      if (btn.hidden) out.push({ where: '动效开关', kind: '有动画的页面没显示暂停动画按钮', detail: '' });
       const smilSvg = [...sample().querySelectorAll('.dw > svg')].find((s) => s.querySelector('animate, animateTransform'));
       if (!smilSvg) { out.push({ where: '动效开关', kind: '样例里缺少 SMIL 动图', detail: '' }); return; }
       const fig = [...sample().querySelectorAll('.v-steps')].find((f) => (f.querySelector('.vt')?.textContent || '').trim() === '动效编排');
@@ -715,6 +716,7 @@ const runner = `<script>
       }
       if (!document.querySelector('#rail .card[data-t="zz-t2"]')) out.push({ where: '备注页', kind: '备注的备注没显示在侧栏', detail: '' });
       if (document.querySelector('#rail .card.on, #main > .card.inline.on')) out.push({ where: '备注页', kind: '换页后上一页的新备注还在', detail: '' });
+      if (document.getElementById('btn-motion').hidden) out.push({ where: '动效开关', kind: '只有分步图的页面没显示暂停动画按钮', detail: '' });
       checkStream('备注页');
       document.getElementById('btn-map').click();
     },
@@ -848,6 +850,7 @@ const runner = `<script>
     () => {
       if (!document.querySelector('#main .thread-head') || !document.querySelector('#main .qa[data-qa="zz-n3"]')) out.push({ where: '目录', kind: '点目录里的一页，没跳过去', detail: '' });
       if (!document.querySelector('#stream .toc .toc-i.now[data-go="zz-t2"]') || !document.querySelector('#stream .toc .toc-i[data-go="zz-t1"]')) out.push({ where: '目录', kind: '跳过去以后目录不全，或没标出这一页', detail: '' });
+      if (!document.getElementById('btn-motion').hidden) out.push({ where: '动效开关', kind: '没有动画的页面还显示着暂停动画按钮', detail: '' });
       document.querySelector('#crumbs .crumb').click();
     },
     () => {
@@ -928,6 +931,7 @@ const runner = `<script>
       if (!document.querySelector('#main .rt-list .rt-card[data-go="zz-rt"]')) out.push({ where: '复述合集', kind: '合集里没有这次复述', detail: '' });
       if (!document.getElementById('ask-form').hidden) out.push({ where: '复述合集', kind: '合集页上还有输入框', detail: '' });
       if (!document.getElementById('btn-retells').classList.contains('on')) out.push({ where: '复述合集', kind: '在合集页上，顶栏的「复述」没标出来', detail: '' });
+      if (!document.getElementById('btn-motion').hidden) out.push({ where: '动效开关', kind: '没有图的页面还显示着暂停动画按钮', detail: '' });
       checkStream('复述合集');
       const c = document.querySelector('.rt-card[data-go="zz-rt"]');
       if (c) c.click();

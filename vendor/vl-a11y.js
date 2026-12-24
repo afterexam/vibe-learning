@@ -117,6 +117,7 @@
   const DEFAULT_MOTION_KEY = 'vl-motion-paused';
   const SMIL_SEL = 'animate, animateTransform';
   const PULSE_SEL = '[data-anim="pulse"], [data-motion="pulse"]';
+  const ANIM_SEL = '.dw [data-anim]:not([data-anim=""]), .dw [data-motion]:not([data-motion=""]), .st';
 
   function initMotionControl(options) {
     const opts = options || {};
@@ -166,7 +167,7 @@
       for (const svg of svgs) {
         if (svg.querySelector(SMIL_SEL)) return true;
       }
-      return !!target.querySelector('.dw [data-anim="pulse"], .dw [data-motion="pulse"]');
+      return !!target.querySelector(ANIM_SEL);
     }
 
     function updateButton() {

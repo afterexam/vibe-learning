@@ -723,7 +723,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     <button type="button" class="btn" id="btn-video" aria-pressed="false" hidden>视频</button>
     <button type="button" class="btn" id="btn-retells" data-go="~r" hidden>复述</button>
     <button type="button" class="btn" id="btn-map" aria-pressed="false" title="所有页和问题画成一张地图">地图</button>
-    <button type="button" class="btn vl-motion-btn" id="btn-motion" aria-pressed="false" title="暂停或恢复页面内的循环动画">暂停动画</button>
+    <button type="button" class="btn vl-motion-btn" id="btn-motion" aria-pressed="false" title="暂停或恢复页面内的循环动画" hidden>暂停动画</button>
     <button type="button" class="btn" id="btn-tour">教程</button>
   </header>
 
@@ -2216,6 +2216,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         el.innerHTML = liveInner(L);
         fixDrawings(el);
         applySteps(el);
+        if (motionCtrl) motionCtrl.sync(el);
         return;
       }
       const { blocks, tail, dropped } = scanStep(st.scan, L.text || '');
@@ -2242,6 +2243,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         st.lastDropped = dropped;
       }
       statusEl.textContent = liveStatus(L);
+      if (motionCtrl) motionCtrl.sync(el);
       return;
     }
     if (!L && !el) return;
@@ -2655,6 +2657,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     fixDrawings($('stream'));
     linkTimes($('stream'));
     applySteps($('stream'));
+    if (motionCtrl) motionCtrl.sync($('stream'));
     for (const qa of qs) { applyMarks(qa); applyAnchors(qa); }
     if (NARROW.matches) for (const c of [...$('rail').querySelectorAll('.card')]) if (!pageQAs(c.dataset.t).length) { c.classList.add('inline'); $('main').appendChild(c); }
     document.querySelectorAll('.card-input').forEach((el) => { if (el.value) fit(el, 120); });
@@ -2686,6 +2689,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     fixDrawings(fresh);
     linkTimes(fresh);
     applySteps(fresh);
+    if (motionCtrl) motionCtrl.sync(fresh);
     applyMarks(qa);
     applyAnchors(qa);
     layoutRail();
@@ -2748,6 +2752,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       statusEl.textContent = statusText(p);
     }
     if (!el.closest('.card') && atBottom) box.scrollTop = box.scrollHeight;
+    if (motionCtrl) motionCtrl.sync(el);
     renderComposer();
   }
   function renderPendingStatus(p) {
@@ -3541,6 +3546,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     ? window.VLA11y.initMotionControl({
         button: $('btn-motion'),
         root: document,
+        autoHide: true,
         onChange(paused) {
           if (paused) {
             document.querySelectorAll('.st.playing').forEach(stopPlay);

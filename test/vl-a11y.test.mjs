@@ -239,6 +239,37 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + p
       { t: 'view', kind: 'draw', title: '首页思维模型动图', alt: '连续流动模型', kept: '2026-12-22T00:01:00Z', svg: SMIL_SVG },
     ],
   }));
+  // Note pages for autoHide verification: text-only (no animations), data-anim-only, and .st-only
+  fs.writeFileSync(path.join(topicDir, 'data', 'qa', 'qa3.json'), JSON.stringify({
+    id: 'qa3',
+    at: '2026-12-22T00:02:00Z',
+    thread: 't-none',
+    anchor: { qa: 'qa1', start: 0, end: 4, text: '第一段正' },
+    q: '无动画纯文字页',
+    blocks: [{ t: 'text', md: '这一页只有文字，没有任何图或动画。' }],
+  }));
+  fs.writeFileSync(path.join(topicDir, 'data', 'qa', 'qa4.json'), JSON.stringify({
+    id: 'qa4',
+    at: '2026-12-22T00:03:00Z',
+    thread: 't-anim',
+    anchor: { qa: 'qa1', start: 4, end: 8, text: '文用于校' },
+    q: '只有 draw/slide 动效页',
+    blocks: [
+      { t: 'text', md: '只有声明式 draw/slide 动效。' },
+      { t: 'view', kind: 'draw', title: '声明式动效图', alt: 'draw 与 slide', svg: '<svg viewBox="0 0 300 100"><path data-anim="draw" d="M20 50 L280 50" style="fill:none;stroke:var(--accent);stroke-width:3"/><g data-motion="slide"><rect x="40" y="20" width="80" height="40" rx="6" style="fill:var(--paper);stroke:var(--rule)"/></g></svg>' },
+    ],
+  }));
+  fs.writeFileSync(path.join(topicDir, 'data', 'qa', 'qa5.json'), JSON.stringify({
+    id: 'qa5',
+    at: '2026-12-22T00:04:00Z',
+    thread: 't-step',
+    anchor: { qa: 'qa1', start: 8, end: 12, text: '验划词标' },
+    q: '只有分步图页',
+    blocks: [
+      { t: 'text', md: '只有一步步翻的图。' },
+      { t: 'view', kind: 'steps', title: '纯分步图', alt: '两步', steps: [{ md: '第一步' }, { md: '第二步' }], svg: '<svg viewBox="0 0 300 80"><rect x="10" y="10" width="100" height="40"/><g data-step="2"><rect x="150" y="10" width="100" height="40"/></g></svg>' },
+    ],
+  }));
 
   const port = 4250 + Math.floor(Math.random() * 400);
   const server = spawn(process.execPath, [path.join(HERE, 'serve.mjs'), 'run'], {
@@ -529,6 +560,23 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + p
     })()`);
     assert.equal(mobileTip.hidden, false);
     assert.equal(mobileTip.inViewport, true, 'tooltip must not clip on 390px mobile viewport');
+
+    // 6. Auto-hide #btn-motion on pages without animations, show on data-anim-only and .st-only pages
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await cdp.navigate(`http://127.0.0.1:${port}/${slug}/#t=t-none`);
+    assert.equal(await cdp.evalJs('document.getElementById("btn-motion").hidden'), true, 'text-only page without animations must hide #btn-motion');
+
+    await cdp.evalJs('document.querySelector(".toc-i[data-go=\\"t-anim\\"]").click()');
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(await cdp.evalJs('document.getElementById("btn-motion").hidden'), false, 'page with data-anim/data-motion must show #btn-motion');
+
+    await cdp.evalJs('document.querySelector(".toc-i[data-go=\\"t-none\\"]").click()');
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(await cdp.evalJs('document.getElementById("btn-motion").hidden'), true, 'navigating from animated page to text-only page must hide #btn-motion');
+
+    await cdp.evalJs('document.querySelector(".toc-i[data-go=\\"t-step\\"]").click()');
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(await cdp.evalJs('document.getElementById("btn-motion").hidden'), false, 'page with .st stepper must show #btn-motion');
   } finally {
     if (cdp) await cdp.close();
     server.kill('SIGTERM');
