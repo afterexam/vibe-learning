@@ -12,6 +12,7 @@ import os from 'node:os';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { validateAnswer, validateBlocks, fixEscapes } from './visual-validator.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = process.env.VIBE_LEARNING_HOME || path.join(os.homedir(), '.vibe-learning');
@@ -146,6 +147,17 @@ const TOOLS = [
   },
 ];
 const text = (t, structured) => ({ content: [{ type: 'text', text: t }], ...(structured ? { structuredContent: structured } : {}) });
+const requestMeta = new Map(); // request_id -> { requireView: boolean }
+const MAX_REQUEST_META = 500;
+function rememberRequestMeta(id, requireView) {
+  if (!id) return;
+  if (requestMeta.has(id)) requestMeta.delete(id);
+  requestMeta.set(id, { requireView: requireView !== false });
+  while (requestMeta.size > MAX_REQUEST_META) {
+    const oldest = requestMeta.keys().next().value;
+    requestMeta.delete(oldest);
+  }
+}
 
 async function callTool(name, args = {}) {
   if (name === 'open') {
@@ -163,41 +175,49 @@ async function callTool(name, args = {}) {
   if (name === 'server_url') { const url = await ensureServer(); return text(url, { url }); }
   if (name === 'next_request') {
     const j = await appCall('next');
-    if (j.request) log('next_request picked', j.request.id, j.request.prompt.length + ' 字');
+    if (j.request) {
+      const requireView = j.request.require_view !== false;
+      rememberRequestMeta(j.request.id, requireView);
+      log('next_request picked', j.request.id, j.request.prompt.length + ' 字', 'require_view=' + requireView);
+    }
     return text(j.request ? '有一道题' : '没有题', { request: j.request, answering: j.answering || 0 });
   }
   if (name === 'fail_request') {
-    log('fail_request', String(args.request_id ?? ''), String(args.message ?? ''));
-    await appCall('fail', { id: String(args.request_id ?? ''), message: String(args.message ?? '') });
+    const id = String(args.request_id ?? '');
+    requestMeta.delete(id);
+    log('fail_request', id, String(args.message ?? ''));
+    await appCall('fail', { id, message: String(args.message ?? '') });
     return text('好');
   }
   if (name === 'submit_answer') {
     const id = String(args.request_id ?? '').trim();
+    const hasBlocks = Array.isArray(args.blocks) && args.blocks.length > 0;
+    const rawText = String(args.text ?? '');
+    if (!id || (!hasBlocks && !rawText.trim())) {
+      return fail(id, 'request_id 要填，blocks 或 text 至少填一个。');
+    }
+    const meta = requestMeta.get(id);
+    const requireView = meta ? meta.requireView : true;
     let t = '';
-    if (Array.isArray(args.blocks) && args.blocks.length) {
-      // 结构化交回：每项是对象，这里统一转成一行一个 JSON，不会有漏转义
-      const objs = args.blocks.map((b) => (typeof b === 'string' ? tryParse(b) : b));
+    if (hasBlocks) {
+      // 结构化交回：字符串项先经 fixEscapes 容错解析为对象，再统一过共享视觉校验器
+      const objs = args.blocks.map(parseBlockItem);
       const badAt = objs.findIndex((o) => !o || typeof o !== 'object' || Array.isArray(o));
       if (badAt >= 0) return fail(id, 'blocks 第 ' + (badAt + 1) + ' 项不是 JSON 对象（数组也不行）。每一项都要是对象，请改好后整份重交。');
-      // 图：有 svg 就得是完整的 <svg>…</svg>，半截的学习页画不出来
-      const badSvg = objs.findIndex((o) => typeof o.svg === 'string' && !/^\s*<svg[\s>][\s\S]*<\/svg>\s*$/i.test(o.svg));
-      if (badSvg >= 0) return fail(id, 'blocks 第 ' + (badSvg + 1) + ' 项的 svg 不是完整的 <svg>…</svg>，请补完整后整份重交。');
+      const v = validateBlocks(objs, { requireView });
+      if (!v.ok) return fail(id, formatValidationError(v, { fromText: false }));
       t = objs.map((o) => JSON.stringify(o)).join('\n') + '\n';
     } else {
-      t = String(args.text ?? '');
-      // 学习页解析时坏掉的对象会被直接跳过（图就丢了），所以这里先检查，坏了让 agent 重交
-      const bad = badObjects(t);
-      if (bad.length) {
-        return fail(id, '回答里有 ' + bad.length + ' 个 JSON 对象解析不了，学习页会把它们整个丢掉（多半是图里 SVG 的引号没转义）：\n' +
-          bad.slice(0, 3).map((b) => '· 第 ' + b.n + ' 个对象：' + b.error + '，附近：' + b.near).join('\n') +
-          '\n请改用 blocks 参数（每个对象一项，不用自己转义）整份重交。');
-      }
+      const v = validateAnswer(rawText, { requireView });
+      if (!v.ok) return fail(id, formatValidationError(v, { fromText: true }));
+      t = v.objs.map((o) => JSON.stringify(o)).join('\n') + '\n';
     }
-    if (!id || !t.trim()) return fail(id, 'request_id 要填，blocks 或 text 至少填一个。');
     let r;
     try { r = await appCall('answer', { id, text: t }); } catch (e) {
+      if (e.message === 'gone') requestMeta.delete(id);
       return fail(id, e.message === 'gone' ? '这道题已经没人等了（学习页关了或者超时了），不用再交。' : '没交上：' + e.message);
     }
+    requestMeta.delete(id);
     log('submit_answer ok', id, t.length + ' 字', 'delivered=' + (r.delivered ?? '?'));
     if (r.delivered === 0) return text('交上了，但学习页那边已经没人在等这道题（点了停止或关了页面），不用重交，也不用在对话里再说一遍。');
     return text('已交回 Vibe Learning，学习页上会显示出来。不用在对话里再说一遍。');
@@ -206,37 +226,60 @@ async function callTool(name, args = {}) {
 }
 
 function fail(id, msg) { log('submit_answer rejected', id || '-', msg.split('\n')[0]); return { ...text(msg), isError: true }; }
-function tryParse(x) { try { return JSON.parse(x); } catch { return null; } }
-// 和学习页（template.html 的 scan）一样按大括号切出每个对象，找出解析不了的
-function badObjects(textIn) {
-  const out = [];
-  let depth = 0, start = -1, inStr = false, escp = false, n = 0;
-  for (let i = 0; i < textIn.length; i++) {
-    const ch = textIn[i];
-    if (inStr) {
-      if (escp) escp = false;
-      else if (ch === '\\') escp = true;
-      else if (ch === '"') inStr = false;
-      continue;
-    }
-    if (ch === '"') { if (depth > 0) inStr = true; continue; }
-    if (ch === '{') { if (depth === 0) start = i; depth++; }
-    else if (ch === '}' && depth > 0) {
-      depth--;
-      if (depth === 0) {
-        n++;
-        const seg = textIn.slice(start, i + 1);
-        try { JSON.parse(seg); } catch (e) {
-          const m = /position (\d+)/.exec(e.message);
-          const at = m ? Number(m[1]) : 0;
-          out.push({ n, error: e.message.slice(0, 120), near: JSON.stringify(seg.slice(Math.max(0, at - 40), at + 40)) });
-        }
-        start = -1;
-      }
-    }
+function parseBlockItem(item) {
+  if (typeof item !== 'string') return item;
+  try { return JSON.parse(fixEscapes(item)); } catch {
+    try { return JSON.parse(item); } catch { return null; }
   }
-  if (depth > 0) out.push({ n: n + 1, error: '最后一个对象没写完（大括号没闭合）', near: JSON.stringify(textIn.slice(start, start + 80)) });
-  return out;
+}
+function formatValidationError(validation, { fromText = false } = {}) {
+  const gates = validation?.gates || {};
+  const allFalse = Object.keys(gates).length > 0 && Object.values(gates).every((ok) => ok === false);
+  const failedGates = (allFalse && gates.json_format === false)
+    ? ['json_format']
+    : Object.entries(gates).filter(([, ok]) => ok === false).map(([g]) => g);
+  const errs = (Array.isArray(validation?.errors) ? validation.errors : []).slice(0, 5);
+  const hints = [];
+  if (failedGates.includes('json_format')) {
+    hints.push(fromText
+      ? '确保每行是一个完整合法的 JSON 对象，或改用 blocks 参数（每个对象一项，无需手工转义）重交。'
+      : '确保至少包含有效的 text 或 view JSON 对象。');
+  }
+  if (failedGates.includes('view_required')) {
+    hints.push('补充至少一个合法的 view 块（如 kind: "draw" 或 "steps"），不要退回纯文字回答。');
+  }
+  if (failedGates.includes('view_schema')) {
+    hints.push('检查 view 块的 kind 与对应必填字段（仅 draw/steps 支持 svg 字段）。');
+  }
+  if (failedGates.includes('svg_root_and_viewbox')) {
+    hints.push('补齐完整的 <svg viewBox="0 0 W H">…</svg>（width 与 height 须大于 0）。');
+  }
+  if (failedGates.includes('svg_size_limit')) {
+    hints.push('精简 SVG 体积至 30KB 以内。');
+  }
+  if (failedGates.includes('svg_balanced_tags')) {
+    hints.push('补齐所有未闭合或错配的 SVG 标签（例如 <g>…</g>）。');
+  }
+  if (failedGates.includes('svg_forbidden_tags')) {
+    hints.push('移除禁用标签（如 <style>/<script>/<foreignObject>/<image>/<a>/<iframe>/<use>）、外部引用与 on* 事件属性。');
+  }
+  if (failedGates.includes('svg_step_parity')) {
+    hints.push('确保 steps 至少有 2 步，且每步的 svg 或 data-step/data-say 页码与 steps 长度一致。');
+  }
+  if (failedGates.includes('svg_text_density')) {
+    hints.push('精简图内 <text> 标签字数，避免纯文字矩形卡片网格，并补充连线/箭头或非矩形图元等结构编码。');
+  }
+  hints.push(fromText
+    ? '请在当前对话中直接修正后，用同一个 request_id 重新调用 submit_answer（推荐优先改用 blocks 参数重交）。'
+    : '请在当前对话中直接修正后，用同一个 request_id 重新调用 submit_answer。');
+
+  const lines = [
+    '回答未通过视觉质量校验' + (failedGates.length ? '（未通过门禁：' + failedGates.join(', ') + '）' : '') + '：',
+    ...errs.map((e, i) => `${i + 1}. ${e}`),
+    '修复指引：',
+    ...hints.map((h) => '- ' + h),
+  ];
+  return lines.join('\n');
 }
 
 // ---------- 面板 ----------
