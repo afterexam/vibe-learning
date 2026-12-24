@@ -14,7 +14,8 @@
 #   6. 桌面放一个「Vibe Learning」快捷方式，打开首页
 # 学习记录在 %USERPROFILE%\.vibe-learning\，更新时不动。
 #
-# 环境变量（平时不用）：VIBE_LEARNING_SOURCE（从本地文件夹装）、VIBE_LEARNING_DIR（装到哪）、VIBE_LEARNING_HOME（数据目录）、
+# 环境变量（平时不用）：VIBE_LEARNING_SOURCE（从本地文件夹装）、VIBE_LEARNING_VERSION（固定 GitHub Releases 版本标签，如 v1.0.0）、
+# VIBE_LEARNING_SHA256（归档 SHA-256 校验值）、VIBE_LEARNING_DIR（装到哪）、VIBE_LEARNING_HOME（数据目录）、
 # VIBE_LEARNING_ALLOW_WEB（1 = 不问，直接放行上网；0 = 不放行）、VIBE_LEARNING_NO_OPEN（1 = 装完不打开）、
 # VIBE_LEARNING_MODE（app 或 agy，不问直接选）
 
@@ -38,9 +39,41 @@ function Write-JsonFile($f, $o) {
 function Set-Prop($o, $k, $v) {
   if ($o.PSObject.Properties[$k]) { $o.$k = $v } else { $o | Add-Member -NotePropertyName $k -NotePropertyValue $v }
 }
+function Get-RemoteText($Url) {
+  $tmpFile = Join-Path $env:TEMP ('vl-sum-' + [guid]::NewGuid() + '.txt')
+  try {
+    Invoke-WebRequest -UseBasicParsing $Url -OutFile $tmpFile
+    return (Get-Content -Raw -Encoding UTF8 $tmpFile)
+  } finally {
+    Remove-Item -Force -ErrorAction SilentlyContinue $tmpFile
+  }
+}
+function Parse-Sha256Manifest($Content, $Target, [switch]$Suffix) {
+  foreach ($line in ($Content -split "\r?\n")) {
+    if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+      $hash = $Matches[1].ToLowerInvariant()
+      $name = $Matches[2]
+      if ($Suffix) {
+        if ($name.EndsWith($Target)) { return @{ File = $name; Hash = $hash } }
+      } elseif ($name -eq $Target) {
+        return @{ File = $name; Hash = $hash }
+      }
+    }
+  }
+  return $null
+}
+function Assert-FileSha256($Path, $Expected) {
+  $want = $Expected.Trim().ToLowerInvariant()
+  $actual = (Get-FileHash -Path $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($actual -ne $want) {
+    Remove-Item -Force -ErrorAction SilentlyContinue $Path
+    Fail "下载文件校验失败（期望 $want，实际 $actual）。"
+  }
+}
 
 $Repo = 'afterexam/vibe-learning'
 $Branch = 'main'
+$NodeMajor = 22
 $Dir = if ($env:VIBE_LEARNING_DIR) { $env:VIBE_LEARNING_DIR } else { Join-Path $env:LOCALAPPDATA 'vibe-learning' }
 $Data = if ($env:VIBE_LEARNING_HOME) { $env:VIBE_LEARNING_HOME } else { Join-Path $HOME '.vibe-learning' }
 
@@ -56,12 +89,51 @@ if (-not $Mode) {
 
 function Get-Source {
   if ($env:VIBE_LEARNING_SOURCE) { return @{ Path = $env:VIBE_LEARNING_SOURCE; Temp = $null } }
-  $zip = Join-Path $env:TEMP 'vibe-learning.zip'
-  Invoke-WebRequest "https://codeload.github.com/$Repo/zip/refs/heads/$Branch" -OutFile $zip
+  $version = $env:VIBE_LEARNING_VERSION
+  $expectedSha = if ($env:VIBE_LEARNING_SHA256) { $env:VIBE_LEARNING_SHA256.Trim().ToLowerInvariant() } else { $null }
+  if ($version) {
+    $archiveName = "vibe-learning-$version.zip"
+    $releaseBase = "https://github.com/$Repo/releases/download/$version"
+    if (-not $expectedSha) {
+      try {
+        $sums = Get-RemoteText "$releaseBase/SHA256SUMS.txt"
+      } catch {
+        Fail "下载 $version 的 SHA256SUMS.txt 失败，看看版本号和网络。"
+      }
+      $entry = Parse-Sha256Manifest $sums $archiveName
+      if (-not $entry) { Fail "在 SHA256SUMS.txt 中找不到 $archiveName 的校验值。" }
+      $expectedSha = $entry.Hash
+    }
+    $zip = Join-Path $env:TEMP ('vl-' + [guid]::NewGuid() + '-' + $archiveName)
+    try {
+      Invoke-WebRequest -UseBasicParsing "$releaseBase/$archiveName" -OutFile $zip
+    } catch {
+      Remove-Item -Force -ErrorAction SilentlyContinue $zip
+      Fail "下载 $version 失败，看看版本号和网络。"
+    }
+    Assert-FileSha256 $zip $expectedSha
+  } else {
+    $zip = Join-Path $env:TEMP ('vibe-learning-' + [guid]::NewGuid() + '.zip')
+    try {
+      Invoke-WebRequest -UseBasicParsing "https://codeload.github.com/$Repo/zip/refs/heads/$Branch" -OutFile $zip
+    } catch {
+      Remove-Item -Force -ErrorAction SilentlyContinue $zip
+      Fail '下载失败，看看网络（上 GitHub 要开代理的话，先打开代理）。'
+    }
+    if ($expectedSha) { Assert-FileSha256 $zip $expectedSha }
+  }
   $tmp = Join-Path $env:TEMP ('vl-src-' + [guid]::NewGuid())
-  Expand-Archive $zip -DestinationPath $tmp
-  Remove-Item -Force $zip
-  return @{ Path = (Get-ChildItem $tmp | Select-Object -First 1).FullName; Temp = $tmp }
+  try {
+    Expand-Archive $zip -DestinationPath $tmp
+  } finally {
+    Remove-Item -Force -ErrorAction SilentlyContinue $zip
+  }
+  $srcPath = if (Test-Path (Join-Path $tmp 'serve.mjs')) { $tmp } else { (Get-ChildItem $tmp | Select-Object -First 1).FullName }
+  if (-not $srcPath -or -not (Test-Path (Join-Path $srcPath 'serve.mjs'))) {
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
+    Fail '下载下来的东西不对。'
+  }
+  return @{ Path = $srcPath; Temp = $tmp }
 }
 
 if ($Mode -eq 'app') {
@@ -130,17 +202,53 @@ if (-not $Node -and (Test-Path $Own)) { $Node = $Own }
 if (-not $Node) {
   Write-Host '  没有合适的 Node，下载一份只给 Vibe Learning 用的……'
   $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
-  $idx = Invoke-RestMethod 'https://nodejs.org/dist/index.json'
-  $ver = ($idx | Where-Object { $_.version -like 'v22.*' } | Select-Object -First 1).version
-  $zip = Join-Path $env:TEMP "node-$ver-win-$arch.zip"
-  Invoke-WebRequest "https://nodejs.org/dist/$ver/node-$ver-win-$arch.zip" -OutFile $zip
+  $mirrors = @(
+    "https://nodejs.org/dist/latest-v$NodeMajor.x",
+    "https://npmmirror.com/mirrors/node/latest-v$NodeMajor.x"
+  )
+  $got = $null
+  # 官方源连不上时，换国内的镜像（内容一样，下面会对校验码）
+  foreach ($base in $mirrors) {
+    $hostName = ([Uri]$base).Host
+    Write-Host "  尝试从 $hostName 下载 Node……"
+    $sums = $null
+    try {
+      $sums = Get-RemoteText "$base/SHASUMS256.txt"
+    } catch {
+      continue
+    }
+    $entry = Parse-Sha256Manifest $sums "win-$arch.zip" -Suffix
+    if (-not $entry) { continue }
+    $zip = Join-Path $env:TEMP ('vl-' + [guid]::NewGuid() + '-' + $entry.File)
+    try {
+      Invoke-WebRequest -UseBasicParsing "$base/$($entry.File)" -OutFile $zip
+    } catch {
+      Remove-Item -Force -ErrorAction SilentlyContinue $zip
+      continue
+    }
+    $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $entry.Hash) {
+      Write-Host '  校验码对不上，换一个源' -ForegroundColor Yellow
+      Remove-Item -Force -ErrorAction SilentlyContinue $zip
+      continue
+    }
+    $got = $zip
+    break
+  }
+  if (-not $got) {
+    Fail 'Node 下载失败，看看网络。也可以自己从 https://nodejs.org 装好 Node，再运行一次。'
+  }
   $tmp = Join-Path $env:TEMP ('vl-node-' + [guid]::NewGuid())
-  Expand-Archive $zip -DestinationPath $tmp
+  try {
+    Expand-Archive $got -DestinationPath $tmp
+  } finally {
+    Remove-Item -Force -ErrorAction SilentlyContinue $got
+  }
   $dst = Join-Path $Data '_node'
   if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
   New-Item -ItemType Directory -Force -Path $Data | Out-Null
   Move-Item (Get-ChildItem $tmp | Select-Object -First 1).FullName $dst
-  Remove-Item -Force $zip; Remove-Item -Recurse -Force $tmp
+  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
   $Node = $Own
 }
 Write-Host "  用这个：$Node"

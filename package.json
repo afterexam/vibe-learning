@@ -5,7 +5,7 @@
   "type": "module",
   "private": true,
   "license": "MIT",
-  "repository": { "type": "git", "url": "https://github.com/Tasihi89/vibe-learning.git" },
+  "repository": { "type": "git", "url": "https://github.com/afterexam/vibe-learning.git" },
   "bin": { "vibe-learning": "serve.mjs" },
   "scripts": {
     "start": "node serve.mjs",
