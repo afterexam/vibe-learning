@@ -2542,17 +2542,22 @@ const APP_ANSWER_MS = 15 * 60000;
 // 一道题（job）交给 agent 以后就收不回来：学习页点了「停止」或关掉，agent 那个后台对话还会接着答。
 // 所以题和等答案的人（waiter）分开记：同一个项目里一模一样的题还在答，再问一次就接到它上面，不再派第二个 agent；
 // 已经派出去的题，没人等了也留着，直到交回或超时，这期间重新问同一句就直接等它的答案。
+function appValidateMode(phase) {
+  if (phase === 'answer' || phase === 'leaf') return 'answer';
+  if (phase === 'repair') return 'repair';
+  return 'json';
+}
 function startApp({ prompt, cwd, tools, phase, onDelta = () => {}, onStatus = () => {} }) {
-  const requireView = phase !== 'repair';
+  const validate = appValidateMode(phase);
   const rule = tools === 'none'
     ? '这次只用你已经知道的回答，不要读写文件、不要上网、不要运行命令。'
     : '这个学习项目的文件夹是 ' + cwd + '。材料里说的 files/ 就是 ' + path.join(cwd, 'files') + '，只能往那里写；别处只读不写，不要运行命令。';
   const full = SYSTEM + '\n' + rule + '\n\n' + prompt;
-  const key = cwd + '\0' + (requireView ? '1' : '0') + '\0' + full;
+  const key = cwd + '\0' + validate + '\0' + full;
   let job = [...APP_QUEUE.values()].find((j) => j.key === key);
   if (job) appLog('joined', job.id, job.picked ? '（已在答）' : '（还在排队）');
   else {
-    job = { id: randomToken().slice(0, 12), key, cwd, prompt: full, requireView, picked: false, waiters: new Set(), t0: Date.now(), timer: null };
+    job = { id: randomToken().slice(0, 12), key, cwd, prompt: full, validate, picked: false, waiters: new Set(), t0: Date.now(), timer: null };
     job.timer = setTimeout(() => endJob(job, { error: 'app_not_open', message: 'Antigravity 里的 Vibe Learning 面板没有来取题', text: '' }), APP_PICKUP_MS);
     APP_QUEUE.set(job.id, job);
     appLog('queued', job.id, tools, full.length + ' 字');
@@ -2604,7 +2609,7 @@ async function appRoute(req, res) {
     appLog('picked', job.id);
     clearTimeout(job.timer);
     job.timer = setTimeout(() => endJob(job, { error: 'upstream_error', message: 'Antigravity 太久没交答案', text: '' }), APP_ANSWER_MS);
-    return json(res, 200, { request: { id: job.id, prompt: job.prompt, cwd: job.cwd, require_view: job.requireView !== false }, answering: answering + 1 });
+    return json(res, 200, { request: { id: job.id, prompt: job.prompt, cwd: job.cwd, validate: job.validate || 'json' }, answering: answering + 1 });
   }
   if ((op === 'answer' || op === 'fail') && req.method === 'POST') {
     const body = await readBody(req, res);

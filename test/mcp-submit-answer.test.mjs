@@ -196,7 +196,7 @@ function spawnMcpClient(port, home) {
 test('submit_answer rejects text-only answers locally without calling /__app/answer', async () => {
   const h = await createMockHarness();
   try {
-    h.queue.push({ id: 'req-text-only', prompt: '解释一下 HTTP', cwd: h.home, require_view: true });
+    h.queue.push({ id: 'req-text-only', prompt: '解释一下 HTTP', cwd: h.home, validate: 'answer' });
     await h.callTool('next_request');
 
     const rBlocks = await h.callTool('submit_answer', {
@@ -225,7 +225,7 @@ test('submit_answer rejects text-only answers locally without calling /__app/ans
 test('submit_answer rejects SVG missing viewBox, containing <style>/<script>, and unclosed <g>', async () => {
   const h = await createMockHarness();
   try {
-    h.queue.push({ id: 'req-bad-svg', prompt: '画图', cwd: h.home, require_view: true });
+    h.queue.push({ id: 'req-bad-svg', prompt: '画图', cwd: h.home, validate: 'answer' });
     await h.callTool('next_request');
 
     const badSvg =
@@ -253,7 +253,7 @@ test('submit_answer rejects SVG missing viewBox, containing <style>/<script>, an
 test('submit_answer rejects steps[].svg with <foreignObject> or non-SVG strings', async () => {
   const h = await createMockHarness();
   try {
-    h.queue.push({ id: 'req-bad-steps', prompt: '分步画图', cwd: h.home, require_view: true });
+    h.queue.push({ id: 'req-bad-steps', prompt: '分步画图', cwd: h.home, validate: 'answer' });
     await h.callTool('next_request');
 
     const r1 = await h.callTool('submit_answer', {
@@ -285,8 +285,8 @@ test('submit_answer accepts valid SVG with XML prolog and leading comment via bo
   const h = await createMockHarness();
   try {
     h.queue.push(
-      { id: 'req-prolog-blocks', prompt: '画图 1', cwd: h.home, require_view: true },
-      { id: 'req-prolog-text', prompt: '画图 2', cwd: h.home, require_view: true },
+      { id: 'req-prolog-blocks', prompt: '画图 1', cwd: h.home, validate: 'answer' },
+      { id: 'req-prolog-text', prompt: '画图 2', cwd: h.home, validate: 'answer' },
     );
     await h.callTool('next_request');
     await h.callTool('next_request');
@@ -316,8 +316,8 @@ test('submit_answer accepts single-backslash LaTeX JSON via text and string-item
   const h = await createMockHarness();
   try {
     h.queue.push(
-      { id: 'req-latex-text', prompt: '公式 1', cwd: h.home, require_view: true },
-      { id: 'req-latex-blocks', prompt: '公式 2', cwd: h.home, require_view: true },
+      { id: 'req-latex-text', prompt: '公式 1', cwd: h.home, validate: 'answer' },
+      { id: 'req-latex-blocks', prompt: '公式 2', cwd: h.home, validate: 'answer' },
     );
     await h.callTool('next_request');
     await h.callTool('next_request');
@@ -354,7 +354,7 @@ test('submit_answer accepts single-backslash LaTeX JSON via text and string-item
 test('rejected submission leaves APP_QUEUE job waiting and retry with same request_id succeeds', async () => {
   const h = await createMockHarness();
   try {
-    h.queue.push({ id: 'req-retry', prompt: '画图', cwd: h.home, require_view: true });
+    h.queue.push({ id: 'req-retry', prompt: '画图', cwd: h.home, validate: 'answer' });
     await h.callTool('next_request');
 
     // First attempt: invalid (text-only)
@@ -383,15 +383,15 @@ test('rejected submission leaves APP_QUEUE job waiting and retry with same reque
   }
 });
 
-test('next_request with require_view: false allows single text block repair and clears cache after submit', async () => {
+test('next_request with validate: repair allows single text block repair and defaults uncached ids to json', async () => {
   const h = await createMockHarness();
   try {
-    h.queue.push({ id: 'req-repair-1', prompt: '修单个文字块', cwd: h.home, require_view: false });
+    h.queue.push({ id: 'req-repair-1', prompt: '修单个文字块', cwd: h.home, validate: 'repair' });
     const picked = await h.callTool('next_request');
     assert.equal(picked.structuredContent.request.id, 'req-repair-1');
-    assert.equal(picked.structuredContent.request.require_view, false);
+    assert.equal(picked.structuredContent.request.validate, 'repair');
 
-    // Single text block should pass when require_view is false
+    // Single text block should pass when validate is 'repair'
     const r = await h.callTool('submit_answer', {
       request_id: 'req-repair-1',
       blocks: [{ t: 'text', md: '修复后的单个文字块。' }],
@@ -400,20 +400,137 @@ test('next_request with require_view: false allows single text block repair and 
     assert.equal(h.answers.length, 1);
     assert.equal(h.answers[0].id, 'req-repair-1');
 
-    // Cache entry was cleared: submitting text-only with an uncached request_id defaults to requireView: true
+    // Cache entry was cleared: uncached request_id defaults to 'json' mode and reaches /__app/answer (404 gone)
     const rUncached = await h.callTool('submit_answer', {
       request_id: 'req-repair-1',
-      blocks: [{ t: 'text', md: '再次纯文字提交' }],
+      blocks: [{ title: '未缓存的普通 JSON' }],
     });
     assert.equal(rUncached.isError, true);
-    assert.match(rUncached.content[0].text, /view_required/);
-    assert.equal(h.answers.length, 1);
+    assert.match(rUncached.content[0].text, /没人等了/);
+    assert.equal(h.answers.length, 2);
   } finally {
     await h.close();
   }
 });
 
-test('end-to-end with real serve.mjs: /__app/next exposes require_view and MCP blocks bad answers before delivery', async () => {
+test('non-answer phases (open_topic, probe, title, tidy, dream_topic, dream_global) deliver plain JSON to /__app/answer', async () => {
+  const h = await createMockHarness();
+  try {
+    const cases = [
+      {
+        phase: 'open_topic',
+        req: { id: 'req-open-topic', prompt: '开题', cwd: h.home, validate: 'json' },
+        payload: { title: 'TCP 三次握手', scope: '传输层连接建立', brief: '通过状态机与序列号讲解握手过程' },
+        via: 'text',
+      },
+      {
+        phase: 'probe',
+        req: { id: 'req-probe', prompt: '问基础', cwd: h.home, validate: 'json' },
+        payload: { questions: [{ q: '你之前了解过 TCP/IP 吗？', multi: false, options: ['没接触过', '用过 HTTP', '写过 socket'] }] },
+        via: 'blocks',
+      },
+      {
+        phase: 'title',
+        req: { id: 'req-title', prompt: '起标题', cwd: h.home, validate: 'json' },
+        payload: { title: '为什么需要第三次握手？' },
+        via: 'text',
+      },
+      {
+        phase: 'tidy',
+        req: { id: 'req-tidy', prompt: '整理目录', cwd: h.home, validate: 'json' },
+        payload: { chapters: [{ title: '连接建立', items: ['q1', 'q2'] }] },
+        via: 'blocks',
+      },
+      {
+        phase: 'dream_topic',
+        // Missing validate field should default to 'json'
+        req: { id: 'req-dream-topic', prompt: '项目做梦', cwd: h.home },
+        payload: { summary: '已理解握手与挥手', notes: ['补充半连接队列直觉'] },
+        via: 'text',
+      },
+      {
+        phase: 'dream_global',
+        // Unrecognized validate value should default to 'json'
+        req: { id: 'req-dream-global', prompt: '总做梦', cwd: h.home, validate: 'unknown_mode' },
+        payload: { themes: [{ name: '计算机网络', topics: ['tcp-handshake'] }] },
+        via: 'blocks',
+      },
+    ];
+
+    for (const c of cases) {
+      h.queue.push(c.req);
+      const picked = await h.callTool('next_request');
+      assert.equal(picked.structuredContent.request.id, c.req.id);
+
+      const args = c.via === 'blocks'
+        ? { request_id: c.req.id, blocks: [c.payload] }
+        : { request_id: c.req.id, text: JSON.stringify(c.payload) };
+      const res = await h.callTool('submit_answer', args);
+      assert.notEqual(res.isError, true, `expected phase ${c.phase} to succeed, got: ${res.content?.[0]?.text}`);
+    }
+
+    assert.equal(h.answers.length, 6);
+    for (let i = 0; i < cases.length; i++) {
+      assert.equal(h.answers[i].id, cases[i].req.id);
+      assert.deepEqual(JSON.parse(h.answers[i].text.trim()), cases[i].payload);
+    }
+
+    // Invalid JSON in 'json' mode should still be rejected locally without calling /__app/answer
+    h.queue.push({ id: 'req-bad-json', prompt: '开题', cwd: h.home, validate: 'json' });
+    await h.callTool('next_request');
+    const badJson = await h.callTool('submit_answer', {
+      request_id: 'req-bad-json',
+      text: '{"title": "未闭合',
+    });
+    assert.equal(badJson.isError, true);
+    assert.equal(h.answers.length, 6);
+    assert.equal(h.waiting.has('req-bad-json'), true);
+  } finally {
+    await h.close();
+  }
+});
+
+test('submit_answer passes parseable JSON through after 2 local visual-validation rejections', async () => {
+  const h = await createMockHarness();
+  try {
+    h.queue.push({ id: 'req-cap', prompt: '画图讲解', cwd: h.home, validate: 'answer' });
+    await h.callTool('next_request');
+
+    const badVisualBlocks = [{ t: 'text', md: '只有文字，一直没画图。' }];
+
+    // 1st local rejection
+    const r1 = await h.callTool('submit_answer', { request_id: 'req-cap', blocks: badVisualBlocks });
+    assert.equal(r1.isError, true);
+    assert.match(r1.content[0].text, /view_required/);
+    assert.equal(h.answers.length, 0);
+    assert.equal(h.waiting.has('req-cap'), true);
+
+    // 2nd local rejection
+    const r2 = await h.callTool('submit_answer', { request_id: 'req-cap', blocks: badVisualBlocks });
+    assert.equal(r2.isError, true);
+    assert.match(r2.content[0].text, /view_required/);
+    assert.equal(h.answers.length, 0);
+    assert.equal(h.waiting.has('req-cap'), true);
+
+    // Unparseable JSON after 2 rejections must still be rejected
+    const rUnparseable = await h.callTool('submit_answer', { request_id: 'req-cap', text: '{"t":"text","md":"broken' });
+    assert.equal(rUnparseable.isError, true);
+    assert.equal(h.answers.length, 0);
+    assert.equal(h.waiting.has('req-cap'), true);
+
+    // 3rd parseable submission (after 2 local rejections) passes through to /__app/answer for backend repairAnswer
+    const r3 = await h.callTool('submit_answer', { request_id: 'req-cap', blocks: badVisualBlocks });
+    assert.notEqual(r3.isError, true);
+    assert.equal(h.answers.length, 1);
+    assert.equal(h.answers[0].id, 'req-cap');
+    assert.deepEqual(JSON.parse(h.answers[0].text.trim()), badVisualBlocks[0]);
+    assert.equal(h.waiting.has('req-cap'), false);
+  } finally {
+    await h.close();
+  }
+});
+
+test('end-to-end with real serve.mjs: /__app/next exposes validate mode for answer and json phases', async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-mcp-e2e-'));
   const port = await getFreePort();
   const topicDir = path.join(home, 'demo-topic');
@@ -470,7 +587,7 @@ test('end-to-end with real serve.mjs: /__app/next exposes require_view and MCP b
       await new Promise((r) => setTimeout(r, 100));
     }
     assert.ok(req, 'expected serve.mjs to enqueue ask request');
-    assert.equal(req.require_view, true);
+    assert.equal(req.validate, 'answer');
 
     // First submit invalid text-only answer -> rejected locally by mcp-server.mjs
     const badRes = await mcp.callTool('submit_answer', {
@@ -494,6 +611,32 @@ test('end-to-end with real serve.mjs: /__app/next exposes require_view and MCP b
     const sseBody = await askPromise;
     assert.match(sseBody, /请求流向/);
     assert.match(sseBody, /"done":true/);
+
+    // Also verify /api/new (open_topic + probe) enqueues with validate: 'json' and accepts plain JSON
+    const newResp = await fetch(base + '/api/new', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({ q: '学习 TCP 三次握手' }),
+    });
+    assert.equal(newResp.ok, true);
+
+    let jsonReq = null;
+    for (let i = 0; i < 40; i++) {
+      const picked = await mcp.callTool('next_request');
+      if (picked.structuredContent?.request) {
+        jsonReq = picked.structuredContent.request;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(jsonReq, 'expected serve.mjs to enqueue open_topic/probe request');
+    assert.equal(jsonReq.validate, 'json');
+
+    const jsonRes = await mcp.callTool('submit_answer', {
+      request_id: jsonReq.id,
+      text: JSON.stringify({ title: 'TCP 三次握手', scope: '传输层', brief: '讲解握手过程', questions: [{ q: '了解网络吗？', options: ['了解', '不了解'] }] }),
+    });
+    assert.notEqual(jsonRes.isError, true);
   } finally {
     if (mcp) await mcp.close();
     srv.kill('SIGTERM');

@@ -12,7 +12,7 @@ import os from 'node:os';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { validateAnswer, validateBlocks, fixEscapes } from './visual-validator.mjs';
+import { validateBlocks, parseAnswerObjects, fixEscapes } from './visual-validator.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = process.env.VIBE_LEARNING_HOME || path.join(os.homedir(), '.vibe-learning');
@@ -147,12 +147,17 @@ const TOOLS = [
   },
 ];
 const text = (t, structured) => ({ content: [{ type: 'text', text: t }], ...(structured ? { structuredContent: structured } : {}) });
-const requestMeta = new Map(); // request_id -> { requireView: boolean }
+const requestMeta = new Map(); // request_id -> { validate: 'answer' | 'repair' | 'json', rejects: number }
 const MAX_REQUEST_META = 500;
-function rememberRequestMeta(id, requireView) {
+const MAX_LOCAL_REJECTS = 2;
+function normalizeValidateMode(mode) {
+  if (mode === 'answer' || mode === 'repair' || mode === 'json') return mode;
+  return 'json';
+}
+function rememberRequestMeta(id, validate) {
   if (!id) return;
   if (requestMeta.has(id)) requestMeta.delete(id);
-  requestMeta.set(id, { requireView: requireView !== false });
+  requestMeta.set(id, { validate: normalizeValidateMode(validate), rejects: 0 });
   while (requestMeta.size > MAX_REQUEST_META) {
     const oldest = requestMeta.keys().next().value;
     requestMeta.delete(oldest);
@@ -176,9 +181,9 @@ async function callTool(name, args = {}) {
   if (name === 'next_request') {
     const j = await appCall('next');
     if (j.request) {
-      const requireView = j.request.require_view !== false;
-      rememberRequestMeta(j.request.id, requireView);
-      log('next_request picked', j.request.id, j.request.prompt.length + ' 字', 'require_view=' + requireView);
+      const validate = normalizeValidateMode(j.request.validate);
+      rememberRequestMeta(j.request.id, validate);
+      log('next_request picked', j.request.id, j.request.prompt.length + ' 字', 'validate=' + validate);
     }
     return text(j.request ? '有一道题' : '没有题', { request: j.request, answering: j.answering || 0 });
   }
@@ -197,21 +202,36 @@ async function callTool(name, args = {}) {
       return fail(id, 'request_id 要填，blocks 或 text 至少填一个。');
     }
     const meta = requestMeta.get(id);
-    const requireView = meta ? meta.requireView : true;
-    let t = '';
+    const validateMode = meta ? meta.validate : 'json';
+    let objs;
     if (hasBlocks) {
-      // 结构化交回：字符串项先经 fixEscapes 容错解析为对象，再统一过共享视觉校验器
-      const objs = args.blocks.map(parseBlockItem);
+      // 结构化交回：字符串项先经 fixEscapes 容错解析为对象
+      objs = args.blocks.map(parseBlockItem);
       const badAt = objs.findIndex((o) => !o || typeof o !== 'object' || Array.isArray(o));
       if (badAt >= 0) return fail(id, 'blocks 第 ' + (badAt + 1) + ' 项不是 JSON 对象（数组也不行）。每一项都要是对象，请改好后整份重交。');
-      const v = validateBlocks(objs, { requireView });
-      if (!v.ok) return fail(id, formatValidationError(v, { fromText: false }));
-      t = objs.map((o) => JSON.stringify(o)).join('\n') + '\n';
     } else {
-      const v = validateAnswer(rawText, { requireView });
-      if (!v.ok) return fail(id, formatValidationError(v, { fromText: true }));
-      t = v.objs.map((o) => JSON.stringify(o)).join('\n') + '\n';
+      const parsed = parseAnswerObjects(rawText);
+      if (!parsed.ok) {
+        const msg = validateMode === 'json'
+          ? parsed.error + '。请修正 JSON 格式后重交（推荐改用 blocks 参数，每个对象一项，无需手工转义）。'
+          : formatValidationError({ gates: { json_format: false }, errors: parsed.errors }, { fromText: true });
+        return fail(id, msg);
+      }
+      objs = parsed.objs;
     }
+    if (validateMode === 'answer' || validateMode === 'repair') {
+      const requireView = validateMode === 'answer';
+      const v = validateBlocks(objs, { requireView });
+      if (!v.ok) {
+        const rejects = meta ? meta.rejects : 0;
+        if (rejects < MAX_LOCAL_REJECTS) {
+          if (meta) meta.rejects = rejects + 1;
+          return fail(id, formatValidationError(v, { fromText: !hasBlocks }));
+        }
+        log('submit_answer passthrough after', rejects, 'local rejects', id);
+      }
+    }
+    const t = objs.map((o) => JSON.stringify(o)).join('\n') + '\n';
     let r;
     try { r = await appCall('answer', { id, text: t }); } catch (e) {
       if (e.message === 'gone') requestMeta.delete(id);
