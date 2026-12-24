@@ -404,9 +404,23 @@ try {
     getSelection().addRange(r);
     document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
   })()`);
-  await sleep(150);
+  for (let i = 0; i < 50; i++) {
+    const ready = await ev(`Boolean(document.querySelector('#selbar:not([hidden]) [data-sb="mark"]'))`);
+    if (ready) break;
+    await sleep(100);
+  }
   await ev(`document.querySelector('#selbar [data-sb="mark"]').click()`);
-  await sleep(800);
+  for (let i = 0; i < 50; i++) {
+    await sleep(100);
+    const done = await ev(`(() => {
+      const put = window.__NET.filter(x => x.method === 'PUT' && x.url.includes('api/doc')).length;
+      const doc = window.__NET.filter(x => x.method === 'GET' && x.url.includes('api/doc')).length;
+      const marks = document.querySelectorAll('#main .qa[data-qa="qa-000"] mark.hl').length;
+      return put >= 1 && doc >= 1 && marks >= 1;
+    })()`);
+    if (done) break;
+  }
+  await sleep(150);
 
   const editStats = await ev(`(() => {
     const col = window.__NET.filter(x => x.method === 'GET' && x.url.includes('api/col'));
@@ -470,13 +484,23 @@ try {
     anchor: { qa: 'qa-note-1', start: 0, end: 3, text: '备注里' },
     blocks: [{ t: 'text', md: '初始二层备注' }],
   }, null, 2) + '\n');
-  await sleep(2500);
+  for (let i = 0; i < 30; i++) {
+    await sleep(200);
+    const c = await ev('window.__NET.filter(x => x.method === "GET" && x.url.includes("api/doc")).length');
+    if (c >= 1) break;
+  }
+  await sleep(150);
   // 再就地更新这条非当前页的 QA
   await ev(`(() => { window.__NET = []; window.__STREAM_CHILD = document.getElementById('main'); document.querySelector('#main .qa[data-qa="qa-005"]').__survived = 'yes2'; })()`);
   const off2 = JSON.parse(fs.readFileSync(off2Path, 'utf8'));
   off2.blocks[0].md = '已更新的二层备注';
   fs.writeFileSync(off2Path, JSON.stringify(off2, null, 2) + '\n');
-  await sleep(2500);
+  for (let i = 0; i < 30; i++) {
+    await sleep(200);
+    const c = await ev('window.__NET.filter(x => x.method === "GET" && x.url.includes("api/doc")).length');
+    if (c >= 1) break;
+  }
+  await sleep(150);
   const extOffPage = await ev(`({
     colCount: window.__NET.filter(x => x.method === 'GET' && x.url.includes('api/col')).length,
     docCount: window.__NET.filter(x => x.method === 'GET' && x.url.includes('api/doc')).length,

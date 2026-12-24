@@ -179,7 +179,9 @@ fsp.readFile = function (p, ...args) {
   return origReadFile.call(this, p, ...args);
 };
 process.on('SIGUSR2', () => {
-  fs.writeFileSync(REPORT, JSON.stringify(stats));
+  const tmpReport = REPORT + '.tmp.' + process.pid;
+  fs.writeFileSync(tmpReport, JSON.stringify(stats));
+  fs.renameSync(tmpReport, REPORT);
   stats = { syncWorkspaceCalls: [], asyncReads: {} };
 });
 `);
