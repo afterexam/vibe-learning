@@ -448,6 +448,84 @@ test('Gate 8 calibration: a CJK paragraph dumped into one data-say page fails on
   assert.equal(validateSvgMarkup(fixed, { steps }).ok, true);
 });
 
+test('Highlight token pairing: rejects omitted fill or --ink/--ink-2/--ink-3 over --marker/--accent rects and accepts proper ink, stroke-only, and nested normal rects', () => {
+  // 1. fill:var(--marker) + omitted fill -> rejected with --marker-ink guidance
+  const markerOmitted =
+    '<svg viewBox="0 0 400 140">' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--marker)"/>' +
+    '<text x="120" y="66" text-anchor="middle" font-size="15">高亮节点</text>' +
+    '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const r1 = validateSvgMarkup(markerOmitted);
+  assert.equal(r1.ok, false);
+  assert.equal(r1.metrics.highlightInkMismatches, 1);
+  assert.ok(r1.errors.some((e) => e.includes('var(--marker)') && e.includes('var(--marker-ink)')), r1.errors.join('; '));
+
+  // 2. fill:var(--marker) + style="fill:var(--ink)" -> rejected
+  const markerInk =
+    '<svg viewBox="0 0 400 140">' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--marker);stroke:var(--r-causes)"/>' +
+    '<text x="120" y="66" text-anchor="middle" style="fill:var(--ink)">数据库</text>' +
+    '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const r2 = validateSvgMarkup(markerInk);
+  assert.equal(r2.ok, false);
+  assert.equal(r2.metrics.highlightInkMismatches, 1);
+  assert.ok(r2.errors.some((e) => e.includes('var(--ink)') && e.includes('var(--marker-ink)')), r2.errors.join('; '));
+
+  // 3. fill="var(--accent)" attribute + omitted fill / var(--ink-2) / var(--ink-3) -> rejected with --accent-ink guidance
+  const accentBad =
+    '<svg viewBox="0 0 460 140">' +
+    '<rect x="20" y="30" width="120" height="60" rx="8" fill="var(--accent)"/>' +
+    '<text x="80" y="66" text-anchor="middle">主色一</text>' +
+    '<rect x="170" y="30" width="120" height="60" rx="8" style="fill:var(--accent)"/>' +
+    '<text x="230" y="66" text-anchor="middle" fill="var(--ink-2)">主色二</text>' +
+    '<rect x="320" y="30" width="120" height="60" rx="8" style="fill:var(--accent)"/>' +
+    '<text x="380" y="66" text-anchor="middle" style="fill:var(--ink-3)">主色三</text>' +
+    '<line x1="140" y1="60" x2="170" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const r3 = validateSvgMarkup(accentBad);
+  assert.equal(r3.ok, false);
+  assert.equal(r3.metrics.highlightInkMismatches, 3);
+  assert.ok(r3.errors.every((e) => e.includes('var(--accent)') && e.includes('var(--accent-ink)')), r3.errors.join('; '));
+
+  // 4. Proper pairing: --marker + --marker-ink and --accent + --accent-ink pass
+  const properSvg =
+    '<svg viewBox="0 0 460 140">' +
+    '<rect x="20" y="30" width="160" height="60" rx="8" style="fill:var(--marker);stroke:var(--r-causes)"/>' +
+    '<text x="100" y="66" text-anchor="middle" style="fill:var(--marker-ink)">数据库</text>' +
+    '<line x1="180" y1="60" x2="260" y2="60" style="stroke:var(--ink-2)"/>' +
+    '<rect x="260" y="30" width="160" height="60" rx="8" fill="var(--accent)"/>' +
+    '<text x="340" y="66" text-anchor="middle" fill="var(--accent-ink)">核心节点</text>' +
+    '</svg>';
+  const r4 = validateSvgMarkup(properSvg);
+  assert.equal(r4.ok, true, `Expected proper highlight pairing to pass, got: ${r4.errors.join('; ')}`);
+  assert.equal(r4.metrics.highlightInkMismatches, 0);
+
+  // 5. Stroke-only highlight box (fill:none;stroke:var(--marker)) must NOT trigger false positive
+  const strokeOnly =
+    '<svg viewBox="0 0 400 140">' +
+    '<rect x="34" y="24" width="172" height="72" rx="10" style="fill:none;stroke:var(--marker);stroke-width:4"/>' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="120" y="66" text-anchor="middle" style="fill:var(--ink)">描边高亮</text>' +
+    '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const r5 = validateSvgMarkup(strokeOnly);
+  assert.equal(r5.ok, true, `Expected stroke-only highlight to pass, got: ${r5.errors.join('; ')}`);
+  assert.equal(r5.metrics.highlightInkMismatches, 0);
+
+  // 6. Nested normal inner rect inside a solid --marker container must NOT trigger false positive
+  const nestedNormal =
+    '<svg viewBox="0 0 400 160">' +
+    '<rect x="20" y="20" width="360" height="120" rx="10" style="fill:var(--marker)"/>' +
+    '<rect x="40" y="50" width="320" height="70" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>' +
+    '<text x="200" y="90" text-anchor="middle" style="fill:var(--ink)">普通子框文字</text>' +
+    '</svg>';
+  const r6 = validateSvgMarkup(nestedNormal);
+  assert.equal(r6.ok, true, `Expected nested normal inner rect to pass, got: ${r6.errors.join('; ')}`);
+  assert.equal(r6.metrics.highlightInkMismatches, 0);
+});
+
 test('buildRepairPrompt includes actionable guidance for removing card grids, shortening labels, and adding structural encoding', () => {
   const prompt = buildRepairPrompt(
     '原始提示词',
@@ -462,6 +540,8 @@ test('buildRepairPrompt includes actionable guidance for removing card grids, sh
   assert.ok(prompt.includes('line/polyline/path'));
   assert.ok(prompt.includes('circle/ellipse/polygon'));
   assert.ok(prompt.includes('嵌套'));
+  assert.ok(prompt.includes('var(--marker-ink)'));
+  assert.ok(prompt.includes('var(--accent-ink)'));
 });
 
 test('render.mjs checkTopic uses shared validator for SVG warnings without breaking existing checks', () => {

@@ -1,11 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+    srv.on('error', reject);
+  });
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -138,8 +150,7 @@ test('headless Chrome E2E: DOM stability, step preservation, mid-stream renderSt
   ].find((p) => fs.existsSync(p));
   assert(CHROME, 'Chrome binary required for E2E test');
 
-  const PORT = 4295;
-  const CDP_PORT = 9348;
+  const PORT = await getFreePort();
   const BASE = `http://127.0.0.1:${PORT}`;
   const SLUG = 'stream-test';
   const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-stream-e2e-'));
@@ -247,21 +258,70 @@ process.stdin.on('end', async () => {
       await sleep(100);
     }
 
+    const CDP_PORT = await getFreePort();
     chromeProc = spawn(CHROME, [
-      '--headless=new', '--no-sandbox', '--disable-gpu',
+      '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
       `--remote-debugging-port=${CDP_PORT}`,
       `--user-data-dir=${CHROME_PROF}`,
       '--window-size=1280,900',
       'about:blank',
-    ], { stdio: 'ignore' });
+    ], { stdio: ['ignore', 'ignore', 'pipe'] });
 
-    let tabs;
-    for (let i = 0; i < 50; i++) {
-      try { tabs = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json`)).json(); if (tabs.length) break; } catch {}
-      await sleep(150);
+    let chromeStderr = '';
+    chromeProc.stderr?.on('data', (chunk) => {
+      chromeStderr = (chromeStderr + chunk.toString('utf8')).slice(-8192);
+    });
+    let chromeExit = null;
+    chromeProc.once('exit', (code, signal) => {
+      chromeExit = { code, signal };
+    });
+    let chromeSpawnErr = null;
+    chromeProc.once('error', (err) => {
+      chromeSpawnErr = err;
+    });
+
+    const cdpTimeoutMs = 30000;
+    const cdpDeadline = Date.now() + cdpTimeoutMs;
+    let wsUrl = null;
+    let lastCdpErr = '';
+    while (Date.now() < cdpDeadline) {
+      if (chromeSpawnErr) {
+        throw new Error(`Chrome failed to spawn (cdpPort=${CDP_PORT}): ${chromeSpawnErr.message}\nstderr:\n${chromeStderr.trim() || '(empty)'}`);
+      }
+      if (chromeExit) {
+        throw new Error(`Chrome exited before CDP was ready (cdpPort=${CDP_PORT}, code=${chromeExit.code}, signal=${chromeExit.signal})\nstderr:\n${chromeStderr.trim() || '(empty)'}`);
+      }
+      try {
+        const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json`, { signal: AbortSignal.timeout(2000) });
+        if (res.ok) {
+          const tabs = await res.json();
+          const page = Array.isArray(tabs)
+            ? tabs.find((t) => t && t.type === 'page' && typeof t.webSocketDebuggerUrl === 'string' && t.webSocketDebuggerUrl)
+            : null;
+          if (page) {
+            wsUrl = page.webSocketDebuggerUrl;
+            break;
+          }
+          lastCdpErr = `no page target with webSocketDebuggerUrl in /json: ${JSON.stringify(tabs).slice(0, 300)}`;
+        } else {
+          lastCdpErr = `HTTP ${res.status}`;
+        }
+      } catch (err) {
+        lastCdpErr = err?.message || String(err);
+      }
+      await sleep(200);
     }
-    ws = new WebSocket(tabs.find((t) => t.type === 'page').webSocketDebuggerUrl);
-    await new Promise((r) => ws.addEventListener('open', r));
+    if (!wsUrl) {
+      const exitInfo = chromeExit ? `code=${chromeExit.code}, signal=${chromeExit.signal}` : 'running';
+      throw new Error(
+        `Timed out waiting for Chrome CDP (${cdpTimeoutMs}ms, cdpPort=${CDP_PORT}, chrome=${exitInfo}, lastError=${lastCdpErr})\nstderr:\n${chromeStderr.trim() || '(empty)'}`
+      );
+    }
+    ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve, { once: true });
+      ws.addEventListener('error', (err) => reject(new Error(`CDP WebSocket error: ${err?.message || err}`)), { once: true });
+    });
     let cid = 0;
     const pend = new Map();
     ws.addEventListener('message', (m) => {
