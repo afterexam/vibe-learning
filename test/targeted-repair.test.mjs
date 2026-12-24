@@ -9,7 +9,7 @@ import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { repairAnswer, scanAnswer, buildBlockRepairPrompt, buildMissingViewPrompt } from '../answer-repair.mjs';
+import { repairAnswer, scanAnswer, buildBlockRepairPrompt, buildMissingViewPrompt, inferExpectedBlockType } from '../answer-repair.mjs';
 import { validateAnswer, telemetryFilePath } from '../visual-validator.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -145,6 +145,131 @@ test('prompt builders are Chinese, single-block and bounded', () => {
   assert.ok(p.includes('只输出一行 JSON'));
   const m = buildMissingViewPrompt({ question: '问', answerText: 'x'.repeat(10000) });
   assert.ok(m.length < 6000, String(m.length));
+  assert.ok(m.includes("viewBox='0 0 720 240'"), 'default widescreen viewBox kept when context omitted');
+});
+
+test('context-aware prompt builders: card/anchor/retell/brief injected and bounded, no 720x240 or steps split in card mode', () => {
+  const ctx = { card: true, anchor: { text: 'cwnd' }, retell: { qa: 'q1' }, brief: '画面约定：用水管流量比喻拥塞窗口' };
+  const m = buildMissingViewPrompt({ question: '这是什么意思？', answerText: 'cwnd 表示拥塞窗口。', context: ctx });
+  assert.ok(m.includes("viewBox='0 0 300 180'"), 'missing view prompt uses 300x180 in card mode');
+  assert.ok(m.includes('高度不超过 200'), 'missing view prompt enforces height <= 200');
+  assert.ok(m.includes('元素不超过 4 样'), 'missing view prompt enforces <= 4 elements');
+  assert.ok(m.includes('禁用') && m.includes('steps'), 'missing view prompt disables steps');
+  assert.ok(!m.includes("viewBox='0 0 720 240'"), 'missing view prompt removes 720x240');
+  assert.ok(!m.includes('元素多于 4 个时用 kind "steps"'), 'missing view prompt removes steps splitting suggestion');
+  assert.ok(m.includes('cwnd'), 'anchor text injected');
+  assert.ok(m.includes('双图模型对比'), 'retell guidance injected');
+  assert.ok(m.includes('画面约定：用水管流量比喻拥塞窗口'), 'brief injected');
+
+  const b = buildBlockRepairPrompt({ question: '这是什么意思？', blockRaw: '{"t":"view","kind":"draw","svg":"<svg>"}', errors: ['缺少 viewBox'], context: ctx });
+  assert.ok(b.includes("viewBox='0 0 300 180'"), 'block repair prompt uses 300x180 in card mode');
+  assert.ok(b.includes('禁用') && b.includes('steps'), 'block repair prompt disables steps');
+  assert.ok(!b.includes("viewBox='0 0 720 240'"), 'block repair prompt has no 720x240');
+  assert.ok(b.includes('cwnd'), 'block repair prompt injects anchor');
+  assert.ok(b.includes('双图模型对比'), 'block repair prompt injects retell');
+  assert.ok(b.includes('画面约定：用水管流量比喻拥塞窗口'), 'block repair prompt injects brief');
+
+  // 严格长度预算：即使所有字段超长，Prompt 仍控制在 6000 字符以内
+  const hugeCtx = { card: true, anchor: { text: 'a'.repeat(2000) }, retell: { qa: 'q1' }, brief: 'b'.repeat(4000) };
+  const mHuge = buildMissingViewPrompt({ question: 'q'.repeat(3000), answerText: 'x'.repeat(10000), context: hugeCtx });
+  assert.ok(mHuge.length < 6000, 'bounded missing prompt with huge context: ' + mHuge.length);
+  const bHuge = buildBlockRepairPrompt({ question: 'q'.repeat(3000), before: 'c'.repeat(2000), after: 'd'.repeat(2000), blockRaw: '{}', errors: ['错'], context: hugeCtx });
+  assert.ok(bHuge.length < 6000, 'bounded block repair prompt with huge context: ' + bHuge.length);
+});
+
+test('inferExpectedBlockType identifies view/text/saved/fold prefixes and rejects unknown types', () => {
+  assert.equal(inferExpectedBlockType('{"t":"view","kind":"draw","svg":"<svg'), 'view');
+  assert.equal(inferExpectedBlockType(' { "t" : "text" , "md" : "未写完'), 'text');
+  assert.equal(inferExpectedBlockType('{"t":"saved","path":"files/a.md"'), 'saved');
+  assert.equal(inferExpectedBlockType('{"t":"fold","title":"自测"'), 'fold');
+  assert.equal(inferExpectedBlockType('{"kind":"draw","svg":"<svg viewBox='), 'view');
+  assert.equal(inferExpectedBlockType('{"t":"foo","bar":123'), null);
+});
+
+test('truncated view block rejects text downgrade and unknown block types (repaired=0, dropped=1)', async () => {
+  const truncatedView = '{"t":"view","kind":"draw","title":"拥塞控制","svg":"<svg viewBox=\'0 0 720 220\'><rect x=\'10\'';
+  const text = JSON.stringify(TEXT1) + '\n' + truncatedView;
+
+  // 模型返回纯文字块试图静默降级
+  const rText = await repairAnswer({
+    text,
+    question: '什么是 cwnd？',
+    run: async () => ({ text: JSON.stringify({ t: 'text', md: '用纯文字替代被截断的图' }) }),
+  });
+  assert.equal(rText.calls, 2);
+  assert.equal(rText.repaired, 0, 'text downgrade must not count as repaired');
+  assert.equal(rText.bestEffort, 0, 'text downgrade must not count as bestEffort');
+  assert.equal(rText.dropped, 1, 'unrepaired truncated view must be dropped');
+  assert.equal(rText.validation.ok, false);
+  assert.ok(!rText.text.includes('用纯文字替代被截断的图'), 'downgraded text must not be spliced into output');
+  assert.deepEqual(scanAnswer(rText.text).slots.map((s) => s.obj), [TEXT1]);
+
+  // 模型返回未知块类型 {"t":"foo","bar":123}
+  const rFoo = await repairAnswer({
+    text,
+    question: '什么是 cwnd？',
+    run: async () => ({ text: JSON.stringify({ t: 'foo', bar: 123 }) }),
+  });
+  assert.equal(rFoo.calls, 2);
+  assert.equal(rFoo.repaired, 0, 'unknown block must not count as repaired');
+  assert.equal(rFoo.bestEffort, 0);
+  assert.equal(rFoo.dropped, 1);
+  assert.equal(rFoo.validation.ok, false);
+  assert.ok(!rFoo.text.includes('"foo"'), 'unknown block must not be spliced into output');
+
+  // 模型返回合法 view 块时正常修复成功
+  const rOk = await repairAnswer({
+    text,
+    question: '什么是 cwnd？',
+    run: async () => ({ text: JSON.stringify(GOOD_VIEW) }),
+  });
+  assert.equal(rOk.calls, 1);
+  assert.equal(rOk.repaired, 1);
+  assert.equal(rOk.dropped, 0);
+  assert.equal(rOk.validation.ok, true);
+  assert.deepEqual(scanAnswer(rOk.text).slots.map((s) => s.obj), [TEXT1, GOOD_VIEW]);
+});
+
+test('non-view unparsed block enforces block type whitelist and required fields', async () => {
+  const brokenOther = '{"t":"text","md":"截断的补充说明';
+  const text = L(TEXT1, GOOD_VIEW) + '\n' + brokenOther;
+
+  // 拒绝未知块类型 {"t":"foo"}
+  const rFoo = await repairAnswer({ text, run: async () => ({ text: JSON.stringify({ t: 'foo', md: 'x' }) }) });
+  assert.equal(rFoo.repaired, 0);
+  assert.equal(rFoo.bestEffort, 0);
+  assert.equal(rFoo.dropped, 1);
+  assert.ok(!rFoo.text.includes('"foo"'));
+
+  // 拒绝缺少 md 的 text 块和缺少 path 的 saved 块
+  const rEmptyText = await repairAnswer({ text, run: async () => ({ text: JSON.stringify({ t: 'text', md: '   ' }) }) });
+  assert.equal(rEmptyText.repaired, 0);
+  assert.equal(rEmptyText.dropped, 1);
+
+  const rBadSaved = await repairAnswer({ text, run: async () => ({ text: JSON.stringify({ t: 'saved', note: '无路径' }) }) });
+  assert.equal(rBadSaved.repaired, 0);
+  assert.equal(rBadSaved.dropped, 1);
+
+  // 合法 text 块通过
+  const rGoodText = await repairAnswer({ text, run: async () => ({ text: JSON.stringify({ t: 'text', md: '补充说明已写完整。' }) }) });
+  assert.equal(rGoodText.repaired, 1);
+  assert.equal(rGoodText.dropped, 0);
+  assert.equal(rGoodText.validation.ok, true);
+});
+
+test('truncated text block with no other view triggers both text repair and missing view insertion', async () => {
+  const text = JSON.stringify(TEXT1) + '\n{"t":"text","md":"未写完的第二段';
+  const r = await repairAnswer({
+    text,
+    question: '为什么网页转圈？',
+    run: async (prompt, meta) => {
+      if (meta.target === 'missing') return { text: JSON.stringify(GOOD_VIEW) };
+      return { text: JSON.stringify(TEXT2) };
+    },
+  });
+  assert.equal(r.validation.ok, true, r.validation.errors.join('; '));
+  assert.equal(r.inserted, 1);
+  assert.deepEqual(scanAnswer(r.text).slots.map((s) => s.obj), [TEXT1, GOOD_VIEW, TEXT2]);
 });
 
 // ---------------------------------------------------------------------------
@@ -160,7 +285,7 @@ function getFreePort() {
 }
 
 // outs：第 n 次调用回什么（超出的用最后一个）
-async function startServer(t, outs) {
+async function startServer(t, outs, topicOverride = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-targeted-repair-'));
   const fakeHome = path.join(tmp, 'home');
   const vlHome = path.join(fakeHome, '.vibe-learning');
@@ -169,7 +294,7 @@ async function startServer(t, outs) {
   fs.mkdirSync(binDir, { recursive: true });
   const topicDir = path.join(vlHome, 'test-topic');
   fs.mkdirSync(path.join(topicDir, 'data', 'qa'), { recursive: true });
-  fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({ slug: 'test-topic', title: '测试主题', learner: '初学者', scope: '测试', brief: '底稿', starters: ['问'] }));
+  fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({ slug: 'test-topic', title: '测试主题', learner: '初学者', scope: '测试', brief: '底稿', starters: ['问'], ...topicOverride }));
   const stub = `#!/usr/bin/env node
 const fs = require('node:fs');
 const OUTS = ${JSON.stringify(outs)};
@@ -208,11 +333,11 @@ process.stdin.on('end', () => {
   return { base, topicDir, state };
 }
 
-async function ask(h, id, q) {
+async function ask(h, id, q, extraQa = {}) {
   const res = await fetch(`${h.base}/test-topic/api/ask`, {
     method: 'POST',
     headers: { Origin: h.base, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ turns: [{ role: 'user', content: '【整段回答格式说明 MARKER-BASE-PROMPT】\n' + q }], qa: { id, q, at: 'Thu 2026-01-01 8:00 AM CST (UTC+08:00)' } }),
+    body: JSON.stringify({ turns: [{ role: 'user', content: '【整段回答格式说明 MARKER-BASE-PROMPT】\n' + q }], qa: { id, q, at: 'Thu 2026-01-01 8:00 AM CST (UTC+08:00)', ...extraQa } }),
   });
   assert.equal(res.status, 200);
   return (await res.text()).split('\n').filter(Boolean).map((l) => JSON.parse(l));
@@ -274,4 +399,50 @@ test('api/ask: missing diagram — one extra view inserted, no re-answer', async
   assert.equal(st.calls, 2);
   assert.ok(st.prompts[1].includes('补画一张图'));
   assert.ok(!st.prompts[1].includes('MARKER-BASE-PROMPT'));
+});
+
+test('api/ask: sidebar card + anchor + retell + brief propagated end-to-end into repair prompt', async (t) => {
+  const first = L(TEXT1, TEXT2);
+  const narrowView = {
+    t: 'view',
+    kind: 'draw',
+    title: 'cwnd 窄卡图',
+    alt: '300px 窄卡示意图',
+    svg: "<svg viewBox='0 0 300 180'><rect x='20' y='50' width='90' height='60' rx='8' style='fill:var(--accent-soft);stroke:var(--accent)'/><text x='65' y='85' text-anchor='middle' font-size='14'>cwnd</text><line x1='110' y1='80' x2='190' y2='80' style='stroke:var(--accent);stroke-width:2'/><circle cx='220' cy='80' r='26' style='fill:var(--sheet);stroke:var(--ink-3)'/><text x='220' y='85' text-anchor='middle' font-size='14'>发送</text></svg>",
+  };
+  const h = await startServer(t, [first, JSON.stringify(narrowView)], { brief: '画面约定：用水管流量比喻 cwnd' });
+  const lines = await ask(h, 'qa-tr-card', '这是啥？', {
+    card: true,
+    thread: 'th-card-1',
+    anchor: { qa: 'q0', start: 0, end: 4, text: 'cwnd' },
+    retell: { qa: 'q0' },
+  });
+  const end = lines[lines.length - 1];
+  assert.equal(end.done, true);
+  assert.equal(end.insertedBlocks, 1);
+  const st = h.state();
+  assert.equal(st.calls, 2);
+  const repairPrompt = st.prompts[1];
+  assert.ok(repairPrompt.includes("viewBox='0 0 300 180'"), 'repair prompt uses 300x180');
+  assert.ok(!repairPrompt.includes("viewBox='0 0 720 240'"), 'repair prompt omits 720x240');
+  assert.ok(repairPrompt.includes('禁用') && repairPrompt.includes('steps'), 'repair prompt disables steps');
+  assert.ok(repairPrompt.includes('cwnd'), 'repair prompt carries anchor text');
+  assert.ok(repairPrompt.includes('双图模型对比'), 'repair prompt carries retell guidance');
+  assert.ok(repairPrompt.includes('画面约定：用水管流量比喻 cwnd'), 'repair prompt carries topic brief');
+});
+
+test('api/ask: truncated view block cannot silently downgrade to text or unknown block', async (t) => {
+  const first = JSON.stringify(TEXT1) + '\n{"t":"view","kind":"draw","title":"被截断的图","svg":"<svg viewBox=\'0 0 720 220\'';
+  const h = await startServer(t, [first, JSON.stringify({ t: 'text', md: '降级纯文字' })]);
+  const lines = await ask(h, 'qa-tr-trunc', '解释 TCP 拥塞控制');
+  const end = lines[lines.length - 1];
+  assert.equal(end.done, true);
+  assert.equal(end.repairedBlocks, 0, 'text downgrade must not be counted as repaired');
+  assert.equal(end.droppedBlocks, 1, 'truncated view block must be dropped');
+  assert.ok(!end.text.includes('降级纯文字'), 'downgraded text must not appear in final answer');
+  const tel = fs.readFileSync(telemetryFilePath(h.topicDir), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(tel.length, 1);
+  assert.equal(tel[0].ok, false);
+  assert.equal(tel[0].repairedBlocks, 0);
+  assert.equal(tel[0].droppedBlocks, 1);
 });

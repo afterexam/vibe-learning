@@ -1969,7 +1969,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const r = await S.sample([{ role: 'user', content: buildPrompt(question, t, p.card, p.near) }], {
         signal: p.ctl.signal,
         images: p.images,
-        qa: { id: p.qid, at: p.at, q: p.q, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, images: p.images, fnames: p.fnames },
+        qa: { id: p.qid, at: p.at, q: p.q, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, card: p.card || undefined, images: p.images, fnames: p.fnames },
         onText: ({ text }) => {
           p.text = text;
           p.status = ''; // 查完资料开始写了
