@@ -804,7 +804,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const FILE_MAX = 20 << 20;
   const UP_RE = /^up-[0-9a-f]{24}\.(png|jpg|webp|gif|pdf|docx|xlsx|pptx|doc|xls|ppt|zip|tar\.gz|tgz|7z|txt|md|csv|json|py|ipynb|js|ts|java|c|cpp|h|go|rs|sh|tex)$/;
   const IMG_RE = /^up-[0-9a-f]{24}\.(png|jpg|webp|gif)$/;
-  function closeAskModes() { $('ask-modes').classList.remove('open'); $('ask-modes-menu').hidden = true; $('ask-modes-btn').setAttribute('aria-expanded', 'false'); }
+  function closeAskModes(opts) {
+    if ($('ask-modes-menu').hidden && !$('ask-modes').classList.contains('open')) return;
+    $('ask-modes').classList.remove('open');
+    $('ask-modes-menu').hidden = true;
+    $('ask-modes-btn').setAttribute('aria-expanded', 'false');
+    if (window.VLOverlay) window.VLOverlay.closeMenu($('ask-modes-menu'), opts);
+  }
   function setAskMode(m) {
     askMode = ['fast', 'balanced'].includes(m) || (m === 'custom' && hasCustom()) ? m : 'deep';
     try { localStorage.setItem('vl-mode', askMode); } catch { /* 隐私模式下写不进 */ }
@@ -3536,7 +3542,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         button: $('btn-motion'),
         root: document,
         onChange(paused) {
-          if (paused) document.querySelectorAll('.st.playing').forEach(stopPlay);
+          if (paused) {
+            document.querySelectorAll('.st.playing').forEach(stopPlay);
+          } else {
+            document.querySelectorAll('.st').forEach((st) => {
+              const k = stepOf(st);
+              if (k >= 0) setStep(st, k, true);
+            });
+          }
         },
       })
     : null;
@@ -3787,11 +3800,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         }
       }
     });
-    // pulse 动效：当前激活步触发脉冲强调
+    // pulse 动效：当前激活步触发脉冲强调（暂停动效时不激活）
     st.querySelectorAll('.st-pic [data-anim="pulse"], .st-pic [data-motion="pulse"]').forEach((el) => {
       const off = el.classList.contains('st-off');
       const sm = parseStepRange(el.getAttribute('data-step'));
-      const active = !off && (!sm || k + 1 === +sm[1]);
+      const active = !reducedMotion() && !off && (!sm || k + 1 === +sm[1]);
       el.classList.toggle('st-pulse-on', active);
     });
     const stepSvgs = [...st.querySelectorAll('.st-pic .dw > svg, .st-frame.on .dw > svg')];
@@ -4143,21 +4156,32 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   $('ask-input').addEventListener('input', autosize);
   $('ask-modes-btn').addEventListener('click', (e) => {
     e.stopPropagation();
-    const open = $('ask-modes').classList.toggle('open');
-    $('ask-modes-menu').hidden = !open;
-    $('ask-modes-btn').setAttribute('aria-expanded', open ? 'true' : 'false');
+    const open = !$('ask-modes').classList.contains('open');
+    if (!open) { closeAskModes(); return; }
+    $('ask-modes').classList.add('open');
+    $('ask-modes-menu').hidden = false;
+    $('ask-modes-btn').setAttribute('aria-expanded', 'true');
+    if (window.VLOverlay) {
+      window.VLOverlay.openMenu($('ask-modes-menu'), {
+        trigger: $('ask-modes-btn'),
+        itemSelector: '.modesel-opt:not([hidden])',
+        activeSelector: '.modesel-opt.on:not([hidden])',
+        onClose: () => closeAskModes(),
+      });
+    }
   });
   $('ask-modes-menu').addEventListener('click', (e) => {
     const b = e.target.closest('.modesel-opt');
     if (!b) return;
-    closeAskModes();
     if (b.dataset.act === 'custom-setup') {
+      closeAskModes({ restoreFocus: false });
       VLC.openSettings((c) => setAskMode(c ? 'custom' : askMode === 'custom' ? 'deep' : askMode), { trigger: $('ask-modes-btn') });
       return;
     }
+    closeAskModes();
     setAskMode(b.dataset.mode);
   });
-  document.addEventListener('click', (e) => { if (!e.target.closest('#ask-modes')) closeAskModes(); });
+  document.addEventListener('click', (e) => { if (!e.target.closest('#ask-modes')) closeAskModes({ restoreFocus: false }); });
   // ---------- 附图 ----------
   const IMG_MAX = 10;
   function renderImgs() {

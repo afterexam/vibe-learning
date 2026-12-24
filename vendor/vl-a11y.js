@@ -208,7 +208,6 @@
         target.querySelectorAll(PULSE_SEL).forEach((el) => {
           if (el.closest('.st-pic')) {
             if (paused) el.classList.remove('st-pulse-on');
-            else if (!el.classList.contains('st-off')) el.classList.add('st-pulse-on');
           } else if (el.closest('.dw')) {
             el.classList.toggle('st-pulse-on', !paused);
           }
@@ -221,8 +220,10 @@
     function setPaused(nextPaused, setOpts) {
       const prev = isPaused();
       const val = !!nextPaused;
-      userPref = val;
-      if (!setOpts || setOpts.persist !== false) writePref(val);
+      // 恢复到与系统偏好一致的状态时删除本地覆盖，避免后续开启系统「减少动态」被旧的 '0' 覆盖
+      const nextPref = val === systemReduced ? null : val;
+      userPref = nextPref;
+      if (!setOpts || setOpts.persist !== false) writePref(nextPref);
       sync(root || document);
       const cur = isPaused();
       if (prev !== cur && onChange) {
@@ -245,8 +246,8 @@
     const onRmChange = (e) => {
       const prev = isPaused();
       systemReduced = !!(e ? e.matches : (rmq && rmq.matches));
-      // 系统开启减少动态时强制暂停（用户随后仍可点击按钮恢复）
-      if (systemReduced && userPref === false) {
+      // 系统切换减少动态时清除旧的「强制播放」覆盖，保证系统开启减少动态立即生效且不残留 '0'
+      if (userPref === false) {
         userPref = null;
         writePref(null);
       }
@@ -302,6 +303,7 @@
   let hideTimer = 0;
   let addedDescribedBy = false;
   let tooltipGlobalsBound = false;
+  let triggerObserver = null;
 
   function getTipText(el) {
     return el && el.getAttribute ? String(el.getAttribute('data-tip') || '').trim() : '';
@@ -342,8 +344,28 @@
     }
   }
 
+  function disconnectTriggerObserver() {
+    if (triggerObserver) {
+      triggerObserver.disconnect();
+      triggerObserver = null;
+    }
+  }
+
+  function observeTriggerRemoval() {
+    disconnectTriggerObserver();
+    if (typeof MutationObserver !== 'function' || !document.body) return;
+    triggerObserver = new MutationObserver(() => {
+      if (!currentTrigger || !currentTrigger.isConnected) {
+        if (dismissedTrigger && !dismissedTrigger.isConnected) dismissedTrigger = null;
+        hideTooltip();
+      }
+    });
+    triggerObserver.observe(document.body, { childList: true, subtree: true });
+  }
+
   function hideTooltip() {
     cancelHide();
+    disconnectTriggerObserver();
     if (currentTrigger) {
       currentTrigger.classList.remove('vl-tip-open');
       if (tooltipEl) detachDescribedBy(currentTrigger, tooltipEl.id);
@@ -408,6 +430,7 @@
 
   function showTooltip(trigger) {
     cancelHide();
+    if (!trigger || !trigger.isConnected) { hideTooltip(); return; }
     const text = getTipText(trigger);
     if (!text) { hideTooltip(); return; }
     const tip = ensureTooltip();
@@ -422,6 +445,7 @@
     tip.hidden = false;
     attachDescribedBy(trigger, tip.id, text);
     positionTooltip(trigger, tip);
+    if (currentTrigger === trigger && !tip.hidden) observeTriggerRemoval();
   }
 
   function bindTooltipGlobals() {

@@ -24,6 +24,14 @@ const SMIL_SVG =
   '<text x="300" y="128" text-anchor="middle" font-size="14" style="fill:var(--ink-2)">连续流动示意</text>' +
   '</svg>';
 
+const STEPPER_PULSE_SVG =
+  '<svg viewBox="0 0 420 120">' +
+  '<rect x="20" y="20" width="160" height="80" rx="8" style="fill:var(--paper);stroke:var(--rule)"/>' +
+  '<circle data-step="1" data-anim="pulse" cx="40" cy="40" r="6" style="fill:var(--accent)"/>' +
+  '<g data-step="2"><rect x="240" y="20" width="160" height="80" rx="8" style="fill:var(--paper);stroke:var(--accent)"/></g>' +
+  '<circle data-step="2" data-anim="pulse" cx="260" cy="40" r="6" style="fill:var(--ok)"/>' +
+  '</svg>';
+
 async function startChromeCdp() {
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-cdp-'));
   const chrome = spawn(CHROME, [
@@ -217,6 +225,7 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + p
     blocks: [
       { t: 'text', md: '第一段正文用于校验划词标注偏移量保持不变。' },
       { t: 'view', kind: 'draw', title: '连续流动图', alt: '连续流动示意', svg: SMIL_SVG },
+      { t: 'view', kind: 'steps', title: '分步脉动图', alt: '两步脉动', steps: [{ md: '第一步' }, { md: '第二步' }], svg: STEPPER_PULSE_SVG },
     ],
   }));
   // Retell QA with a kept SMIL model so home.html #models renders it
@@ -323,7 +332,19 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + p
     }))()`);
     assert.equal(homeResumed.pressed, 'false');
     assert.equal(homeResumed.paused, false);
-    assert.equal(homeResumed.stored, '0');
+    assert.equal(homeResumed.stored, null, 'resuming when system reduced-motion is off must clear vl-motion-paused');
+
+    // Verify Pause -> Resume followed by OS prefers-reduced-motion: reduce on fresh page load respects OS preference
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await cdp.navigate(`http://127.0.0.1:${port}/${slug}/`);
+    const reloadReduced = await cdp.evalJs(`(() => ({
+      pressed: document.getElementById('btn-motion').getAttribute('aria-pressed'),
+      paused: document.querySelector('.dw svg').animationsPaused(),
+    }))()`);
+    assert.equal(reloadReduced.pressed, 'true', 'fresh page load under prefers-reduced-motion: reduce must stay paused after earlier Pause->Resume');
+    assert.equal(reloadReduced.paused, true);
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+    await cdp.navigate(`http://127.0.0.1:${port}/`);
 
     // 3. Live prefers-reduced-motion: reduce change on home page
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
@@ -352,6 +373,23 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + p
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
     await new Promise((r) => setTimeout(r, 150));
     assert.equal(await cdp.evalJs('document.querySelector(".dw svg").animationsPaused()'), false);
+
+    // Verify stepper pulse scoping on Pause -> Resume: only current step (step 2) pulses, not earlier step 1
+    const pulseResume = await cdp.evalJs(`(() => {
+      const st = document.querySelector('#qa-qa1 .st.layer');
+      const p1 = st.querySelector('[data-step="1"][data-anim="pulse"]');
+      const p2 = st.querySelector('[data-step="2"][data-anim="pulse"]');
+      st.querySelector('[data-stgo="1"]').click();
+      const beforePause = { p1: p1.classList.contains('st-pulse-on'), p2: p2.classList.contains('st-pulse-on') };
+      document.getElementById('btn-motion').click();
+      const whilePaused = { p1: p1.classList.contains('st-pulse-on'), p2: p2.classList.contains('st-pulse-on') };
+      document.getElementById('btn-motion').click();
+      const afterResume = { p1: p1.classList.contains('st-pulse-on'), p2: p2.classList.contains('st-pulse-on') };
+      return { beforePause, whilePaused, afterResume };
+    })()`);
+    assert.deepEqual(pulseResume.beforePause, { p1: false, p2: true });
+    assert.deepEqual(pulseResume.whilePaused, { p1: false, p2: false });
+    assert.deepEqual(pulseResume.afterResume, { p1: false, p2: true }, 'resuming motion must only pulse the active step');
 
     // Record .a textContent before tooltip interaction (offset integrity check)
     const textBefore = await cdp.evalJs('document.querySelector("#qa-qa1 .a").textContent');
@@ -415,6 +453,42 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + p
     }))()`);
     assert.equal(afterEsc.hidden, true, 'Escape must dismiss visible tooltip');
     assert.equal(afterEsc.focusStillOnUndo, true, 'Escape must not move focus away from trigger');
+
+    // Single Escape closes #ask-modes-menu even when a tooltip is currently open
+    await cdp.evalJs(`(() => {
+      const rt = document.querySelector('#qa-qa1 .ico.rt');
+      rt.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+      document.getElementById('ask-modes-btn').click();
+    })()`);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(await cdp.evalJs('!document.getElementById("vl-tooltip").hidden'), true);
+    assert.equal(await cdp.evalJs('!document.getElementById("ask-modes-menu").hidden'), true);
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await new Promise((r) => setTimeout(r, 80));
+    const afterMenuEsc = await cdp.evalJs(`(() => ({
+      menuHidden: document.getElementById('ask-modes-menu').hidden,
+      focusOnModeBtn: document.activeElement === document.getElementById('ask-modes-btn'),
+    }))()`);
+    assert.equal(afterMenuEsc.menuHidden, true, 'single Escape must close #ask-modes-menu even while tooltip is open');
+    assert.equal(afterMenuEsc.focusOnModeBtn, true, 'closing #ask-modes-menu via Escape must restore focus to #ask-modes-btn');
+
+    // Removing the hovered trigger from DOM automatically hides #vl-tooltip without scrolling
+    const afterDetach = await cdp.evalJs(`(async () => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('data-tip', '即将移除');
+      b.style.cssText = 'position:fixed;left:24px;top:80px;width:24px;height:24px;';
+      document.body.appendChild(b);
+      b.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+      const shown = !document.getElementById('vl-tooltip').hidden;
+      b.remove();
+      await new Promise((r) => setTimeout(r, 30));
+      const hiddenAfterRemove = document.getElementById('vl-tooltip').hidden;
+      return { shown, hiddenAfterRemove };
+    })()`);
+    assert.equal(afterDetach.shown, true);
+    assert.equal(afterDetach.hiddenAfterRemove, true, 'tooltip must auto-hide when its trigger is removed from DOM');
 
     // Verify aria-describedby attaches when data-tip differs from aria-label
     const extraTip = await cdp.evalJs(`(() => {
