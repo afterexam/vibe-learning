@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { execFile, execFileSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   EXPECTED_CHECK_VIEWPORTS,
   MEASURE,
   analyzeVisual,
+  getRenderedStats,
   parseCheckResult,
   runCheck,
   score,
@@ -16,6 +17,7 @@ import {
   checkDryRunGate,
   findChrome,
 } from '../eval/visual-eval.mjs';
+import { renderTopic, HERE as RENDER_HERE } from '../render.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..');
@@ -340,10 +342,234 @@ test('fallbackHints: template.html separates .view-fallback from log-scale .hint
       ],
     },
   });
-  assert.equal(score(rWithFallback), 98);
+  // 1/2 图块回退：渲染健康分按健康率降为 8（原 15），布局分因 fallbackHints(1)+emptyHtmlFigs(1) 扣 4 => 89
+  assert.equal(score(rWithFallback), 89);
   const gateFailures = checkDryRunGate([rWithFallback], { failed: false, issues: [] });
   assert.equal(gateFailures.length, 1);
   assert.match(gateFailures[0], /存在渲染回退提示\(1\)/);
+  assert.match(gateFailures[0], /存在空白 HTML 图块\(1\)/);
+});
+
+test('score() & checkDryRunGate(): pure HTML flow and compare views score 90 without anim and pass gate', () => {
+  const flowBlocks = [
+    { t: 'text', md: '下面用流程图说明三次握手。' },
+    {
+      t: 'view',
+      kind: 'flow',
+      title: 'TCP 三次握手流程',
+      alt: '客户端与服务器的三步交互流程',
+      actors: [
+        { id: 'c', name: '客户端' },
+        { id: 's', name: '服务器' },
+      ],
+      steps: [
+        { from: 'c', to: 's', title: '发送 SYN', body: '请求建立连接' },
+        { from: 's', to: 'c', title: '回复 SYN+ACK', body: '确认收到并同步' },
+        { from: 'c', to: 's', title: '发送 ACK', body: '双方确认可收可发' },
+      ],
+    },
+  ];
+  const flowVisual = analyzeVisual(flowBlocks);
+  assert.equal(flowVisual.ok, true);
+
+  const rFlow = makeHealthyResult({
+    id: 'pure-flow',
+    views: 1,
+    kinds: ['flow'],
+    visual: flowVisual,
+    svg: { count: 0, rendered: 0, primitives: 0, invalid: 0, errors: [] },
+    layout: {
+      overlaps: 0,
+      outside: 0,
+      tooWide: 0,
+      renderedSvgs: 0,
+      primitives: 0,
+      fallbackHints: 0,
+      figs: [
+        { i: 0, kind: 'flow', width: 700, height: 220, tooWide: false, svgs: 0, primitives: 0, fallbackHints: 0, hasDomContent: true, texts: 0, overlaps: 0, outside: 0 },
+      ],
+    },
+    anim: { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 0, any: false },
+  });
+  assert.equal(score(rFlow), 90);
+  assert.deepEqual(checkDryRunGate([rFlow], { failed: false, issues: [] }), []);
+
+  const rCompare = makeHealthyResult({
+    id: 'pure-compare',
+    views: 1,
+    kinds: ['compare'],
+    svg: { count: 0, rendered: 0, primitives: 0, invalid: 0, errors: [] },
+    layout: {
+      overlaps: 0,
+      outside: 0,
+      tooWide: 0,
+      renderedSvgs: 0,
+      primitives: 0,
+      fallbackHints: 0,
+      figs: [
+        { i: 0, kind: 'compare', width: 700, height: 260, tooWide: false, svgs: 0, primitives: 0, fallbackHints: 0, hasDomContent: true, texts: 0, overlaps: 0, outside: 0 },
+      ],
+    },
+    anim: { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 0, any: false },
+  });
+  assert.equal(score(rCompare), 90);
+  assert.deepEqual(checkDryRunGate([rCompare], { failed: false, issues: [] }), []);
+
+  // 空 HTML 视图应被识别为 emptyHtmlFigs，失去渲染分和布局分并触发门禁失败
+  const rEmptyHtml = makeHealthyResult({
+    id: 'empty-flow',
+    views: 1,
+    kinds: ['flow'],
+    svg: { count: 0, rendered: 0, primitives: 0, invalid: 0, errors: [] },
+    layout: {
+      overlaps: 0,
+      outside: 0,
+      tooWide: 0,
+      renderedSvgs: 0,
+      primitives: 0,
+      fallbackHints: 0,
+      figs: [
+        { i: 0, kind: 'flow', width: 700, height: 40, tooWide: false, svgs: 0, primitives: 0, fallbackHints: 0, hasDomContent: false, texts: 0, overlaps: 0, outside: 0 },
+      ],
+    },
+    anim: { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 0, any: false },
+  });
+  assert.equal(getRenderedStats(rEmptyHtml).emptyHtmlFigs, 1);
+  assert.equal(score(rEmptyHtml), 50);
+  const emptyFailures = checkDryRunGate([rEmptyHtml], { failed: false, issues: [] });
+  assert.equal(emptyFailures.length, 1);
+  assert.match(emptyFailures[0], /存在空白 HTML 图块\(1\)/);
+});
+
+test('score(), checkDryRunGate() & summaryMd(): multi-figure answer with blank draw SVG is caught per-figure', () => {
+  const rMixed = makeHealthyResult({
+    id: 'mixed-blank-svg',
+    views: 3,
+    kinds: ['draw', 'steps'],
+    svg: { count: 3, rendered: 2, primitives: 5, invalid: 0, errors: [] },
+    layout: {
+      overlaps: 0,
+      outside: 0,
+      tooWide: 0,
+      renderedSvgs: 2,
+      primitives: 5,
+      fallbackHints: 1,
+      figs: [
+        { i: 0, kind: 'draw', width: 700, height: 240, tooWide: false, svgs: 1, primitives: 3, fallbackHints: 0, hasDomContent: true, texts: 4, overlaps: 0, outside: 0 },
+        { i: 1, kind: 'steps', width: 700, height: 280, tooWide: false, svgs: 1, primitives: 2, fallbackHints: 0, hasDomContent: true, texts: 5, overlaps: 0, outside: 0 },
+        { i: 2, kind: 'draw', width: 700, height: 70, tooWide: false, svgs: 0, primitives: 0, fallbackHints: 1, hasDomContent: false, texts: 0, overlaps: 0, outside: 0 },
+      ],
+    },
+  });
+  const stats = getRenderedStats(rMixed);
+  assert.equal(stats.healthyFigs, 2);
+  assert.equal(stats.blankSvgFigs, 1);
+  assert.equal(stats.fallbackHints, 1);
+  rMixed.score = score(rMixed);
+  assert.equal(rMixed.score, 91);
+
+  const failures = checkDryRunGate([rMixed], { failed: false, issues: [] });
+  assert.equal(failures.length, 1);
+  assert.match(failures[0], /存在空白 SVG 图块\(1\)/);
+  assert.match(failures[0], /存在渲染回退提示\(1\)/);
+
+  const md = summaryMd({
+    dryRun: false,
+    mode: 'deep',
+    model: 'test',
+    commit: 'abc1234',
+    finishedAt: '2026-01-01T00:00:00Z',
+    baseline: { exit: 0, failed: false, issues: [] },
+    results: [rMixed],
+  });
+  assert.match(md, /2\/3（SVG 2\/3 · 5 图元 · 空SVG 1 · 回退 1）/);
+  assert.match(md, /空白 SVG 图块：1 张/);
+  assert.match(md, /渲染回退提示：1 处/);
+});
+
+test('template.html headless Chrome: non-streaming draw/steps fallback vs streaming silence', { skip: !CHROME }, () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-fallback-chrome-'));
+  try {
+    const dir = path.join(tmpRoot, 'fallback-topic');
+    fs.mkdirSync(path.join(dir, 'data', 'qa'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'topic.json'), JSON.stringify({
+      schema: 2,
+      slug: 'fallback-topic',
+      title: '回退测试',
+      scope: '测试非流式回退与流式静默',
+      learner: '测试者',
+      brief: '测试',
+      starters: ['测试'],
+      createdAt: '2026-01-01T00:00:00Z',
+    }));
+    const qas = [{
+      id: 'qa-fallback',
+      at: '2026-01-01T00:00:00Z',
+      q: '测试非法 SVG',
+      blocks: [
+        { t: 'text', md: '下面测试被 DOMPurify 清空的非法 SVG。' },
+        { t: 'view', kind: 'draw', title: '脚本清空', alt: '非法 SVG', svg: '<svg viewBox="0 0 400 160"><script>alert(1)</script></svg>' },
+      ],
+    }];
+    const baseHtml = renderTopic(dir)
+      .replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(RENDER_HERE, 'vendor')).href + '/')
+      .replace('function viewHTML(v, live) {', 'function viewHTML(v, live) {')
+      .replace('const VIEW_FALLBACK_HTML =', 'window.__exposeViewHTML = () => viewHTML; const VIEW_FALLBACK_HTML =');
+    const dataJson = JSON.stringify({ qa: qas }).replace(/</g, '\\u003c');
+    const probe = `<script>window.__VL_DATA = ${dataJson};</script>`;
+    const runner = `<script>
+setTimeout(() => {
+  const vh = window.__exposeViewHTML();
+  const cases = {
+    drawEmpty: { t: 'view', kind: 'draw', title: '空串', alt: '空', svg: '' },
+    drawNonSvg: { t: 'view', kind: 'draw', title: '非SVG', alt: '非SVG', svg: '<div>not svg</div>' },
+    drawSanitized: { t: 'view', kind: 'draw', title: '净化清空', alt: '清空', svg: '<svg viewBox="0 0 200 100">\\u003cscript>alert(1)\\u003c/script></svg>' },
+    drawEmptyTag: { t: 'view', kind: 'draw', title: '空标签', alt: '空标签', svg: '<svg viewBox="0 0 200 100"></svg>' },
+    stepsLayerEmpty: { t: 'view', kind: 'steps', title: '图层空SVG', alt: '空步骤', steps: [{ say: '第一步' }], svg: '' },
+    stepsFrameBad: { t: 'view', kind: 'steps', title: '子帧坏SVG', alt: '坏子帧', steps: [{ md: '第一步', svg: '<svg>\\u003cscript>alert(1)\\u003c/script></svg>' }] },
+  };
+  const out = { nonLive: {}, live: {} };
+  for (const [k, v] of Object.entries(cases)) {
+    out.nonLive[k] = vh(v, false);
+    out.live[k] = vh(v, true);
+  }
+  const measured = JSON.parse(${MEASURE});
+  out.measured = measured;
+  const pre = document.createElement('pre');
+  pre.id = 'fallback-result';
+  pre.textContent = JSON.stringify(out);
+  document.body.appendChild(pre);
+}, 800);
+</script>`;
+    const file = path.join(tmpRoot, 'index.html');
+    fs.writeFileSync(file, baseHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
+    const dom = execFileSync(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1280,900', '--virtual-time-budget=4000', '--dump-dom', pathToFileURL(file).href], {
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const m = dom.match(/<pre id="fallback-result">([\s\S]*?)<\/pre>/);
+    assert.ok(m, 'fallback-result should be rendered');
+    const res = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+
+    // 非流式模式下，所有空/非法/净化清空的 draw 与 steps 均输出 .view-fallback
+    for (const k of ['drawEmpty', 'drawNonSvg', 'drawSanitized', 'drawEmptyTag', 'stepsLayerEmpty', 'stepsFrameBad']) {
+      assert.match(res.nonLive[k], /class="hint view-fallback"/, `non-live ${k} should render .view-fallback`);
+    }
+    // 流式模式下，所有 draw 返回空串，steps 不输出 .view-fallback
+    for (const k of ['drawEmpty', 'drawNonSvg', 'drawSanitized', 'drawEmptyTag']) {
+      assert.equal(res.live[k], '', `live ${k} should return empty string`);
+    }
+    for (const k of ['stepsLayerEmpty', 'stepsFrameBad']) {
+      assert.doesNotMatch(res.live[k], /view-fallback/, `live ${k} should not emit .view-fallback`);
+    }
+    // 页面内被 DOMPurify 清空的非流式 draw 图被 MEASURE 统计为 fallbackHints === 1
+    assert.equal(res.measured.figs.length, 1);
+    assert.equal(res.measured.figs[0].fallbackHints, 1);
+    assert.equal(res.measured.figs[0].svgs, 0);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
 
 test('E2E dry-run fixtures: pure text, empty SVG, text-wall SVG, and log-scale diagram are scored accurately', { skip: !CHROME }, async () => {
@@ -423,6 +649,70 @@ test('E2E dry-run fixtures: pure text, empty SVG, text-wall SVG, and log-scale d
     assert.equal(rLog.layout.fallbackHints, 0, `log-scale .hint should not be counted as fallbackHints`);
     assert.equal(rLog.score, 100, `log-scale diagram should not lose points, got ${rLog.score}`);
     assert.deepEqual(checkDryRunGate([rLog], logRes.baseline), []);
+
+    // 5. 合规纯 HTML flow 视图在零排版问题时拿高分（90/100）且不因无 SVG 触发 dry-run 门禁失败
+    const flowFix = path.join(tmp, 'pure-flow.txt');
+    const flowOut = path.join(tmp, 'out-flow');
+    fs.writeFileSync(flowFix, [
+      JSON.stringify({ t: 'text', md: '三次握手分为三步，下面用时序流程图展示双方交互。' }),
+      JSON.stringify({
+        t: 'view',
+        kind: 'flow',
+        title: 'TCP 三次握手流程',
+        alt: '客户端与服务器之间的三次握手步骤',
+        actors: [
+          { id: 'c', name: '客户端' },
+          { id: 's', name: '服务器' },
+        ],
+        steps: [
+          { from: 'c', to: 's', title: '发送 SYN', body: '客户端发起连接请求' },
+          { from: 's', to: 'c', title: '回复 SYN+ACK', body: '服务器确认并同步序号' },
+          { from: 'c', to: 's', title: '发送 ACK', body: '客户端确认，连接建立' },
+        ],
+      }),
+    ].join('\n') + '\n');
+    const flowRun = await runVisualEval(['--dry-run', '--limit', '1', '--fixture', flowFix, '--out', flowOut]);
+    assert.equal(flowRun.exit, 0, `pure-flow run failed: ${flowRun.stderr}`);
+    const flowRes = JSON.parse(fs.readFileSync(path.join(flowOut, 'results.json'), 'utf8'));
+    const rFlow = flowRes.results[0];
+    assert.equal(rFlow.answered, true);
+    assert.equal(rFlow.views, 1);
+    assert.equal(rFlow.layout.figs.length, 1);
+    assert.equal(rFlow.layout.figs[0].kind, 'flow');
+    assert.equal(rFlow.layout.figs[0].hasDomContent, true);
+    assert.ok(rFlow.layout.figs[0].height > 0, `expected positive height for flow figure, got ${rFlow.layout.figs[0].height}`);
+    assert.equal(rFlow.layout.emptyHtmlFigs, 0);
+    assert.equal(rFlow.layout.fallbackHints, 0);
+    assert.equal(rFlow.score, 90, `pure HTML flow view should score 90/100, got ${rFlow.score}`);
+    assert.deepEqual(checkDryRunGate([rFlow], flowRes.baseline), []);
+
+    // 6. 正常多图样例 + 末尾空白 draw 视图：第 3 张图被识别为空白图且渲染 .view-fallback，扣分并触发门禁失败
+    const mixedFix = path.join(tmp, 'mixed-blank-draw.txt');
+    const mixedOut = path.join(tmp, 'out-mixed');
+    const blankDrawBlock = JSON.stringify({
+      t: 'view',
+      kind: 'draw',
+      title: '空白尾图',
+      alt: '空白的画布',
+      svg: '<svg viewBox="0 0 720 200"></svg>',
+    });
+    fs.writeFileSync(mixedFix, `${sample}\n${blankDrawBlock}\n`);
+    const mixedRun = await runVisualEval(['--dry-run', '--limit', '1', '--fixture', mixedFix, '--out', mixedOut]);
+    assert.equal(mixedRun.exit, 0, `mixed-blank-draw run failed: ${mixedRun.stderr}`);
+    const mixedRes = JSON.parse(fs.readFileSync(path.join(mixedOut, 'results.json'), 'utf8'));
+    const rMixed = mixedRes.results[0];
+    assert.equal(rMixed.answered, true);
+    assert.equal(rMixed.views, 3);
+    assert.equal(rMixed.layout.figs.length, 3);
+    assert.equal(rMixed.layout.figs[2].kind, 'draw');
+    assert.equal(rMixed.layout.figs[2].primitives, 0);
+    assert.equal(rMixed.layout.figs[2].fallbackHints, 1);
+    assert.equal(rMixed.layout.blankSvgFigs, 1);
+    assert.ok(rMixed.score < 95, `multi-figure answer with trailing blank draw should score well below 100, got ${rMixed.score}`);
+    const mixedFailures = checkDryRunGate([rMixed], mixedRes.baseline);
+    assert.equal(mixedFailures.length, 1);
+    assert.match(mixedFailures[0], /存在空白 SVG 图块\(1\)/);
+    assert.match(mixedFailures[0], /存在渲染回退提示\(1\)/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

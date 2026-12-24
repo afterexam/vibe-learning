@@ -28,9 +28,11 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..');
 const { checkTopic } = await import(path.join(REPO, 'render.mjs'));
 const { validateBlocks, GEOMETRIC_PRIMITIVE_TAGS } = await import(path.join(REPO, 'visual-validator.mjs'));
+const { SVG_VIEW_KINDS } = await import(path.join(REPO, 'view-schema.mjs'));
 
 export const EXPECTED_CHECK_VIEWPORTS = Object.freeze(['宽屏', '中等窗口', '大屏', '手机']);
 const PRIMITIVE_SELECTOR = [...GEOMETRIC_PRIMITIVE_TAGS].join(', ');
+const SVG_VIEW_KIND_SET = new Set(SVG_VIEW_KINDS);
 
 export function findChrome(envObj = process.env) {
   return envObj.CHROME || [
@@ -52,6 +54,21 @@ export const MEASURE = `(() => {
     const r = f.getBoundingClientRect();
     const kind = ([...f.classList].find((c) => c.startsWith('v-')) || '').slice(2);
     const fallbackHints = [...f.querySelectorAll('.view-fallback')].filter((h) => vis(h, f)).length;
+    const figVisible = vis(f, main) && r.width > 0 && r.height > 0;
+    let hasDomContent = false;
+    if (figVisible) {
+      for (const c of f.children) {
+        if (c.matches('figcaption, .view-fallback') || !vis(c, f)) continue;
+        const cr = c.getBoundingClientRect();
+        if (cr.width <= 0 || cr.height <= 0) continue;
+        const nonFallbackText = (c.innerText || c.textContent || '').trim();
+        const hasStructChild = c.querySelector('li, td, th, dt, dd, pre, code, span, b, div, svg, .katex') !== null;
+        if (nonFallbackText.length > 0 || hasStructChild) {
+          hasDomContent = true;
+          break;
+        }
+      }
+    }
     let svgs = 0, primitives = 0, texts = 0, overlaps = 0, outside = 0;
     for (const s of f.querySelectorAll('svg')) {
       if (!vis(s, f)) continue;
@@ -76,7 +93,7 @@ export const MEASURE = `(() => {
         }
       }
     }
-    return { i, kind, width: Math.round(r.width), tooWide: r.width > mw + 2, svgs, primitives, fallbackHints, texts, overlaps, outside };
+    return { i, kind, width: Math.round(r.width), height: Math.round(r.height), tooWide: r.width > mw + 2, svgs, primitives, fallbackHints, hasDomContent, texts, overlaps, outside };
   });
   return JSON.stringify({ figs, mainWidth: Math.round(mw), title: document.title, status: (document.getElementById('ask-status') || {}).textContent || '' });
 })()`;
@@ -191,19 +208,74 @@ export function runCheck(dir, opts = {}) {
   });
 }
 
-function getRenderedStats(r) {
+export function getRenderedStats(r) {
   const figs = Array.isArray(r?.layout?.figs) ? r.layout.figs : [];
   const renderedSvgs = r?.layout?.renderedSvgs ?? figs.reduce((a, f) => a + (f.svgs || 0), 0);
   const primitives = r?.layout?.primitives ?? figs.reduce((a, f) => a + (f.primitives || 0), 0);
   const fallbackHints = r?.layout?.fallbackHints ?? figs.reduce((a, f) => a + (f.fallbackHints || 0), 0);
-  return { renderedSvgs, primitives, fallbackHints };
+
+  let svgFigs = 0;
+  let htmlFigs = 0;
+  let healthySvgFigs = 0;
+  let blankSvgFigs = 0;
+  let healthyHtmlFigs = 0;
+  let emptyHtmlFigs = 0;
+
+  for (const f of figs) {
+    const kind = String(f?.kind || '');
+    const fFallbacks = f?.fallbackHints || 0;
+    if (SVG_VIEW_KIND_SET.has(kind)) {
+      svgFigs++;
+      if ((f?.svgs || 0) >= 1 && (f?.primitives || 0) > 0 && fFallbacks === 0) {
+        healthySvgFigs++;
+      } else {
+        blankSvgFigs++;
+      }
+    } else {
+      htmlFigs++;
+      const hasHeight = f?.height == null ? true : f.height > 0;
+      const hasDom = f?.hasDomContent == null
+        ? ((f?.texts || 0) > 0 || (f?.width || 0) > 0)
+        : !!f.hasDomContent;
+      if (hasDom && hasHeight && fFallbacks === 0) {
+        healthyHtmlFigs++;
+      } else {
+        emptyHtmlFigs++;
+      }
+    }
+  }
+
+  const totalFigs = figs.length;
+  const declaredViews = Math.max(r?.views || 0, totalFigs);
+  const missingFigs = Math.max(0, (r?.views || 0) - totalFigs);
+  const healthyFigs = healthySvgFigs + healthyHtmlFigs;
+  const unhealthyFigs = blankSvgFigs + emptyHtmlFigs + missingFigs;
+  const hasSvgViews = svgFigs > 0 || (r?.kinds || []).some((k) => SVG_VIEW_KIND_SET.has(k)) || (r?.svg?.count || 0) > 0;
+
+  return {
+    renderedSvgs,
+    primitives,
+    fallbackHints,
+    totalFigs,
+    declaredViews,
+    missingFigs,
+    svgFigs,
+    htmlFigs,
+    healthySvgFigs,
+    blankSvgFigs,
+    healthyHtmlFigs,
+    emptyHtmlFigs,
+    healthyFigs,
+    unhealthyFigs,
+    hasSvgViews,
+  };
 }
 
 export function score(r) {
-  // 客观分（满分 100），绑定实际渲染 DOM 图元、visual-validator 质量门禁与 check.mjs 快速失败契约：
-  // 格式与视觉门禁 30（checkTopic 无错误且 visual-validator 8 项门禁通过；json_format -30、view_required -20、其余每项 -15）；
-  // 至少一张图 15；实际渲染出含几何图元的 DOM <svg> 且磁盘 SVG 全部能解析 15；
-  // 布局分（字不压字 15 每处扣 3；字不出图/图不超宽/无回退 10 每处扣 2）仅在有图且实际渲染出含几何图元的 DOM <svg> 时发放；
+  // 客观分（满分 100），按视图类型分轨逐图评测（SVG_VIEW_KINDS 校验 SVG/图元，其余 11 类校验可见非空 DOM）：
+  // 格式与视觉门禁 30（checkTopic 无错误且 visual-validator 门禁通过；json_format -30、view_required -20、其余每项 -15）；
+  // 至少一张图 15；逐图渲染健康分 15（全部声明视图有效渲染、无回退提示且磁盘 SVG 全部能解析得满分，异常按健康率/失败数扣分或清零）；
+  // 布局分（字不压字 15 每处扣 3；字不出图/图不超宽/无回退/无空白图 10 每处扣 2）在有图且至少有一张图有效渲染时发放；
   // 用了一步步翻 / data-step / data-say / SMIL 动画 10；check.mjs 正常跑完 4 视口且没有新问题 5；
   // 页面运行时异常 pageErrors 每条扣 5（最多扣 20）。
   if (!r?.answered) return 0;
@@ -220,13 +292,27 @@ export function score(r) {
     }
     s += Math.max(0, fmtScore);
   }
-  const { renderedSvgs, primitives, fallbackHints } = getRenderedStats(r);
-  const hasRenderedGeometry = renderedSvgs > 0 && primitives > 0;
+  const {
+    declaredViews,
+    healthyFigs,
+    unhealthyFigs,
+    fallbackHints,
+  } = getRenderedStats(r);
+  const svgInvalid = r.svg?.invalid || 0;
   if (r.views > 0) s += 15;
-  if (hasRenderedGeometry && (r.svg?.count || 0) > 0 && (r.svg?.invalid || 0) === 0) s += 15;
-  if (r.views > 0 && hasRenderedGeometry) {
+  if (declaredViews > 0 && healthyFigs > 0) {
+    let renderScore = Math.round(15 * (healthyFigs / declaredViews));
+    if (svgInvalid > 0) {
+      renderScore = svgInvalid >= (r.svg?.count || 0) ? 0 : Math.max(0, renderScore - 5 * svgInvalid);
+    }
+    if (fallbackHints > 0 && unhealthyFigs === 0) {
+      renderScore = Math.max(0, renderScore - 5 * fallbackHints);
+    }
+    s += renderScore;
+  }
+  if (r.views > 0 && healthyFigs > 0) {
     s += Math.max(0, 15 - 3 * (r.layout?.overlaps || 0));
-    s += Math.max(0, 10 - 2 * ((r.layout?.outside || 0) + (r.layout?.tooWide || 0) + fallbackHints));
+    s += Math.max(0, 10 - 2 * ((r.layout?.outside || 0) + (r.layout?.tooWide || 0) + fallbackHints + unhealthyFigs));
   }
   if (r.anim?.any) s += 10;
   if (r.check && !r.check.failed && (r.check.newIssues?.length || 0) === 0) s += 5;
@@ -239,14 +325,33 @@ export function checkDryRunGate(results, baseline) {
   if (baseline?.failed) failures.push(`baseline（基线 check.mjs 失败：${baseline.error || 'exit ' + baseline.exit}）`);
   for (const r of results || []) {
     const reasons = [];
-    const { renderedSvgs, primitives, fallbackHints } = getRenderedStats(r);
+    const {
+      renderedSvgs,
+      primitives,
+      fallbackHints,
+      missingFigs,
+      blankSvgFigs,
+      emptyHtmlFigs,
+      healthyFigs,
+      hasSvgViews,
+    } = getRenderedStats(r);
     if (!r.answered) reasons.push(r.status || '未答出');
     if (r.format?.errors?.length) reasons.push(`格式错误(${r.format.errors.length})`);
     if (r.visual && !r.visual.ok) reasons.push(`视觉门禁失败(${(r.visual.failedGates || []).join(',') || 'unknown'})`);
-    if (!r.svg || r.svg.count === 0 || r.svg.invalid > 0) reasons.push(`SVG 无效(${r.svg?.count || 0}/坏${r.svg?.invalid || 0})`);
-    if (renderedSvgs === 0 || primitives === 0) reasons.push(`实际渲染 SVG/图元不足(${renderedSvgs}/${primitives})`);
+    if ((r.views || 0) === 0) reasons.push('缺少视图(0)');
+    if ((r.svg?.invalid || 0) > 0) reasons.push(`SVG 无效(${r.svg?.count || 0}/坏${r.svg?.invalid || 0})`);
+    if (hasSvgViews) {
+      if ((r.svg?.count || 0) === 0) reasons.push('SVG 无效(0/坏0)');
+      if (renderedSvgs === 0 || primitives === 0) reasons.push(`实际渲染 SVG/图元不足(${renderedSvgs}/${primitives})`);
+    }
+    if (blankSvgFigs > 0) reasons.push(`存在空白 SVG 图块(${blankSvgFigs})`);
+    if (emptyHtmlFigs > 0) reasons.push(`存在空白 HTML 图块(${emptyHtmlFigs})`);
+    if (missingFigs > 0) reasons.push(`未渲染出全部图块(缺${missingFigs})`);
     if (fallbackHints > 0) reasons.push(`存在渲染回退提示(${fallbackHints})`);
-    if (!r.anim?.any) reasons.push('缺少一步步/动画');
+    if ((r.views || 0) > 0 && healthyFigs === 0 && blankSvgFigs === 0 && emptyHtmlFigs === 0 && missingFigs === 0) {
+      reasons.push('有效渲染图块不足(0)');
+    }
+    if (hasSvgViews && !r.anim?.any) reasons.push('缺少一步步/动画');
     if ((r.layout?.overlaps || 0) > 0) reasons.push(`字重叠(${r.layout.overlaps})`);
     if ((r.layout?.outside || 0) > 0) reasons.push(`字出界(${r.layout.outside})`);
     if ((r.layout?.tooWide || 0) > 0) reasons.push(`图超宽(${r.layout.tooWide})`);
@@ -270,11 +375,29 @@ export function summaryMd(res) {
   L.push(`- 模式：\`${res.mode}\`${res.model ? ` · 模型：\`${esc(res.model)}\`` : ''} · 提交：\`${res.commit || '?'}\` · ${res.finishedAt}`);
   L.push(`- 平均分：**${avg} / 100** · 答出来 ${res.results.filter((r) => r.answered).length}/${res.results.length} · check.mjs 空项目基线 ${baseText}`);
   L.push('');
-  L.push('| 题 | 答出 | 秒 | 图（种类） | 渲染 SVG（图元） | 视觉门禁 | 字重叠 | 出界/超宽 | 一步步/动画 | check 新问题 | 页面报错 | 格式错误 | 分 |');
+  L.push('| 题 | 答出 | 秒 | 图（种类） | 渲染健康（SVG/图元） | 视觉门禁 | 字重叠 | 出界/超宽 | 一步步/动画 | check 新问题 | 页面报错 | 格式错误 | 分 |');
   L.push('|---|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const r of res.results) {
-    const { renderedSvgs, primitives, fallbackHints } = getRenderedStats(r);
-    const svgCell = `${renderedSvgs}/${r.svg?.count ?? 0}（${primitives} 图元${r.svg?.invalid ? ` · 坏 ${r.svg.invalid}` : ''}${fallbackHints ? ` · 回退 ${fallbackHints}` : ''}）`;
+    const {
+      renderedSvgs,
+      primitives,
+      fallbackHints,
+      healthyFigs,
+      declaredViews,
+      blankSvgFigs,
+      emptyHtmlFigs,
+      missingFigs,
+    } = getRenderedStats(r);
+    const anomalies = [];
+    if (r.svg?.invalid) anomalies.push(`坏 ${r.svg.invalid}`);
+    if (blankSvgFigs) anomalies.push(`空SVG ${blankSvgFigs}`);
+    if (emptyHtmlFigs) anomalies.push(`空HTML ${emptyHtmlFigs}`);
+    if (missingFigs) anomalies.push(`缺图 ${missingFigs}`);
+    if (fallbackHints) anomalies.push(`回退 ${fallbackHints}`);
+    const svgPart = (r.svg?.count || renderedSvgs)
+      ? `SVG ${renderedSvgs}/${r.svg?.count ?? 0} · ${primitives} 图元`
+      : '纯HTML';
+    const renderCell = `${healthyFigs}/${declaredViews}（${svgPart}${anomalies.length ? ' · ' + anomalies.join(' · ') : ''}）`;
     const visualCell = !r.visual
       ? '—'
       : (r.visual.ok ? '✅' : `❌ ${esc((r.visual.failedGates || []).join(', ') || '失败')}`);
@@ -284,11 +407,16 @@ export function summaryMd(res) {
       : (r.check.failed ? `❌ 失败（exit ${r.check.exit ?? '?'}）` : `${r.check.newIssues.length}`);
     const pageErrCount = r.pageErrors?.length ?? 0;
     const pageErrCell = pageErrCount > 0 ? `❌ ${pageErrCount}` : '0';
-    L.push(`| ${esc(r.id)} | ${r.answered ? '✅' : '❌ ' + esc(r.status).slice(0, 60)} | ${r.seconds ?? '—'} | ${r.views}（${esc((r.kinds || []).join('/'))}） | ${svgCell} | ${visualCell} | ${r.layout?.overlaps ?? 0} | ${r.layout?.outside ?? 0}/${r.layout?.tooWide ?? 0} | ${anim} | ${checkCell} | ${pageErrCell} | ${r.format?.errors?.length ?? 0} | **${r.score}** |`);
+    L.push(`| ${esc(r.id)} | ${r.answered ? '✅' : '❌ ' + esc(r.status).slice(0, 60)} | ${r.seconds ?? '—'} | ${r.views}（${esc((r.kinds || []).join('/'))}） | ${renderCell} | ${visualCell} | ${r.layout?.overlaps ?? 0} | ${r.layout?.outside ?? 0}/${r.layout?.tooWide ?? 0} | ${anim} | ${checkCell} | ${pageErrCell} | ${r.format?.errors?.length ?? 0} | **${r.score}** |`);
   }
   const notes = [];
   if (res.baseline?.failed) notes.push(`- 基线 check.mjs 失败：${esc(res.baseline.error || 'exit ' + res.baseline.exit)}`);
   for (const r of res.results) {
+    const { blankSvgFigs, emptyHtmlFigs, missingFigs, fallbackHints } = getRenderedStats(r);
+    if (blankSvgFigs > 0) notes.push(`- \`${r.id}\` 空白 SVG 图块：${blankSvgFigs} 张`);
+    if (emptyHtmlFigs > 0) notes.push(`- \`${r.id}\` 空白 HTML 图块：${emptyHtmlFigs} 张`);
+    if (missingFigs > 0) notes.push(`- \`${r.id}\` 缺失渲染图块：${missingFigs} 张`);
+    if (fallbackHints > 0) notes.push(`- \`${r.id}\` 渲染回退提示：${fallbackHints} 处`);
     for (const e of r.format?.errors || []) notes.push(`- \`${r.id}\` 格式：${esc(e)}`);
     for (const e of (r.visual?.errors || []).slice(0, 8)) notes.push(`- \`${r.id}\` 视觉门禁（${esc((r.visual.failedGates || []).join(', '))}）：${esc(e)}`);
     for (const e of r.svg?.errors || []) notes.push(`- \`${r.id}\` SVG 解析：${esc(e)}`);
@@ -299,7 +427,7 @@ export function summaryMd(res) {
   }
   if (notes.length) { L.push(''); L.push('<details><summary>细节</summary>'); L.push(''); L.push(...notes.slice(0, 80)); L.push(''); L.push('</details>'); }
   L.push('');
-  L.push('截图（每题整页 + 每张图）、回答原文、results.json 在本次运行的 artifact `live-visual-eval` 里。分数是启发式：格式与视觉门禁 30 · 有图 15 · 实际渲染含图元 SVG 且能解析 15 · 字不重叠 15（需渲染图元） · 不出界/不超宽/无回退 10（需渲染图元） · 一步步/动画 10 · check.mjs 4 视口健康且无新问题 5 · 页面报错每条扣 5（封顶 20）。');
+  L.push('截图（每题整页 + 每张图）、回答原文、results.json 在本次运行的 artifact `live-visual-eval` 里。分数是启发式：格式与视觉门禁 30 · 有图 15 · 逐图渲染健康（SVG 含图元且可解析 / 非 SVG 含可见 DOM 且无回退）15 · 字不重叠 15（需至少一张有效图） · 不出界/不超宽/无回退/无空白图 10（需至少一张有效图） · 一步步/动画 10 · check.mjs 4 视口健康且无新问题 5 · 页面报错每条扣 5（封顶 20）。');
   return L.join('\n') + '\n';
 }
 
@@ -548,6 +676,10 @@ async function main() {
         fallbackHints,
         figs: m.figs,
       };
+      const figStats = getRenderedStats(r);
+      r.layout.healthyFigs = figStats.healthyFigs;
+      r.layout.blankSvgFigs = figStats.blankSvgFigs;
+      r.layout.emptyHtmlFigs = figStats.emptyHtmlFigs;
       // 每张图单独截一张
       const nfig = Math.min(m.figs.length, 6);
       for (let k = 0; k < nfig; k++) {
