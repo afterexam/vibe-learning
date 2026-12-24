@@ -1445,7 +1445,7 @@ function readRaw(req, max) {
 }
 const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function loginPage(res, code, err, next) {
-  res.writeHead(code, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY' });
+  res.writeHead(code, htmlHeaders({ csp: LOGIN_CSP, xFrameOptions: 'DENY' }));
   res.end(`<!DOCTYPE html>
 <html lang="zh-CN">
 <title>Vibe Learning</title>
@@ -2937,9 +2937,69 @@ function json(res, code, v) {
   res.end(JSON.stringify(v));
 }
 
+const LOGIN_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+// Antigravity 2.0 本机 MCP Apps 面板（antigravity/app.html）嵌着学习页：只在非公开、无密码门的本机模式放行受控白名单
+const APP_FRAME_ANCESTORS = ['http://127.0.0.1:*', 'http://localhost:*', 'vscode-webview:', 'antigravity:'];
+const FRAME_SCHEME = /^(?!https?:$)[a-z][a-z0-9+.-]*:$/i;
+const FRAME_ORIGIN = /^https?:\/\/(?:\[[0-9a-f:]+\]|[A-Za-z0-9.-]+)(?::(?:\d+|\*))?$/i;
+
+function parseFrameAncestors(raw) {
+  const out = [];
+  for (const part of String(raw || '').trim().split(/\s+/)) {
+    if (!part) continue;
+    if (FRAME_SCHEME.test(part) || FRAME_ORIGIN.test(part)) {
+      if (!out.includes(part)) out.push(part);
+    }
+  }
+  return out;
+}
+
+function hasPasswordGate() {
+  return Boolean(String(process.env.VIBE_LEARNING_PASSWORD_HASH || '').trim() || fs.existsSync(PW_FILE));
+}
+
+function framePolicy() {
+  // 公网暴露或启用密码门时强制同源防嵌套，不允许通过配置放宽
+  if (PUBLIC_HOST || hasPasswordGate()) return { frameAncestors: "'self'", xFrameOptions: 'SAMEORIGIN' };
+  const extra = parseFrameAncestors(process.env.VIBE_LEARNING_FRAME_ANCESTORS);
+  if (extra.length) return { frameAncestors: ["'self'", ...extra].join(' '), xFrameOptions: null };
+  if (agentKind() === 'app') return { frameAncestors: ["'self'", ...APP_FRAME_ANCESTORS].join(' '), xFrameOptions: null };
+  return { frameAncestors: "'self'", xFrameOptions: 'SAMEORIGIN' };
+}
+
+function buildPageCsp(nonce, frameAncestors) {
+  return [
+    "default-src 'self'",
+    `script-src 'self' 'nonce-${nonce}'`,
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    "connect-src 'self' https: http:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    `frame-ancestors ${frameAncestors}`,
+  ].join('; ');
+}
+
+function htmlHeaders({ csp, xFrameOptions }) {
+  const h = {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': csp,
+  };
+  if (xFrameOptions) h['X-Frame-Options'] = xFrameOptions;
+  return h;
+}
+
 function html(res, body) {
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-  res.end(body);
+  const nonce = crypto.randomBytes(16).toString('base64');
+  const { frameAncestors, xFrameOptions } = framePolicy();
+  const content = String(body ?? '').replace(/^<script>$/gm, `<script nonce="${nonce}">`);
+  res.writeHead(200, htmlHeaders({ csp: buildPageCsp(nonce, frameAncestors), xFrameOptions }));
+  res.end(content);
 }
 
 export { checkAnswer, stripSvgProlog, repairJson };
