@@ -46,6 +46,10 @@ test('template.html defines all 6 declarative motion primitives and keeps DOMPur
   assert.match(html, /data-stplay/);
   assert.match(html, /data-streplay/);
   assert.match(html, /prefers-reduced-motion:\s*reduce/);
+  const cleanupDeclIdx = html.indexOf('const stDrawCleanup = new WeakMap()');
+  const motionInitIdx = html.indexOf('initMotionControl(');
+  assert.ok(cleanupDeclIdx > 0 && motionInitIdx > 0 && cleanupDeclIdx < motionInitIdx, 'stDrawCleanup must be declared before initMotionControl');
+  assert.match(html, /onChange\s*\(\s*paused\s*\)\s*\{[\s\S]*?syncDrawIn\(document,\s*true\)/);
   // Security guardrail: DOMPurify uses unified SVG_POLICY.forbidTags (including all 5 original forbidden tags + use/set/discard/mpath/iframe)
   assert.match(html, /FORBID_TAGS:\s*SVG_POLICY\.forbidTags/);
   assert.match(html, /forbidTags:\s*\['style',\s*'image',\s*'foreignObject',\s*'a',\s*'script'/);
@@ -331,6 +335,113 @@ setTimeout(() => {
     assert.equal(res.replayDoneDash, '6px, 4px');
     assert.equal(res.replayChildDoneHasDraw, false);
     assert.equal(res.replayChildDoneDash, '6px, 4px');
+    // Returning to hidden step re-arms .st-draw
+    assert.equal(res.backOffHasDraw, true);
+    assert.equal(res.backChildOffHasDraw, true);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('headless Chrome clears .st-draw and restores dashed stroke-dasharray when clicking pause motion mid-draw', { skip: !CHROME }, () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-motion-pause-draw-'));
+  try {
+    const topicDir = path.join(tmpRoot, 'motion-pause-draw');
+    fs.mkdirSync(path.join(topicDir, 'data', 'qa'), { recursive: true });
+    fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({
+      slug: 'motion-pause-draw',
+      title: '暂停动画虚线恢复测试',
+      scope: '验证 draw 动效播到一半点暂停动画时清理 .st-draw 并恢复虚线',
+      learner: '测试学习者',
+      starters: ['测试问题'],
+    }));
+    const qa = {
+      id: 'qa-pause-draw',
+      at: '2026-12-24T00:00:00Z',
+      q: '暂停动画虚线恢复测试',
+      blocks: [{
+        t: 'view',
+        kind: 'steps',
+        title: '中途暂停绘制',
+        alt: '两步动效验证中途暂停恢复虚线',
+        steps: [{ md: '第一步' }, { md: '第二步' }],
+        svg: '<svg viewBox="0 0 400 140">' +
+          '<rect x="20" y="20" width="80" height="30" rx="6" style="fill:var(--accent-soft)"/>' +
+          '<path data-role="pause-draw" data-step="2" data-anim="draw" data-dur="1200ms" stroke-dasharray="6 4" d="M20 75 L260 75" style="fill:none;stroke:var(--accent);stroke-width:3"/>' +
+          '<g data-role="pause-grp" data-step="2" data-anim="draw" data-dur="1200ms"><path data-role="pause-child" stroke-dasharray="6 4" d="M20 110 L260 110" style="fill:none;stroke:var(--marker);stroke-width:3"/></g>' +
+          '</svg>',
+      }],
+    };
+    const baseHtml = renderTopic(topicDir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
+    const dataJson = JSON.stringify({ qa: [qa] }).replace(/</g, '\\u003c');
+    const probe = `<script>try{localStorage.removeItem('vl-motion-paused');}catch{} window.__VL_DATA = ${dataJson}; window.__VL_ERRORS = []; window.addEventListener('error', (e) => window.__VL_ERRORS.push(String(e.message || e)));</script>`;
+    const runner = `<script>
+setTimeout(() => {
+  const res = {};
+  const st = document.querySelector('.st.layer');
+  const btn = document.getElementById('btn-motion');
+  const drawEl = st.querySelector('[data-role="pause-draw"]');
+  const childEl = st.querySelector('[data-role="pause-child"]');
+  res.btnVisible = !!btn && !btn.hidden;
+  res.btnInitialPressed = btn ? btn.getAttribute('aria-pressed') : null;
+  // Advance to step 2 to start the 1200ms draw animation
+  st.querySelector('[data-stmove="1"]').click();
+  setTimeout(() => {
+    // Mid-draw: .st-draw must still be active and stroke-dasharray overridden by --st-len
+    res.midHasDraw = drawEl.classList.contains('st-draw');
+    res.midChildHasDraw = childEl.classList.contains('st-draw');
+    res.midDash = getComputedStyle(drawEl).strokeDasharray;
+    res.midChildDash = getComputedStyle(childEl).strokeDasharray;
+    // Click「暂停动画」mid-draw
+    btn.click();
+    res.btnPausedPressed = btn.getAttribute('aria-pressed');
+    res.htmlPausedClass = document.documentElement.classList.contains('vl-motion-paused');
+    res.afterPauseHasDraw = drawEl.classList.contains('st-draw');
+    res.afterPauseDash = getComputedStyle(drawEl).strokeDasharray;
+    res.afterPauseChildHasDraw = childEl.classList.contains('st-draw');
+    res.afterPauseChildDash = getComputedStyle(childEl).strokeDasharray;
+    // Click「恢复动画」and verify dashed style remains intact
+    btn.click();
+    res.btnResumedPressed = btn.getAttribute('aria-pressed');
+    res.afterResumeHasDraw = drawEl.classList.contains('st-draw');
+    res.afterResumeDash = getComputedStyle(drawEl).strokeDasharray;
+    // Return to step 1: step-2 draw paths should re-arm .st-draw
+    st.querySelector('[data-stgo="0"]').click();
+    res.backOffHasDraw = drawEl.classList.contains('st-draw');
+    res.backChildOffHasDraw = childEl.classList.contains('st-draw');
+    res.errors = window.__VL_ERRORS;
+    const pre = document.createElement('pre');
+    pre.id = 'pause-draw-result';
+    pre.textContent = JSON.stringify(res);
+    document.body.appendChild(pre);
+  }, 150);
+}, 1000);
+</script>`;
+    const file = path.join(tmpRoot, 'index.html');
+    fs.writeFileSync(file, baseHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
+    const dom = execFileSync(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1280,900', '--virtual-time-budget=6000', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+    const m = dom.match(/<pre id="pause-draw-result">([\s\S]*?)<\/pre>/);
+    assert.ok(m, 'pause-draw-result element should be rendered');
+    const res = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+    assert.deepEqual(res.errors, []);
+    assert.equal(res.btnVisible, true, 'motion toggle button should be visible on animated page');
+    assert.equal(res.btnInitialPressed, 'false');
+    // Mid-draw state before pausing
+    assert.equal(res.midHasDraw, true, 'draw path should still have .st-draw mid-animation');
+    assert.equal(res.midChildHasDraw, true, 'grouped draw child should still have .st-draw mid-animation');
+    assert.notEqual(res.midDash, '6px, 4px', 'draw path should still be drawing mid-animation');
+    assert.notEqual(res.midChildDash, '6px, 4px', 'grouped draw child should still be drawing mid-animation');
+    // Immediately after clicking「暂停动画」mid-draw
+    assert.equal(res.btnPausedPressed, 'true');
+    assert.equal(res.htmlPausedClass, true);
+    assert.equal(res.afterPauseHasDraw, false, 'pausing motion mid-draw should clear .st-draw');
+    assert.equal(res.afterPauseDash, '6px, 4px', 'pausing motion mid-draw should restore dashed stroke-dasharray');
+    assert.equal(res.afterPauseChildHasDraw, false, 'pausing motion mid-draw should clear .st-draw on grouped child');
+    assert.equal(res.afterPauseChildDash, '6px, 4px', 'pausing motion mid-draw should restore dashed stroke-dasharray on grouped child');
+    // After resuming motion
+    assert.equal(res.btnResumedPressed, 'false');
+    assert.equal(res.afterResumeHasDraw, false);
+    assert.equal(res.afterResumeDash, '6px, 4px');
     // Returning to hidden step re-arms .st-draw
     assert.equal(res.backOffHasDraw, true);
     assert.equal(res.backChildOffHasDraw, true);
