@@ -19,7 +19,7 @@ import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopic, codeRev, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
-import { SVG_POLICY, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, summarizeTelemetry } from './visual-validator.mjs';
+import { SVG_POLICY, createGateMap, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, summarizeTelemetry } from './visual-validator.mjs';
 import { repairAnswer } from './answer-repair.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, reportFeedback, crumb, inRequest, routeOf, count, head, tail, hostOf } from './sentry.mjs';
 import { recordFeedback, FEEDBACK_MAX_BODY } from './feedback.mjs';
@@ -2140,13 +2140,12 @@ function stripSvgProlog(src) {
 }
 // 检查交回来的回答：和学习页一样按大括号切出每个对象（LaTeX 少写的反斜杠照样补），
 // 再照 Antigravity App 模式交答案时的规矩查：每个对象都要解析得了、最后一个要写完、svg 要是完整的 <svg>…</svg>
-// 解析完再过共享视觉校验器的 8 项门禁（纯文字回退、SVG 不完整/超大/标签不闭合等都拒绝）。
+// 解析完再过共享视觉校验器的全部质量门禁（纯文字回退、SVG 不完整/超大/标签不闭合/对比度/结构错误等都拒绝）。
 function checkAnswer(text) {
   const objs = [];
   let depth = 0, start = -1, inStr = false, escp = false, n = 0, repaired = false;
   // 解析失败时各门禁全算未通过（和 validateAnswer 解析失败时的 gates 一致）
-  const failGates = { json_format: false, view_required: false, svg_root_and_viewbox: false, svg_size_limit: false, svg_balanced_tags: false, svg_forbidden_tags: false, svg_step_parity: false, svg_text_density: false };
-  const fail = (msg) => ({ ok: false, objs, error: msg, errors: [msg], gates: failGates, repaired });
+  const fail = (msg) => ({ ok: false, objs, error: msg, errors: [msg], gates: createGateMap(false), repaired });
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (inStr) {

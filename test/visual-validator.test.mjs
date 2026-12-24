@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   QUALITY_GATES,
+  createGateMap,
   MAX_WORDS_PER_TEXT,
   MAX_TOTAL_WORDS,
   MAX_LABEL_UNITS,
@@ -18,8 +19,10 @@ import {
   countTextUnits,
   validateAnswer,
   validateSvgMarkup,
+  validateViewBlock,
   validateBlocks,
   buildRepairPrompt,
+  appendTelemetry,
   summarizeTelemetry,
   telemetryFilePath,
 } from '../visual-validator.mjs';
@@ -357,8 +360,8 @@ test('Gate 8 (svg_text_density): passes all 3 canonical answer-spec.md diagrams 
     '<circle cx="450" cy="110" r="60" style="fill:var(--marker);stroke:var(--r-causes)"/>' +
     '<text x="150" y="105" text-anchor="middle">输入层</text>' +
     '<text x="150" y="128" text-anchor="middle">特征提取</text>' +
-    '<text x="450" y="105" text-anchor="middle">输出层</text>' +
-    '<text x="450" y="128" text-anchor="middle">分类预测</text>' +
+    '<text x="450" y="105" text-anchor="middle" style="fill:var(--marker-ink)">输出层</text>' +
+    '<text x="450" y="128" text-anchor="middle" style="fill:var(--marker-ink)">分类预测</text>' +
     '</svg>';
   const circleRes = validateSvgMarkup(circleSvg);
   assert.equal(circleRes.ok, true, `Expected circle diagram to pass, got: ${circleRes.errors.join('; ')}`);
@@ -524,6 +527,282 @@ test('Highlight token pairing: rejects omitted fill or --ink/--ink-2/--ink-3 ove
   const r6 = validateSvgMarkup(nestedNormal);
   assert.equal(r6.ok, true, `Expected nested normal inner rect to pass, got: ${r6.errors.join('; ')}`);
   assert.equal(r6.metrics.highlightInkMismatches, 0);
+  assert.equal(r6.gates.svg_highlight_contrast, true);
+});
+
+test('Gate 9 & 10 (svg_highlight_contrast & view_schema): all 5 failure paths flip gates, surface in buildRepairPrompt, and record fail in summarizeTelemetry', () => {
+  assert.equal(QUALITY_GATES.length, 10);
+  assert.ok(QUALITY_GATES.includes('svg_highlight_contrast'));
+  assert.ok(QUALITY_GATES.includes('view_schema'));
+  assert.deepEqual(Object.keys(createGateMap(true)), [...QUALITY_GATES]);
+
+  const cases = [
+    {
+      name: 'highlight_contrast',
+      expectedGate: 'svg_highlight_contrast',
+      answer: [
+        JSON.stringify({ t: 'text', md: '说明' }),
+        JSON.stringify({
+          t: 'view',
+          kind: 'draw',
+          title: '高亮对比度失败',
+          alt: '高亮矩形',
+          svg:
+            '<svg viewBox="0 0 400 140">' +
+            '<rect x="40" y="30" width="160" height="60" style="fill:var(--marker)"/>' +
+            '<text x="120" y="66" text-anchor="middle">深色字</text>' +
+            '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+            '</svg>',
+        }),
+      ].join('\n'),
+    },
+    {
+      name: 'invalid_kind',
+      expectedGate: 'view_schema',
+      answer: [
+        JSON.stringify({ t: 'text', md: '说明' }),
+        JSON.stringify({ t: 'view', kind: 'unknown_kind', title: '非法类型' }),
+      ].join('\n'),
+    },
+    {
+      name: 'compare_too_few',
+      expectedGate: 'view_schema',
+      answer: [
+        JSON.stringify({ t: 'text', md: '说明' }),
+        JSON.stringify({ t: 'view', kind: 'compare', title: '对比', items: [{ name: 'A' }] }),
+      ].join('\n'),
+    },
+    {
+      name: 'formula_missing_tex',
+      expectedGate: 'view_schema',
+      answer: [
+        JSON.stringify({ t: 'text', md: '说明' }),
+        JSON.stringify({ t: 'view', kind: 'formula', title: '公式' }),
+      ].join('\n'),
+    },
+    {
+      name: 'instance_missing_code_and_rows',
+      expectedGate: 'view_schema',
+      answer: [
+        JSON.stringify({ t: 'text', md: '说明' }),
+        JSON.stringify({ t: 'view', kind: 'instance', title: '示例' }),
+      ].join('\n'),
+    },
+  ];
+
+  // Also check non-view block directly via validateViewBlock
+  const nonViewRes = validateViewBlock({ t: 'text', md: '不是图' });
+  assert.equal(nonViewRes.ok, false);
+  assert.equal(nonViewRes.gates.view_schema, false);
+
+  for (const c of cases) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `vl-gate-${c.name}-`));
+    try {
+      const res = validateAnswer(c.answer);
+      assert.equal(res.ok, false, `Expected ${c.name} to fail`);
+      assert.equal(res.gates[c.expectedGate], false, `Expected ${c.name} to flip ${c.expectedGate} to false`);
+
+      const prompt = buildRepairPrompt('BASE', c.answer, res, 1);
+      assert.ok(prompt.includes(c.expectedGate), `Expected buildRepairPrompt for ${c.name} to include ${c.expectedGate}`);
+
+      appendTelemetry(tmp, {
+        endpoint: 'ask',
+        mode: 'deep',
+        ok: res.ok,
+        initialOk: res.ok,
+        repairAttempts: 0,
+        latencyMs: 120,
+        gates: res.gates,
+        errors: res.errors,
+      });
+      const tel = summarizeTelemetry(tmp);
+      assert.equal(tel.failed, 1);
+      assert.equal(tel.gates[c.expectedGate].fail, 1, `Expected telemetry fail=1 for ${c.expectedGate} in ${c.name}`);
+      assert.ok(tel.gates[c.expectedGate].passRate < 1, `Expected passRate < 1 for ${c.expectedGate} in ${c.name}`);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+});
+
+test('summarizeTelemetry remains backward-compatible with legacy 8-gate JSONL records', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-legacy-tel-'));
+  try {
+    const file = telemetryFilePath(tmp);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const legacyRec = {
+      at: '2026-01-01T00:00:00Z',
+      endpoint: 'ask',
+      mode: 'deep',
+      ok: true,
+      initialOk: true,
+      repairAttempts: 0,
+      latencyMs: 100,
+      gates: {
+        json_format: true,
+        view_required: true,
+        svg_root_and_viewbox: true,
+        svg_size_limit: true,
+        svg_balanced_tags: true,
+        svg_forbidden_tags: true,
+        svg_step_parity: true,
+        svg_text_density: true,
+      },
+      errors: [],
+    };
+    const newPassRec = {
+      at: '2026-01-02T00:00:00Z',
+      endpoint: 'ask',
+      mode: 'deep',
+      ok: true,
+      initialOk: true,
+      repairAttempts: 0,
+      latencyMs: 200,
+      gates: createGateMap(true),
+      errors: [],
+    };
+    fs.writeFileSync(file, [JSON.stringify(legacyRec), JSON.stringify(newPassRec)].join('\n') + '\n', 'utf8');
+    const tel = summarizeTelemetry(tmp);
+    assert.equal(tel.total, 2);
+    assert.equal(tel.passed, 2);
+    assert.equal(tel.gates.json_format.pass, 2);
+    assert.equal(tel.gates.svg_highlight_contrast.pass, 1);
+    assert.equal(tel.gates.svg_highlight_contrast.fail, 0);
+    assert.equal(tel.gates.svg_highlight_contrast.passRate, 1);
+    assert.equal(tel.gates.view_schema.pass, 1);
+    assert.equal(tel.gates.view_schema.fail, 0);
+    assert.equal(tel.gates.view_schema.passRate, 1);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Segmented <tspan> fill & coordinate inheritance: accepts safe override, rejects mixed low-contrast tspan, and tracks dx/dy', () => {
+  // 1. Safe <tspan style="fill:var(--marker-ink)"> inside <rect style="fill:var(--marker)"> passes
+  const safeTspan =
+    '<svg viewBox="0 0 400 140">' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--marker)"/>' +
+    '<text x="120" y="66" text-anchor="middle"><tspan style="fill:var(--marker-ink)">高亮</tspan></text>' +
+    '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rSafe = validateSvgMarkup(safeTspan);
+  assert.equal(rSafe.ok, true, `Expected safe tspan to pass, got: ${rSafe.errors.join('; ')}`);
+  assert.equal(rSafe.metrics.highlightInkMismatches, 0);
+  assert.equal(rSafe.gates.svg_highlight_contrast, true);
+
+  // 2. Mixed safe + low-contrast <tspan> in same <text> is rejected
+  const mixedTspan =
+    '<svg viewBox="0 0 400 140">' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--marker)"/>' +
+    '<text x="120" y="66" text-anchor="middle">' +
+    '<tspan style="fill:var(--marker-ink)">安全</tspan>' +
+    '<tspan style="fill:var(--ink)">危险</tspan>' +
+    '</text>' +
+    '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rMixed = validateSvgMarkup(mixedTspan);
+  assert.equal(rMixed.ok, false);
+  assert.equal(rMixed.metrics.highlightInkMismatches, 1);
+  assert.equal(rMixed.gates.svg_highlight_contrast, false);
+  assert.ok(rMixed.errors.some((e) => e.includes('危险') && e.includes('var(--marker-ink)')), rMixed.errors.join('; '));
+
+  // 3. Ancestor <g> fill inherited by <text>, overridden to low-contrast by <tspan>
+  const gOverride =
+    '<svg viewBox="0 0 400 140">' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--marker)"/>' +
+    '<g style="fill:var(--marker-ink)">' +
+    '<text x="120" y="66" text-anchor="middle">安全前缀<tspan style="fill:var(--ink-2)">暗色后缀</tspan></text>' +
+    '</g>' +
+    '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rG = validateSvgMarkup(gOverride);
+  assert.equal(rG.ok, false);
+  assert.equal(rG.metrics.highlightInkMismatches, 1);
+  assert.equal(rG.gates.svg_highlight_contrast, false);
+
+  // 4. <tspan> dy shifts second line into highlight rect -> caught; absolute y shifts outside -> passes
+  const dyIntoBox =
+    '<svg viewBox="0 0 400 180">' +
+    '<rect x="40" y="70" width="160" height="60" rx="8" style="fill:var(--accent)"/>' +
+    '<text x="120" y="45" text-anchor="middle">' +
+    '<tspan style="fill:var(--ink)">标题在框外</tspan>' +
+    '<tspan x="120" dy="50" style="fill:var(--ink)">正文掉进框内</tspan>' +
+    '</text>' +
+    '<line x1="200" y1="100" x2="300" y2="100" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rDy = validateSvgMarkup(dyIntoBox);
+  assert.equal(rDy.ok, false);
+  assert.equal(rDy.metrics.highlightInkMismatches, 1);
+  assert.equal(rDy.gates.svg_highlight_contrast, false);
+});
+
+test('Generic shape highlight contrast: detects <circle>, <ellipse>, and <polygon> with translate/data-step and allows proper ink, stroke-only, and nested normal shapes', () => {
+  // 1. <circle style="fill:var(--marker)"> + default text -> rejected; with --marker-ink -> passes
+  const badCircle =
+    '<svg viewBox="0 0 400 160">' +
+    '<circle cx="120" cy="80" r="45" style="fill:var(--marker)"/>' +
+    '<text x="120" y="85" text-anchor="middle">核心圆</text>' +
+    '</svg>';
+  const rcBad = validateSvgMarkup(badCircle);
+  assert.equal(rcBad.ok, false);
+  assert.equal(rcBad.gates.svg_highlight_contrast, false);
+  assert.equal(rcBad.metrics.highlightInkMismatches, 1);
+
+  const goodCircle = badCircle.replace('<text x="120" y="85" text-anchor="middle">', '<text x="120" y="85" text-anchor="middle" style="fill:var(--marker-ink)">');
+  const rcGood = validateSvgMarkup(goodCircle);
+  assert.equal(rcGood.ok, true, rcGood.errors.join('; '));
+  assert.equal(rcGood.gates.svg_highlight_contrast, true);
+
+  // 2. <ellipse style="fill:var(--accent)"> + --ink-2 text -> rejected; with --accent-ink -> passes
+  const badEllipse =
+    '<svg viewBox="0 0 400 160">' +
+    '<ellipse cx="180" cy="80" rx="80" ry="40" style="fill:var(--accent)"/>' +
+    '<text x="180" y="85" text-anchor="middle" style="fill:var(--ink-2)">椭圆节点</text>' +
+    '</svg>';
+  const reBad = validateSvgMarkup(badEllipse);
+  assert.equal(reBad.ok, false);
+  assert.equal(reBad.gates.svg_highlight_contrast, false);
+  assert.equal(reBad.metrics.highlightInkMismatches, 1);
+
+  const goodEllipse = badEllipse.replace('var(--ink-2)', 'var(--accent-ink)');
+  const reGood = validateSvgMarkup(goodEllipse);
+  assert.equal(reGood.ok, true, reGood.errors.join('; '));
+  assert.equal(reGood.gates.svg_highlight_contrast, true);
+
+  // 3. Diamond <polygon style="fill:var(--accent)"> inside <g transform="translate(100, 20)">
+  //    Center (100+60, 20+50) = (160, 70) is inside; corner (100+10, 20+10) = (110, 30) is outside diamond despite being inside bbox
+  const badDiamond =
+    '<svg viewBox="0 0 400 160">' +
+    '<g transform="translate(100, 20)">' +
+    '<polygon points="60,0 120,50 60,100 0,50" style="fill:var(--accent)"/>' +
+    '<text x="60" y="55" text-anchor="middle" style="fill:var(--ink-3)">条件分支</text>' +
+    '<text x="10" y="10" text-anchor="middle" style="fill:var(--ink)">角外标注</text>' +
+    '</g>' +
+    '</svg>';
+  const rpBad = validateSvgMarkup(badDiamond);
+  assert.equal(rpBad.ok, false);
+  assert.equal(rpBad.gates.svg_highlight_contrast, false);
+  assert.equal(rpBad.metrics.highlightInkMismatches, 1);
+  assert.ok(rpBad.errors.some((e) => e.includes('条件分支') && !e.includes('角外标注')), rpBad.errors.join('; '));
+
+  const goodDiamond = badDiamond.replace('var(--ink-3)', 'var(--accent-ink)');
+  const rpGood = validateSvgMarkup(goodDiamond);
+  assert.equal(rpGood.ok, true, rpGood.errors.join('; '));
+  assert.equal(rpGood.gates.svg_highlight_contrast, true);
+
+  // 4. Stroke-only highlight circle and nested normal circle inside --marker rect must NOT false-positive
+  const safeShapes =
+    '<svg viewBox="0 0 400 160">' +
+    '<circle cx="90" cy="80" r="45" style="fill:none;stroke:var(--marker);stroke-width:3"/>' +
+    '<text x="90" y="85" text-anchor="middle" style="fill:var(--ink)">描边圆</text>' +
+    '<rect x="180" y="20" width="180" height="120" rx="10" style="fill:var(--marker)"/>' +
+    '<circle cx="270" cy="80" r="45" style="fill:var(--sheet);stroke:var(--rule)"/>' +
+    '<text x="270" y="85" text-anchor="middle" style="fill:var(--ink)">嵌套普通圆</text>' +
+    '</svg>';
+  const rSafeShapes = validateSvgMarkup(safeShapes);
+  assert.equal(rSafeShapes.ok, true, rSafeShapes.errors.join('; '));
+  assert.equal(rSafeShapes.gates.svg_highlight_contrast, true);
+  assert.equal(rSafeShapes.metrics.highlightInkMismatches, 0);
 });
 
 test('buildRepairPrompt includes actionable guidance for removing card grids, shortening labels, and adding structural encoding', () => {

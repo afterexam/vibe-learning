@@ -91,6 +91,16 @@ test('repair fails twice on a renderable block: best-effort block kept (page san
   assert.equal(r.validation.ok, false);
 });
 
+test('repair fails twice on a view_schema failing block: unrenderable block is dropped', async () => {
+  const badFormula = { t: 'view', kind: 'formula', title: '缺公式' };
+  const text = L(TEXT1, GOOD_VIEW, badFormula, TEXT2);
+  const r = await repairAnswer({ text, run: async () => ({ text: JSON.stringify(badFormula) }) });
+  assert.equal(r.calls, 2);
+  assert.equal(r.dropped, 1);
+  assert.deepEqual(scanAnswer(r.text).slots.map((s) => s.obj), [TEXT1, GOOD_VIEW, TEXT2]);
+  assert.equal(r.validation.ok, true);
+});
+
 test('second attempt fixes the block using the first attempt\'s output and its own errors', async () => {
   const text = L(TEXT1, BROKEN_VIEW);
   const prompts = [];

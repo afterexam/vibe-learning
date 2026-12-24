@@ -72,13 +72,13 @@ export function scanAnswer(text) {
   return { slots };
 }
 
-// 一块能不能照原样（让页面的 DOMPurify 清一遍）显示：根元素、viewBox、标签闭合都对，kind 合法
+// 一块能不能照原样（让页面的 DOMPurify 清一遍）显示：view 结构、根元素、viewBox、标签闭合都对
 function renderable(obj) {
   if (!obj || obj.t !== 'view') return false;
   const r = validateViewBlock(obj, { where: '' });
   if (r.ok) return true;
-  if (r.errors.some((e) => /kind「|不是 view 块|至少需要 2 步|items 至少两样|缺少 tex|缺少 code/.test(e))) return false;
-  return r.gates.svg_root_and_viewbox !== false && r.gates.svg_balanced_tags !== false;
+  if (obj.kind === 'steps' && (!Array.isArray(obj.steps) || obj.steps.length < 2)) return false;
+  return r.gates.view_schema !== false && r.gates.svg_root_and_viewbox !== false && r.gates.svg_balanced_tags !== false;
 }
 const viewCheck = (obj, where) => validateViewBlock(obj, { where });
 
