@@ -51,7 +51,7 @@ export const MEASURE = `(() => {
   const figs = [...document.querySelectorAll('#main .view-fig')].map((f, i) => {
     const r = f.getBoundingClientRect();
     const kind = ([...f.classList].find((c) => c.startsWith('v-')) || '').slice(2);
-    const fallbackHints = [...f.querySelectorAll('.hint')].filter((h) => vis(h, f)).length;
+    const fallbackHints = [...f.querySelectorAll('.view-fallback')].filter((h) => vis(h, f)).length;
     let svgs = 0, primitives = 0, texts = 0, overlaps = 0, outside = 0;
     for (const s of f.querySelectorAll('svg')) {
       if (!vis(s, f)) continue;

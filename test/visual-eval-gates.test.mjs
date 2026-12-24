@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   EXPECTED_CHECK_VIEWPORTS,
+  MEASURE,
   analyzeVisual,
   parseCheckResult,
   runCheck,
@@ -318,7 +319,34 @@ test('check.mjs integration: checkTopic failure and missing Chrome exit with cod
   }
 });
 
-test('E2E dry-run fixtures: pure text, empty SVG, and text-wall SVG are all penalized accurately', { skip: !CHROME }, async () => {
+test('fallbackHints: template.html separates .view-fallback from log-scale .hint and MEASURE only counts .view-fallback', () => {
+  const tpl = fs.readFileSync(path.join(REPO, 'template.html'), 'utf8');
+  assert.match(tpl, /<p class="hint view-fallback">这张图没画出来。<\/p>/);
+  assert.match(tpl, /<p class="hint">对数刻度：每长一截是十倍。<\/p>/);
+  assert.match(MEASURE, /querySelectorAll\('\.view-fallback'\)/);
+  assert.doesNotMatch(MEASURE, /querySelectorAll\('\.hint'\)/);
+
+  const rWithFallback = makeHealthyResult({
+    layout: {
+      overlaps: 0,
+      outside: 0,
+      tooWide: 0,
+      renderedSvgs: 1,
+      primitives: 3,
+      fallbackHints: 1,
+      figs: [
+        { i: 0, kind: 'draw', width: 700, tooWide: false, svgs: 1, primitives: 3, fallbackHints: 0, texts: 4, overlaps: 0, outside: 0 },
+        { i: 1, kind: 'scale', width: 700, tooWide: false, svgs: 0, primitives: 0, fallbackHints: 1, texts: 0, overlaps: 0, outside: 0 },
+      ],
+    },
+  });
+  assert.equal(score(rWithFallback), 98);
+  const gateFailures = checkDryRunGate([rWithFallback], { failed: false, issues: [] });
+  assert.equal(gateFailures.length, 1);
+  assert.match(gateFailures[0], /存在渲染回退提示\(1\)/);
+});
+
+test('E2E dry-run fixtures: pure text, empty SVG, text-wall SVG, and log-scale diagram are scored accurately', { skip: !CHROME }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-eval-e2e-'));
   try {
     // 1. 纯文字回答
@@ -367,6 +395,34 @@ test('E2E dry-run fixtures: pure text, empty SVG, and text-wall SVG are all pena
     assert.ok(rWall.score < 100, `text-wall SVG score should be < 100, got ${rWall.score}`);
     const wallMd = fs.readFileSync(path.join(wallOut, 'summary.md'), 'utf8');
     assert.match(wallMd, /svg_text_density/);
+
+    // 4. 含对数刻度图（渲染 <p class="hint">对数刻度：每长一截是十倍。</p>）的正常回答不应误扣分或触发 dry-run 失败
+    const logFix = path.join(tmp, 'log-scale.txt');
+    const logOut = path.join(tmp, 'out-log');
+    const sample = fs.readFileSync(path.join(REPO, 'eval', 'fixtures', 'answer-sample.txt'), 'utf8').trim();
+    const logScaleBlock = JSON.stringify({
+      t: 'view',
+      kind: 'scale',
+      title: '延迟量级对比',
+      alt: '对数刻度柱状对比图',
+      log: true,
+      unit: 'ms',
+      items: [
+        { name: '内存读取', value: 0.0001, label: '0.1 μs' },
+        { name: '本机回环', value: 0.1, label: '0.1 ms' },
+        { name: '跨洋往返', value: 150, label: '150 ms' },
+      ],
+    });
+    fs.writeFileSync(logFix, `${sample}\n${logScaleBlock}\n`);
+    const logRun = await runVisualEval(['--dry-run', '--limit', '1', '--fixture', logFix, '--out', logOut]);
+    assert.equal(logRun.exit, 0, `log-scale run failed: ${logRun.stderr}`);
+    const logRes = JSON.parse(fs.readFileSync(path.join(logOut, 'results.json'), 'utf8'));
+    const rLog = logRes.results[0];
+    assert.equal(rLog.answered, true);
+    assert.ok(rLog.layout.figs.some((f) => f.kind === 'scale'), 'expected a rendered scale figure');
+    assert.equal(rLog.layout.fallbackHints, 0, `log-scale .hint should not be counted as fallbackHints`);
+    assert.equal(rLog.score, 100, `log-scale diagram should not lose points, got ${rLog.score}`);
+    assert.deepEqual(checkDryRunGate([rLog], logRes.baseline), []);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
