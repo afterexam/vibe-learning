@@ -76,7 +76,7 @@ test('customSubmit persists serialized repaired JSON in qa.raw', async () => {
     learner: 'learner',
     brief: 'brief',
   }));
-  const port = 43100 + Math.floor(Math.random() * 1000);
+  const port = await getFreePort();
   const child = spawn(process.execPath, [path.resolve('./serve.mjs'), 'run'], {
     env: { ...process.env, VIBE_LEARNING_HOME: tmpHome, VIBE_LEARNING_PORT: String(port) },
     stdio: ['ignore', 'pipe', 'pipe'],
