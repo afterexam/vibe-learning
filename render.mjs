@@ -214,5 +214,6 @@ function checkBlock(b, at, warnings) {
   } else {
     const sr = validateStructuredView(b, { where: at });
     for (const err of sr.errors) warnings.push(err);
+    for (const warn of sr.warnings) warnings.push(warn);
   }
 }

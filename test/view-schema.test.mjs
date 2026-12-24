@@ -193,7 +193,7 @@ test('all 8 previously unchecked empty/hallucinated structured views are rejecte
     { t: 'view', kind: 'web', title: '空关系网' },
     { t: 'view', kind: 'flow', title: '空流程图', steps: [] },
     { t: 'view', kind: 'cause', title: '空因果链', chain: [] },
-    { t: 'view', kind: 'analogy', title: '缺 breaks 类比', pairs: [{ real: 'A', like: 'B' }] },
+    { t: 'view', kind: 'analogy', title: '空类比', pairs: [] },
     { t: 'view', kind: 'layers', title: '单层', layers: [{ name: '仅一层' }] },
     { t: 'view', kind: 'timeline', title: '空时间线', events: [] },
     { t: 'view', kind: 'scale', title: '空刻度尺', items: [] },
@@ -240,7 +240,7 @@ test('5 non-SVG views shielded with valid svg are rejected instead of short-circ
   }
 });
 
-test('detailed structured view edge cases: compare rows/column parity, scale numeric values, web links, flow actors, cause/layers text', () => {
+test('fatal structured view edge cases fail view_schema and checkTopic', () => {
   const cases = [
     {
       name: 'compare missing rows',
@@ -248,63 +248,28 @@ test('detailed structured view edge cases: compare rows/column parity, scale num
       expect: /rows/,
     },
     {
-      name: 'compare mismatched values length',
-      view: {
-        t: 'view',
-        kind: 'compare',
-        items: [{ name: 'A' }, { name: 'B' }],
-        rows: [{ aspect: '速度', values: ['快'] }],
-      },
-      expect: /values/,
-    },
-    {
       name: 'scale empty items',
       view: { t: 'view', kind: 'scale', items: [] },
       expect: /items/,
     },
     {
-      name: 'scale non-numeric or empty string value',
-      view: { t: 'view', kind: 'scale', items: [{ name: 'A', value: '' }, { name: 'B', value: 10 }] },
-      expect: /value/,
-    },
-    {
-      name: 'web > 10 links',
+      name: 'web all links missing name',
       view: {
         t: 'view',
         kind: 'web',
         center: { name: '核心' },
-        links: Array.from({ length: 11 }, (_, i) => ({ rel: 'contains', name: `节点${i}` })),
+        links: [{ rel: 'contains', name: '' }],
       },
-      expect: /10/,
+      expect: /name/,
     },
     {
-      name: 'web invalid rel and empty name',
-      view: {
-        t: 'view',
-        kind: 'web',
-        center: { name: '核心' },
-        links: [{ rel: 'unknown_rel', name: '' }],
-      },
-      expect: /rel/,
-    },
-    {
-      name: 'flow unknown actor reference',
-      view: {
-        t: 'view',
-        kind: 'flow',
-        actors: [{ id: 'a', name: 'A' }],
-        steps: [{ title: '发消息', from: 'a', to: 'ghost' }],
-      },
-      expect: /actors/,
-    },
-    {
-      name: 'cause item missing text',
-      view: { t: 'view', kind: 'cause', chain: [{ text: '原因' }, { text: '   ' }] },
+      name: 'cause all items missing text',
+      view: { t: 'view', kind: 'cause', chain: [{ text: '' }, { text: '   ' }] },
       expect: /text/,
     },
     {
-      name: 'layers item missing name',
-      view: { t: 'view', kind: 'layers', layers: [{ name: '上层' }, { note: '缺名' }] },
+      name: 'layers all items missing name',
+      view: { t: 'view', kind: 'layers', layers: [{ note: '缺名1' }, { note: '缺名2' }] },
       expect: /name/,
     },
   ];
@@ -322,6 +287,157 @@ test('detailed structured view edge cases: compare rows/column parity, scale num
     assert.ok(
       topicRes.warnings.some((w) => c.expect.test(w)),
       `checkTopic parity failed for ${c.name}: ${topicRes.warnings.join('; ')}`,
+    );
+  }
+});
+
+test('renderable views with minor defects only emit warnings, never trigger repair, and are preserved even if repair fails', async () => {
+  const minorDefectCases = [
+    {
+      name: 'compare missing one cell in values',
+      view: {
+        t: 'view',
+        kind: 'compare',
+        title: 'TCP vs UDP',
+        items: [{ name: 'TCP' }, { name: 'UDP' }],
+        rows: [{ aspect: '速度', values: ['较慢'] }],
+      },
+      expect: /values/,
+    },
+    {
+      name: 'web unknown rel',
+      view: {
+        t: 'view',
+        kind: 'web',
+        title: '关系网',
+        center: { name: '核心' },
+        links: [{ rel: 'unknown_rel', name: '节点A' }],
+      },
+      expect: /rel/,
+    },
+    {
+      name: 'web > 10 links',
+      view: {
+        t: 'view',
+        kind: 'web',
+        title: '大关系网',
+        center: { name: '核心' },
+        links: Array.from({ length: 11 }, (_, i) => ({ rel: 'contains', name: `节点${i}` })),
+      },
+      expect: /10/,
+    },
+    {
+      name: 'flow unknown actor reference',
+      view: {
+        t: 'view',
+        kind: 'flow',
+        title: '流程',
+        actors: [{ id: 'a', name: 'A' }],
+        steps: [{ title: '发消息', from: 'a', to: 'ghost' }],
+      },
+      expect: /actors/,
+    },
+    {
+      name: 'analogy missing breaks',
+      view: {
+        t: 'view',
+        kind: 'analogy',
+        title: '缺 breaks 类比',
+        pairs: [{ real: 'A', like: 'B' }],
+      },
+      expect: /breaks/,
+    },
+    {
+      name: 'formula with valid tex and redundant svg',
+      view: {
+        t: 'view',
+        kind: 'formula',
+        title: '欧拉公式',
+        tex: 'e^{i\\pi} + 1 = 0',
+        svg: VALID_SVG,
+      },
+      expect: /svg/,
+    },
+    {
+      name: 'scale non-numeric value with non-empty items',
+      view: {
+        t: 'view',
+        kind: 'scale',
+        title: '量级',
+        items: [{ name: 'A', value: '' }, { name: 'B', value: 10 }],
+      },
+      expect: /value/,
+    },
+    {
+      name: 'cause partial empty text',
+      view: {
+        t: 'view',
+        kind: 'cause',
+        title: '因果链',
+        chain: [{ text: '原因' }, { text: '   ' }],
+      },
+      expect: /text/,
+    },
+    {
+      name: 'layers partial missing name',
+      view: {
+        t: 'view',
+        kind: 'layers',
+        title: '分层',
+        layers: [{ name: '上层' }, { note: '缺名' }],
+      },
+      expect: /name/,
+    },
+  ];
+
+  const text1 = { t: 'text', md: '先看图解。' };
+  const unrenderableTree = { t: 'view', kind: 'tree', title: '空树', nodes: [{ id: 'x' }] };
+
+  for (const c of minorDefectCases) {
+    const sr = validateStructuredView(c.view, { where: '图' });
+    assert.equal(sr.ok, true, `Expected warning-only ok=true for: ${c.name}, got errors: ${sr.errors.join('; ')}`);
+    assert.deepEqual(sr.errors, [], `Expected no fatal errors for: ${c.name}`);
+    assert.ok(sr.warnings.some((w) => c.expect.test(w)), `${c.name}: expected ${c.expect} in warnings: ${sr.warnings.join('; ')}`);
+
+    const vb = validateViewBlock(c.view, { where: '图' });
+    assert.equal(vb.ok, true, `Expected validateViewBlock ok=true for: ${c.name}`);
+    assert.equal(vb.gates.view_schema, true, `Expected view_schema=true for: ${c.name}`);
+    assert.ok(vb.warnings.some((w) => c.expect.test(w)), `${c.name}: expected warning propagated to validateViewBlock`);
+
+    const ansText = [JSON.stringify(text1), JSON.stringify(c.view)].join('\n');
+    const ans = validateAnswer(ansText);
+    assert.equal(ans.ok, true, `Expected validateAnswer ok=true for: ${c.name}`);
+    assert.equal(ans.gates.view_schema, true, `Expected answer view_schema=true for: ${c.name}`);
+    assert.ok(ans.warnings.some((w) => c.expect.test(w)));
+
+    // 1. Standalone minor-defect view: repairAnswer makes 0 model calls and keeps the view intact
+    let calls = 0;
+    const r = await repairAnswer({
+      text: ansText,
+      run: async () => {
+        calls++;
+        return { text: '修图一直失败' };
+      },
+    });
+    assert.equal(calls, 0, `${c.name}: should not trigger model repair calls`);
+    assert.equal(r.calls, 0);
+    assert.equal(r.dropped, 0, `${c.name}: must not drop renderable view`);
+    assert.deepEqual(scanAnswer(r.text).slots.map((s) => s.obj), [text1, c.view]);
+
+    // 2. Alongside a genuinely unrenderable view whose repair fails twice: minor-defect view is still kept
+    const mixedText = [JSON.stringify(text1), JSON.stringify(c.view), JSON.stringify(unrenderableTree)].join('\n');
+    const rMixed = await repairAnswer({
+      text: mixedText,
+      run: async () => ({ text: '修图一直失败' }),
+    });
+    assert.equal(rMixed.dropped, 1, `${c.name}: only the unrenderable tree should be dropped`);
+    assert.deepEqual(scanAnswer(rMixed.text).slots.map((s) => s.obj), [text1, c.view]);
+
+    // 3. Offline checkTopic still surfaces the reminder in warnings
+    const topicRes = runCheckTopicWithBlocks([text1, c.view]);
+    assert.ok(
+      topicRes.warnings.some((w) => c.expect.test(w)),
+      `checkTopic should still warn for ${c.name}: ${topicRes.warnings.join('; ')}`,
     );
   }
 });

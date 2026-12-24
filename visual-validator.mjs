@@ -1017,6 +1017,7 @@ export function validateSvgMarkup(svg, opts = {}) {
 export function validateViewBlock(b, opts = {}) {
   const { where = 'view 块' } = opts;
   const errors = [];
+  const warnings = [];
   const gates = {
     view_schema: true,
     svg_root_and_viewbox: true,
@@ -1033,11 +1034,11 @@ export function validateViewBlock(b, opts = {}) {
 
   if (!b || b.t !== 'view') {
     gates.view_schema = false;
-    return { ok: false, errors: [`${where}不是 view 块`], gates };
+    return { ok: false, errors: [`${where}不是 view 块`], warnings, gates };
   }
   if (!VIEW_KINDS.includes(b.kind)) {
     gates.view_schema = false;
-    return { ok: false, errors: [`${where}的 kind「${b.kind}」不合法，只能是 ${VIEW_KINDS.join(' / ')}`], gates };
+    return { ok: false, errors: [`${where}的 kind「${b.kind}」不合法，只能是 ${VIEW_KINDS.join(' / ')}`], warnings, gates };
   }
   if (b.kind === 'draw') {
     mergeSvg(validateSvgMarkup(b.svg, { ...opts, where: `${where}(draw)` }));
@@ -1056,13 +1057,14 @@ export function validateViewBlock(b, opts = {}) {
     }
   } else {
     const sr = validateStructuredView(b, { where });
+    if (sr.warnings?.length) warnings.push(...sr.warnings);
     if (!sr.ok) {
       gates.view_schema = false;
       errors.push(...sr.errors);
     }
   }
 
-  return { ok: errors.length === 0, errors, gates };
+  return { ok: errors.length === 0, errors, warnings, gates };
 }
 
 // 校验已解析的 blocks 数组
@@ -1070,6 +1072,7 @@ export function validateBlocks(blocks, opts = {}) {
   const { requireView = true } = opts;
   const list = arr(blocks);
   const errors = [];
+  const warnings = [];
   const gates = {
     json_format: true,
     view_required: true,
@@ -1106,12 +1109,13 @@ export function validateBlocks(blocks, opts = {}) {
     const r = validateViewBlock(v, { ...opts, where: `第 ${idx + 1} 张图` });
     for (const k of Object.keys(r.gates)) if (r.gates[k] === false) gates[k] = false;
     errors.push(...r.errors);
+    if (r.warnings?.length) warnings.push(...r.warnings);
   });
 
-  return { ok: errors.length === 0, errors, gates, viewCount: views.length };
+  return { ok: errors.length === 0, errors, warnings, gates, viewCount: views.length };
 }
 
-// 校验完整的模型原始文本输出（覆盖全部 8 项视觉质量门禁）
+// 校验完整的模型原始文本输出（覆盖全部视觉质量门禁）
 export function validateAnswer(text, opts = {}) {
   const parsed = parseAnswerObjects(text);
   if (!parsed.ok) {
@@ -1120,6 +1124,7 @@ export function validateAnswer(text, opts = {}) {
       objs: parsed.objs,
       error: parsed.error,
       errors: parsed.errors,
+      warnings: [],
       gates: {
         json_format: false,
         view_required: false,
@@ -1140,6 +1145,7 @@ export function validateAnswer(text, opts = {}) {
     objs: parsed.objs,
     error: res.errors[0] || null,
     errors: res.errors,
+    warnings: res.warnings,
     gates: res.gates,
     viewCount: res.viewCount,
   };

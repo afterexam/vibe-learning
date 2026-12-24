@@ -22,28 +22,30 @@ const isFiniteNumeric = (v) => {
 };
 
 // 校验 11 类非 SVG 结构化视图块（以及非 SVG 视图误带 svg 字段的场景）。
-// 返回 { ok: boolean, errors: string[] }
+// 分两档返回 { ok: boolean, errors: string[], warnings: string[] }：
+// - errors：前端 template.html 真画不出来的致命缺项（缺 root / items / rows / steps / chain / pairs / layers / code|rows / events / tex 等），
+//   会让 view_schema 门禁为 false，触发修图并在修图失败后丢弃。
+// - warnings：前端 template.html 本来就能兜底渲染的小毛病（对比表单元格数不等、关系图超过 10 条或未知 rel、流程图某步 actor 不在 actors、
+//   类比缺 breaks、scale 某项非数值、有效结构化视图顺带 svg 等），只记提醒，不触发修图也不删图。
 export function validateStructuredView(block, opts = {}) {
   const { where = 'view 块' } = opts;
   const errors = [];
+  const warnings = [];
 
   if (!block || typeof block !== 'object' || block.t !== 'view') {
-    return { ok: false, errors: [`${where}不是 view 块`] };
+    return { ok: false, errors: [`${where}不是 view 块`], warnings };
   }
   const k = block.kind;
   if (!VIEW_KINDS.includes(k)) {
-    return { ok: false, errors: [`${where}的 kind「${k}」不合法，只能是 ${VIEW_KINDS.join(' / ')}`] };
+    return { ok: false, errors: [`${where}的 kind「${k}」不合法，只能是 ${VIEW_KINDS.join(' / ')}`], warnings };
   }
   if (SVG_VIEW_KINDS.includes(k)) {
-    return { ok: true, errors: [] };
+    return { ok: true, errors, warnings };
   }
 
   const prefix = `${where}(${k})：`;
   const bad = (msg) => errors.push(`${prefix}${msg}`);
-
-  if (str(block.svg)) {
-    bad(`非 SVG 视图不支持 svg 字段（前端渲染器会忽略 v.svg）；若要画自定义 SVG 请改为 kind: "draw"，否则请移除 svg 并补齐 ${k} 所需的结构化字段`);
-  }
+  const warn = (msg) => warnings.push(`${prefix}${msg}`);
 
   if (k === 'tree') {
     if (!block.root || typeof block.root !== 'object' || !str(block.root.name)) {
@@ -57,13 +59,17 @@ export function validateStructuredView(block, opts = {}) {
     if (!links.length) {
       bad('links 不能为空');
     } else {
-      if (links.length > 10) bad('links 超过 10 个，画不下');
+      const hasNamedLink = links.some((l) => str(l?.name));
+      if (!hasNamedLink) {
+        bad('links 至少需要一项包含非空 name');
+      }
+      if (links.length > 10) warn('links 超过 10 个，画不下（页面将只显示前 10 条）');
       links.forEach((l, i) => {
         if (!WEB_RELATIONS.includes(l?.rel)) {
-          bad(`links[${i}].rel「${l?.rel}」只能是 ${WEB_RELATIONS.join(' / ')}`);
+          warn(`links[${i}].rel「${l?.rel}」只能是 ${WEB_RELATIONS.join(' / ')}`);
         }
-        if (!str(l?.name)) {
-          bad(`links[${i}].name 必须为非空字符串`);
+        if (hasNamedLink && !str(l?.name)) {
+          warn(`links[${i}].name 必须为非空字符串`);
         }
       });
     }
@@ -77,7 +83,7 @@ export function validateStructuredView(block, opts = {}) {
       for (const s of steps) {
         for (const f of ['from', 'to', 'at']) {
           if (s?.[f] != null && !actors.has(s[f])) {
-            bad(`步骤「${s?.title ?? ''}」的 ${f}「${s[f]}」不在 actors 里`);
+            warn(`步骤「${s?.title ?? ''}」的 ${f}「${s[f]}」不在 actors 里`);
           }
         }
       }
@@ -92,7 +98,7 @@ export function validateStructuredView(block, opts = {}) {
       rows.forEach((r, i) => {
         const vals = Array.isArray(r?.values) ? r.values : null;
         if (!vals || vals.length !== items.length) {
-          bad(`行「${r?.aspect || '#' + (i + 1)}」的 values 数量（${vals ? vals.length : 0}）要和 items 数量（${items.length}）一致`);
+          warn(`行「${r?.aspect || '#' + (i + 1)}」的 values 数量（${vals ? vals.length : 0}）要和 items 数量（${items.length}）一致`);
         }
       });
     }
@@ -100,18 +106,22 @@ export function validateStructuredView(block, opts = {}) {
     const chain = arr(block.chain);
     if (chain.length < 2) {
       bad('chain 至少需要 2 项');
-    } else if (!chain.every((c) => str(c?.text))) {
+    } else if (!chain.some((c) => str(c?.text))) {
       bad('chain 每项必须包含非空 text');
+    } else if (!chain.every((c) => str(c?.text))) {
+      warn('chain 每项必须包含非空 text');
     }
   } else if (k === 'analogy') {
     if (!arr(block.pairs).length) bad('pairs 不能为空');
-    if (!str(block.breaks)) bad('breaks（哪里不像）必须为非空字符串');
+    if (!str(block.breaks)) warn('breaks（哪里不像）必须为非空字符串');
   } else if (k === 'layers') {
     const layers = arr(block.layers);
     if (layers.length < 2) {
       bad('layers 至少需要 2 层');
-    } else if (!layers.every((l) => str(l?.name))) {
+    } else if (!layers.some((l) => str(l?.name))) {
       bad('layers 每层必须包含非空 name');
+    } else if (!layers.every((l) => str(l?.name))) {
+      warn('layers 每层必须包含非空 name');
     }
   } else if (k === 'instance') {
     if (!str(block.code) && !arr(block.rows).length) {
@@ -124,11 +134,19 @@ export function validateStructuredView(block, opts = {}) {
     if (!items.length) {
       bad('items 不能为空');
     } else if (!items.every((it) => it != null && isFiniteNumeric(it.value))) {
-      bad('items 每项的 value 必须是有限数值');
+      warn('items 每项的 value 必须是有限数值');
     }
   } else if (k === 'formula') {
     if (!str(block.tex)) bad('缺少 tex');
   }
 
-  return { ok: errors.length === 0, errors };
+  if (str(block.svg)) {
+    if (errors.length > 0) {
+      bad(`非 SVG 视图不支持 svg 字段（前端渲染器会忽略 v.svg）；若要画自定义 SVG 请改为 kind: "draw"，否则请移除 svg 并补齐 ${k} 所需的结构化字段`);
+    } else {
+      warn(`非 SVG 视图不支持 svg 字段（前端渲染器会忽略 v.svg，已按 ${k} 结构化字段渲染）；建议移除多余的 svg 字段`);
+    }
+  }
+
+  return { ok: errors.length === 0, errors, warnings };
 }
