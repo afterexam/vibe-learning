@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   QUALITY_GATES,
+  QUALITY_GATE_HINTS,
   createGateMap,
   MAX_WORDS_PER_TEXT,
   MAX_TOTAL_WORDS,
@@ -851,6 +852,159 @@ test('validateSvgMarkup skips highlight contrast check for semi-transparent shap
   assert.equal(rOpaque.ok, false);
   assert.equal(rOpaque.gates.svg_highlight_contrast, false);
   assert.equal(rOpaque.metrics.highlightInkMismatches, 4);
+});
+
+test('Strict highlight contrast whitelist: catches hardcoded colors, inherited highlight fill, light tokens, and cross-mismatched ink tokens', () => {
+  // 1. Hardcoded #fff over --accent: fails and reports literal "#fff" (NOT "var(#fff)")
+  const hardcodedHex =
+    '<svg viewBox="0 0 400 140">' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--accent)"/>' +
+    '<text x="120" y="66" text-anchor="middle" style="fill:#fff">硬编码白字</text>' +
+    '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rHex = validateSvgMarkup(hardcodedHex);
+  assert.equal(rHex.ok, false);
+  assert.equal(rHex.gates.svg_highlight_contrast, false);
+  assert.equal(rHex.metrics.highlightInkMismatches, 1);
+  assert.ok(rHex.errors.some((e) => e.includes('#fff') && !e.includes('var(#fff)') && e.includes('var(--accent-ink)')), rHex.errors.join('; '));
+
+  // 2. Parent <g style="fill:var(--accent)"> same-color inheritance onto <text> (1:1 contrast)
+  const inheritedBg =
+    '<svg viewBox="0 0 400 140">' +
+    '<g style="fill:var(--accent)">' +
+    '<rect x="40" y="30" width="160" height="60" rx="8"/>' +
+    '<text x="120" y="66" text-anchor="middle">同色继承</text>' +
+    '</g>' +
+    '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rInherit = validateSvgMarkup(inheritedBg);
+  assert.equal(rInherit.ok, false);
+  assert.equal(rInherit.gates.svg_highlight_contrast, false);
+  assert.equal(rInherit.metrics.highlightInkMismatches, 1);
+  assert.ok(rInherit.errors.some((e) => e.includes('var(--accent)') && e.includes('var(--accent-ink)')), rInherit.errors.join('; '));
+
+  // 3. Light background token --sheet over --marker
+  const sheetToken =
+    '<svg viewBox="0 0 400 140">' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--marker)"/>' +
+    '<text x="120" y="66" text-anchor="middle" style="fill:var(--sheet)">浅色令牌</text>' +
+    '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rSheet = validateSvgMarkup(sheetToken);
+  assert.equal(rSheet.ok, false);
+  assert.equal(rSheet.gates.svg_highlight_contrast, false);
+  assert.equal(rSheet.metrics.highlightInkMismatches, 1);
+  assert.ok(rSheet.errors.some((e) => e.includes('var(--sheet)') && e.includes('var(--marker-ink)')), rSheet.errors.join('; '));
+
+  // 4. Cross-mismatched ink tokens: --marker-ink on --accent and --accent-ink on --marker
+  const crossMismatch =
+    '<svg viewBox="0 0 460 140">' +
+    '<rect x="20" y="30" width="160" height="60" rx="8" style="fill:var(--accent)"/>' +
+    '<text x="100" y="66" text-anchor="middle" style="fill:var(--marker-ink)">错配一</text>' +
+    '<line x1="180" y1="60" x2="260" y2="60" style="stroke:var(--ink-2)"/>' +
+    '<rect x="260" y="30" width="160" height="60" rx="8" style="fill:var(--marker)"/>' +
+    '<text x="340" y="66" text-anchor="middle" style="fill:var(--accent-ink)">错配二</text>' +
+    '</svg>';
+  const rCross = validateSvgMarkup(crossMismatch);
+  assert.equal(rCross.ok, false);
+  assert.equal(rCross.gates.svg_highlight_contrast, false);
+  assert.equal(rCross.metrics.highlightInkMismatches, 2);
+  assert.ok(rCross.errors.some((e) => e.includes('错配一') && e.includes('var(--marker-ink)') && e.includes('var(--accent-ink)')), rCross.errors.join('; '));
+  assert.ok(rCross.errors.some((e) => e.includes('错配二') && e.includes('var(--accent-ink)') && e.includes('var(--marker-ink)')), rCross.errors.join('; '));
+});
+
+test('Closed solid <path> highlight contrast: catches violations on polygon/curved/arc/implicitly-closed paths and avoids false positives on open, stroke-only, translucent, or <defs> paths', () => {
+  // 1. Explicit Z straight-line closed path with omitted fill -> rejected with 路径 label; with --marker-ink -> passes
+  const badStraightPath =
+    '<svg viewBox="0 0 400 160">' +
+    '<path d="M 40 30 H 220 V 110 H 40 Z" style="fill:var(--marker)"/>' +
+    '<text x="130" y="75" text-anchor="middle">闭合路径</text>' +
+    '</svg>';
+  const rpBad = validateSvgMarkup(badStraightPath);
+  assert.equal(rpBad.ok, false);
+  assert.equal(rpBad.gates.svg_highlight_contrast, false);
+  assert.equal(rpBad.metrics.highlightInkMismatches, 1);
+  assert.equal(rpBad.metrics.connectorCount, 1);
+  assert.ok(rpBad.errors.some((e) => e.includes('路径') && e.includes('var(--marker-ink)')), rpBad.errors.join('; '));
+
+  const goodStraightPath = badStraightPath.replace(
+    '<text x="130" y="75" text-anchor="middle">',
+    '<text x="130" y="75" text-anchor="middle" style="fill:var(--marker-ink)">',
+  );
+  const rpGood = validateSvgMarkup(goodStraightPath);
+  assert.equal(rpGood.ok, true, rpGood.errors.join('; '));
+  assert.equal(rpGood.gates.svg_highlight_contrast, true);
+
+  // 2. Rounded-rect / pill <path> using relative arcs (a) + translate + hardcoded #fff -> rejected; with --accent-ink -> passes
+  const badArcPath =
+    '<svg viewBox="0 0 400 160">' +
+    '<g transform="translate(50, 20)">' +
+    '<path d="M 20 0 H 180 a20,20 0 0120,20 V 60 a20,20 0 01-20,20 H 20 a20,20 0 01-20-20 V 20 a20,20 0 0120-20 Z" style="fill:var(--accent)"/>' +
+    '<text x="100" y="46" text-anchor="middle" style="fill:#fff">圆角徽章</text>' +
+    '<text x="3" y="3" text-anchor="middle" style="fill:var(--ink)">圆角外</text>' +
+    '</g>' +
+    '</svg>';
+  const raBad = validateSvgMarkup(badArcPath);
+  assert.equal(raBad.ok, false);
+  assert.equal(raBad.gates.svg_highlight_contrast, false);
+  assert.equal(raBad.metrics.highlightInkMismatches, 1);
+  assert.ok(raBad.errors.some((e) => e.includes('圆角徽章') && !e.includes('圆角外')), raBad.errors.join('; '));
+
+  const goodArcPath = badArcPath.replace('style="fill:#fff"', 'style="fill:var(--accent-ink)"');
+  const raGood = validateSvgMarkup(goodArcPath);
+  assert.equal(raGood.ok, true, raGood.errors.join('; '));
+
+  // 3. Implicitly closed curved <path> (start == end without Z) -> rejected when fill omitted; passes with paired ink
+  const badImplicitCurve =
+    '<svg viewBox="0 0 400 160">' +
+    '<path d="M 60 80 Q 160 10 260 80 Q 160 150 60 80" style="fill:var(--marker)"/>' +
+    '<text x="160" y="84" text-anchor="middle">曲线闭合</text>' +
+    '</svg>';
+  const rcBad = validateSvgMarkup(badImplicitCurve);
+  assert.equal(rcBad.ok, false);
+  assert.equal(rcBad.gates.svg_highlight_contrast, false);
+  assert.equal(rcBad.metrics.highlightInkMismatches, 1);
+
+  const goodImplicitCurve = badImplicitCurve.replace(
+    '<text x="160" y="84" text-anchor="middle">',
+    '<text x="160" y="84" text-anchor="middle" style="fill:var(--marker-ink)">',
+  );
+  assert.equal(validateSvgMarkup(goodImplicitCurve).ok, true);
+
+  // 4. Open connector <path>, stroke-only closed <path> (fill:none), semi-transparent closed <path>, and <defs> <path> must NOT false-positive
+  const safePaths =
+    '<svg viewBox="0 0 600 180">' +
+    '<defs><path id="p1" d="M 0 0 H 600 V 180 H 0 Z" style="fill:var(--marker)"/></defs>' +
+    '<path d="M 20 80 Q 120 20 220 80" style="fill:none;stroke:var(--accent);stroke-width:2"/>' +
+    '<text x="120" y="60" text-anchor="middle" style="fill:var(--ink)">开放连线</text>' +
+    '<path d="M 240 30 H 360 V 110 H 240 Z" style="fill:none;stroke:var(--marker);stroke-width:3"/>' +
+    '<text x="300" y="75" text-anchor="middle" style="fill:var(--ink)">描边框</text>' +
+    '<path d="M 380 30 H 500 V 110 H 380 Z" style="fill:var(--accent);fill-opacity:0.2"/>' +
+    '<text x="440" y="75" text-anchor="middle" style="fill:var(--ink)">半透明底</text>' +
+    '<path d="M 20 130 L 140 130 L 140 170" style="fill:var(--marker)"/>' +
+    '<text x="100" y="150" text-anchor="middle" style="fill:var(--ink)">未闭合折线</text>' +
+    '</svg>';
+  const rSafe = validateSvgMarkup(safePaths);
+  assert.equal(rSafe.ok, true, rSafe.errors.join('; '));
+  assert.equal(rSafe.gates.svg_highlight_contrast, true);
+  assert.equal(rSafe.metrics.highlightInkMismatches, 0);
+
+  // 5. Long curved path stays fast due to point cap
+  const segs = Array.from({ length: 120 }, (_, i) => `Q ${40 + i * 2} 20 ${42 + i * 2} 80`).join(' ');
+  const longPathSvg =
+    `<svg viewBox="0 0 400 160"><path d="M 40 80 ${segs} V 140 H 40 Z" style="fill:var(--marker)"/>` +
+    '<text x="100" y="110" text-anchor="middle" style="fill:var(--marker-ink)">长路径</text></svg>';
+  const t0 = performance.now();
+  const rLong = validateSvgMarkup(longPathSvg);
+  const dt = performance.now() - t0;
+  assert.equal(rLong.ok, true, rLong.errors.join('; '));
+  assert.ok(dt < 200, `Expected bounded <path> sampling to stay fast, took ${dt.toFixed(1)}ms`);
+
+  // Verify QUALITY_GATE_HINTS covers all QUALITY_GATES
+  for (const gate of QUALITY_GATES) {
+    assert.equal(typeof QUALITY_GATE_HINTS[gate], 'string', `Missing QUALITY_GATE_HINTS for ${gate}`);
+    assert.ok(QUALITY_GATE_HINTS[gate].trim().length > 0, `Empty QUALITY_GATE_HINTS for ${gate}`);
+  }
 });
 
 test('buildRepairPrompt includes actionable guidance for removing card grids, shortening labels, and adding structural encoding', () => {

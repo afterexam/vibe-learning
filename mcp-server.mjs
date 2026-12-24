@@ -12,7 +12,13 @@ import os from 'node:os';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { validateBlocks, parseAnswerObjects, fixEscapes } from './visual-validator.mjs';
+import {
+  validateBlocks,
+  parseAnswerObjects,
+  fixEscapes,
+  QUALITY_GATES,
+  QUALITY_GATE_HINTS,
+} from './visual-validator.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = process.env.VIBE_LEARNING_HOME || path.join(os.homedir(), '.vibe-learning');
@@ -252,7 +258,7 @@ function parseBlockItem(item) {
     try { return JSON.parse(item); } catch { return null; }
   }
 }
-function formatValidationError(validation, { fromText = false } = {}) {
+export function formatValidationError(validation, { fromText = false } = {}) {
   const gates = validation?.gates || {};
   const allFalse = Object.keys(gates).length > 0 && Object.values(gates).every((ok) => ok === false);
   const failedGates = (allFalse && gates.json_format === false)
@@ -260,34 +266,13 @@ function formatValidationError(validation, { fromText = false } = {}) {
     : Object.entries(gates).filter(([, ok]) => ok === false).map(([g]) => g);
   const errs = (Array.isArray(validation?.errors) ? validation.errors : []).slice(0, 5);
   const hints = [];
-  if (failedGates.includes('json_format')) {
-    hints.push(fromText
-      ? '确保每行是一个完整合法的 JSON 对象，或改用 blocks 参数（每个对象一项，无需手工转义）重交。'
-      : '确保至少包含有效的 text 或 view JSON 对象。');
-  }
-  if (failedGates.includes('view_required')) {
-    hints.push('补充至少一个合法的 view 块（如 kind: "draw" 或 "steps"），不要退回纯文字回答。');
-  }
-  if (failedGates.includes('view_schema')) {
-    hints.push('检查 view 块的 kind 与对应必填字段（仅 draw/steps 支持 svg 字段）。');
-  }
-  if (failedGates.includes('svg_root_and_viewbox')) {
-    hints.push('补齐完整的 <svg viewBox="0 0 W H">…</svg>（width 与 height 须大于 0）。');
-  }
-  if (failedGates.includes('svg_size_limit')) {
-    hints.push('精简 SVG 体积至 30KB 以内。');
-  }
-  if (failedGates.includes('svg_balanced_tags')) {
-    hints.push('补齐所有未闭合或错配的 SVG 标签（例如 <g>…</g>）。');
-  }
-  if (failedGates.includes('svg_forbidden_tags')) {
-    hints.push('移除禁用标签（如 <style>/<script>/<foreignObject>/<image>/<a>/<iframe>/<use>）、外部引用与 on* 事件属性。');
-  }
-  if (failedGates.includes('svg_step_parity')) {
-    hints.push('确保 steps 至少有 2 步，且每步的 svg 或 data-step/data-say 页码与 steps 长度一致。');
-  }
-  if (failedGates.includes('svg_text_density')) {
-    hints.push('精简图内 <text> 标签字数，避免纯文字矩形卡片网格，并补充连线/箭头或非矩形图元等结构编码。');
+  for (const gate of QUALITY_GATES) {
+    if (!failedGates.includes(gate)) continue;
+    if (gate === 'json_format' && fromText) {
+      hints.push('确保每行是一个完整合法的 JSON 对象，或改用 blocks 参数（每个对象一项，无需手工转义）重交。');
+    } else if (QUALITY_GATE_HINTS[gate]) {
+      hints.push(QUALITY_GATE_HINTS[gate]);
+    }
   }
   hints.push(fromText
     ? '请在当前对话中直接修正后，用同一个 request_id 重新调用 submit_answer（推荐优先改用 blocks 参数重交）。'
@@ -348,9 +333,20 @@ async function onMessage(m) {
     return error(e.code || -32603, e.message);
   }
 }
-readline.createInterface({ input: process.stdin }).on('line', (line) => {
-  if (!line.trim()) return;
-  let m;
-  try { m = JSON.parse(line); } catch { return send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); }
-  onMessage(m);
-});
+const isMainEntry = (() => {
+  if (!process.argv[1]) return false;
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+})();
+
+if (isMainEntry) {
+  readline.createInterface({ input: process.stdin }).on('line', (line) => {
+    if (!line.trim()) return;
+    let m;
+    try { m = JSON.parse(line); } catch { return send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); }
+    onMessage(m);
+  });
+}
