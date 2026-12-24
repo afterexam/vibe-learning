@@ -48,11 +48,11 @@ export function renderTopic(dir, serve = (t) => t) {
 // 页面代码最后改动的时间：模板、回答格式或 SVG 白名单契约改了，开着的页面就刷新
 export function codeRev() {
   const m = (f) => { try { return fs.statSync(path.join(HERE, f)).mtimeMs; } catch { return 0; } };
-  return Math.max(m('template.html'), m('answer-spec.md'), m('home.html'), m('vendor/vl-theme.css'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js'), m('visual-validator.mjs'), m('view-schema.mjs'));
+  return Math.max(m('template.html'), m('answer-spec.md'), m('home.html'), m('vendor/vl-theme.css'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js'), m('vendor/vl-upload.js'), m('visual-validator.mjs'), m('view-schema.mjs'));
 }
 export async function codeRevAsync() {
   const m = async (f) => { try { return (await fsp.stat(path.join(HERE, f))).mtimeMs; } catch { return 0; } };
-  const rs = await Promise.all([m('template.html'), m('answer-spec.md'), m('home.html'), m('vendor/vl-theme.css'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js'), m('visual-validator.mjs'), m('view-schema.mjs')]);
+  const rs = await Promise.all([m('template.html'), m('answer-spec.md'), m('home.html'), m('vendor/vl-theme.css'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js'), m('vendor/vl-upload.js'), m('visual-validator.mjs'), m('view-schema.mjs')]);
   return Math.max(...rs);
 }
 
