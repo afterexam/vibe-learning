@@ -3822,20 +3822,27 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       }
       return false;
     };
+    const isText = (x) => /^(text|foreignobject)$/.test(x.tagName.toLowerCase());
     const rects = (el) => {
       const leaves = el.matches(SHAPES) ? [el] : [...el.querySelectorAll(SHAPES)];
-      return leaves.filter((x) => /^(text|foreignobject)$/.test(x.tagName.toLowerCase()) || (solid(x) && !faint(x, el))).map(shapeRect).filter((r) => r.width > 1 && r.height > 1);
+      return leaves.filter((x) => isText(x) || (solid(x) && !faint(x, el)))
+        .map((x) => ({ r: shapeRect(x), txt: isText(x) }))
+        .filter(({ r }) => r.width > 1 && r.height > 1);
     };
     const items = [];
     st.querySelectorAll('.st-pic [data-step]').forEach((el) => {
       if (el.parentElement && el.parentElement.closest('[data-step]')) return; // 组里套着的，跟着组走
+      if (el.classList.contains('st-off')) return;
       const m = parse(el);
-      if (m && +m[1] <= k + 1) items.push({ el, start: +m[1], open: m[2] == null });
+      if (m && +m[1] <= k + 1 && (m[2] == null || k + 1 <= +m[2])) items.push({ el, start: +m[1], open: m[2] == null });
     });
     const over = (a, b) => {
-      const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
-      const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-      return w > 0 && h > 0 && w * h > Math.min(a.width * a.height, b.width * b.height) * 0.3;
+      const w = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+      const h = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+      if (w <= 0 || h <= 0) return false;
+      const areaA = a.r.width * a.r.height;
+      const areaB = b.r.width * b.r.height;
+      return a.txt && b.txt ? w * h > Math.min(areaA, areaB) * 0.3 : w * h > areaA * 0.5;
     };
     const cache = new Map();
     const R = (it) => { if (!cache.has(it)) cache.set(it, rects(it.el)); return cache.get(it); };
