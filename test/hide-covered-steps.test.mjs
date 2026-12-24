@@ -189,3 +189,39 @@ test('same-position solid replacement card overlapping >50% still hides old card
   assert.equal(res.oldOff, true, 'old card overlapped >50% at same position should be hidden with st-off');
   assert.equal(res.newOff, false, 'new replacement card should remain visible');
 });
+
+test('same-position long text replaced by short text still hides old text with st-off', { skip: !CHROME }, () => {
+  const res = runStepScenario({
+    slug: 'long-to-short-text',
+    steps: [{ md: '第一步：起点' }, { md: '第二步：长文案' }, { md: '第三步：同位置短文案替换' }],
+    svg: '<svg viewBox="0 0 600 220">' +
+      '<rect x="20" y="70" width="90" height="60" rx="8" style="fill:var(--accent-soft)"/>' +
+      '<text id="old-long-text" data-step="2" x="160" y="105" style="fill:var(--ink);font-size:16px">这是一段很长的旧步骤说明文字内容示例</text>' +
+      '<text id="new-short-text" data-step="3" x="160" y="105" style="fill:var(--ink);font-size:16px">短文字</text>' +
+      '</svg>',
+    runnerBody: `
+      st.querySelector('[data-stmove="1"]').click(); // step 2
+      st.querySelector('[data-stmove="1"]').click(); // step 3
+      setTimeout(() => {
+        const oldText = st.querySelector('[id$="old-long-text"]');
+        const newText = st.querySelector('[id$="new-short-text"]');
+        const oldRect = oldText ? oldText.getBoundingClientRect() : null;
+        const newRect = newText ? newText.getBoundingClientRect() : null;
+        finish({
+          oldFound: !!oldText,
+          newFound: !!newText,
+          oldWidth: oldRect ? oldRect.width : 0,
+          newWidth: newRect ? newRect.width : 0,
+          oldOff: oldText ? oldText.classList.contains('st-off') : null,
+          newOff: newText ? newText.classList.contains('st-off') : null,
+        });
+      }, 200);
+    `,
+  });
+  assert.deepEqual(res.errors, []);
+  assert.equal(res.oldFound, true);
+  assert.equal(res.newFound, true);
+  assert.ok(res.oldWidth > res.newWidth * 2, 'old text should be more than twice as wide as new text');
+  assert.equal(res.oldOff, true, 'old long text should be hidden with st-off when replaced by shorter text at same position');
+  assert.equal(res.newOff, false, 'new short text should remain visible at step 3');
+});
