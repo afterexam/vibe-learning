@@ -2,10 +2,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { checkAnswer, stripSvgProlog, repairJson } from './serve.mjs';
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+    srv.on('error', reject);
+  });
+}
 
 test('stripSvgProlog strips BOM, XML declaration, DOCTYPE, and comments', () => {
   const raw = '\uFEFF  <?xml version="1.0" encoding="UTF-8"?>\n<!-- first comment -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<!-- second\nmultiline comment -->\n<svg viewBox="0 0 100 100"><rect width="10" height="10"/></svg>';
@@ -74,7 +86,7 @@ test('customSubmit persists serialized repaired JSON in qa.raw', async () => {
     learner: 'learner',
     brief: 'brief',
   }));
-  const port = 43100 + Math.floor(Math.random() * 1000);
+  const port = await getFreePort();
   const child = spawn(process.execPath, [path.resolve('./serve.mjs'), 'run'], {
     env: { ...process.env, VIBE_LEARNING_HOME: tmpHome, VIBE_LEARNING_PORT: String(port) },
     stdio: ['ignore', 'pipe', 'pipe'],
