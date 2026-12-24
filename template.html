@@ -371,11 +371,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 /* draw：Claude 自己画的图（SVG）。颜色、字体从页面继承，图里写 style="fill:var(--accent)" 这样的颜色变量 */
 .dw { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
 .dw > svg foreignObject.vlm-fo { overflow: visible; pointer-events: none; }
-.dw > svg .vlm-box { white-space: nowrap; overflow: visible; }
+.dw > svg .vlm-box { display: flex; align-items: center; white-space: nowrap; overflow: visible; }
 .dw > svg .vlm .katex { font-size: 1.08em; }
-.dw > svg .vlm { pointer-events: auto; line-height: normal; display: inline-block; vertical-align: baseline; }
+.dw > svg .vlm { flex: 0 0 auto; pointer-events: auto; line-height: normal; display: inline-block; vertical-align: baseline; }
 /* 只管画的那张图：KaTeX 根号自带的小 svg 不能被撑成整宽 */
-.dw > svg { display: block; width: 100%; height: auto; margin: 0 auto; overflow: hidden; fill: var(--ink); font-family: var(--f-body); font-size: 14px; }
+.dw > svg { display: block; width: 100%; height: auto; margin: 0 auto; overflow: hidden; color: var(--ink); fill: var(--ink); font-family: var(--f-body); font-size: 14px; }
 .card .dw { cursor: zoom-in; }
 
 /* tree：组成 */
@@ -1263,7 +1263,63 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (/rem$/i.test(s)) return n * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
     return n;
   }
-  function makeMathFO(el, parentText, txt, x, y, W) {
+  function extractFillExpr(node) {
+    if (!node) return '';
+    const inline = node.style && node.style.getPropertyValue('fill');
+    if (inline && inline.trim() && inline.trim().toLowerCase() !== 'inherit') return inline.trim();
+    const attr = node.getAttribute && node.getAttribute('fill');
+    if (attr && attr.trim() && attr.trim().toLowerCase() !== 'inherit') return attr.trim();
+    return '';
+  }
+  function findRuleFill(node) {
+    let matched = '';
+    const visitRules = (rules) => {
+      for (const rule of rules) {
+        if (rule.type === 1) {
+          const v = rule.style && rule.style.getPropertyValue('fill');
+          if (!v || !v.trim() || v.trim().toLowerCase() === 'inherit') continue;
+          try { if (node.matches(rule.selectorText)) matched = v.trim(); } catch { /* 忽略不支持的选择器 */ }
+        } else if (rule.type === 4 && rule.cssRules) {
+          try {
+            if (!rule.conditionText || (window.matchMedia && window.matchMedia(rule.conditionText).matches)) visitRules(rule.cssRules);
+          } catch { /* 忽略 */ }
+        }
+      }
+    };
+    for (const sheet of document.styleSheets) {
+      try { if (sheet.cssRules) visitRules(sheet.cssRules); } catch { /* 跨域样式表 */ }
+    }
+    return matched;
+  }
+  function extractSvgMathColor(el, parentText, svg, cs) {
+    const normalize = (v) => {
+      if (!v) return '';
+      const s = v.trim();
+      if (!s || /^none$/i.test(s) || /^url\s*\(/i.test(s)) return 'inherit';
+      return s;
+    };
+    // 沿 tspan -> text -> SVG 祖先 <g> 链优先读取显式 style.fill / fill 属性及匹配 CSS 规则，保留 var(...) 与 currentColor
+    for (let cur = el; cur && cur !== svg; cur = cur.parentElement) {
+      const explicit = extractFillExpr(cur);
+      if (explicit) return normalize(explicit);
+      const ruled = findRuleFill(cur);
+      if (ruled) return normalize(ruled);
+    }
+    const svgExplicit = extractFillExpr(svg);
+    if (svgExplicit) return normalize(svgExplicit);
+    // 未显式覆写填充色时默认跟随 .dw > svg 的 color: var(--ink) 实时继承链
+    const svgFill = svg ? getComputedStyle(svg).fill : '';
+    if (cs.fill && cs.fill !== svgFill && cs.fill !== 'none' && !/^url/i.test(cs.fill)) return cs.fill;
+    return 'inherit';
+  }
+  const VLM_PAD_X = 2;
+  const VLM_PAD_Y = 2;
+  function calcMathFOTop(y, boxH, fs, base) {
+    if (/middle|central/.test(base)) return y - boxH / 2;
+    if (/hanging|text-before-edge/.test(base)) return y - boxH / 2 + 0.45 * fs;
+    return y - (boxH / 2 + 0.35 * fs);
+  }
+  function makeMathFO(el, parentText, txt, x, y, W, svg) {
     const cs = getComputedStyle(el);
     const fs = parseFloat(cs.fontSize) || parseFloat(getComputedStyle(parentText).fontSize) || 14;
     const anchor = cs.textAnchor || el.getAttribute('text-anchor') || parentText.getAttribute('text-anchor') || 'start';
@@ -1271,24 +1327,31 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const H = fs * 4;
     const fo = document.createElementNS(SVG_NS, 'foreignObject');
     const left = anchor === 'middle' ? x - W / 2 : anchor === 'end' ? x - W : x;
-    // 一行高 H、行高 H：字的基线大约在 H/2 + 0.35em
-    let top = y - (H / 2 + 0.35 * fs);
-    if (/middle|central/.test(base)) top = y - H / 2;
-    else if (/hanging|text-before-edge/.test(base)) top = y - H / 2 + 0.45 * fs;
+    const top = calcMathFOTop(y, H, fs, base);
     fo.setAttribute('x', left);
     fo.setAttribute('y', top);
     fo.setAttribute('width', W);
     fo.setAttribute('height', H);
+    fo.dataset.vlmX = String(x);
+    fo.dataset.vlmY = String(y);
+    fo.dataset.vlmFs = String(fs);
+    fo.dataset.vlmAnchor = anchor;
+    fo.dataset.vlmBase = base;
     const cls = [parentText.getAttribute('class') || '', el !== parentText ? el.getAttribute('class') || '' : '', 'vlm-fo'].filter(Boolean).join(' ').trim();
     fo.setAttribute('class', cls);
     for (const a of ['data-step', 'data-say', 'data-anim', 'data-motion', 'data-from', 'data-delay', 'data-dur', 'data-focus', 'transform', 'opacity']) {
       if (el.hasAttribute(a)) fo.setAttribute(a, el.getAttribute(a));
       else if (parentText.hasAttribute(a)) fo.setAttribute(a, parentText.getAttribute(a));
     }
+    const elColor = (el.style && el.style.getPropertyValue('color')) || el.getAttribute('color') ||
+      (parentText !== el && ((parentText.style && parentText.style.getPropertyValue('color')) || parentText.getAttribute('color'))) || '';
+    if (elColor && elColor.trim()) fo.style.color = elColor.trim();
     const div = document.createElement('div');
     div.className = 'vlm-box';
-    div.style.cssText = 'width:' + W + 'px;height:' + H + 'px;line-height:' + H + 'px;text-align:' + (anchor === 'middle' ? 'center' : anchor === 'end' ? 'right' : 'left') +
-      ';font-size:' + fs + 'px;font-weight:' + cs.fontWeight + ';font-style:' + cs.fontStyle + ';font-family:' + cs.fontFamily + ';color:' + (cs.fill && cs.fill !== 'none' && !/^url/.test(cs.fill) ? cs.fill : 'inherit');
+    const justify = anchor === 'middle' ? 'center' : anchor === 'end' ? 'flex-end' : 'flex-start';
+    div.style.cssText = 'width:' + W + 'px;height:' + H + 'px;justify-content:' + justify +
+      ';font-size:' + fs + 'px;font-weight:' + cs.fontWeight + ';font-style:' + cs.fontStyle + ';font-family:' + cs.fontFamily;
+    div.style.color = extractSvgMathColor(el, parentText, svg || parentText.ownerSVGElement, cs);
     const span = document.createElement('span');
     span.className = 'vlm';
     span.innerHTML = inlineMathHTML(txt);
@@ -1296,10 +1359,62 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     fo.appendChild(div);
     return fo;
   }
+  // 按 KaTeX 渲染后的真实公式包围盒批量紧缩 foreignObject，使 transform-origin: center 天然落在公式自身几何中心
+  function tightenMathFOs(svg, force = false) {
+    if (!svgVisible(svg)) return false;
+    const fos = [...svg.querySelectorAll('foreignObject.vlm-fo')];
+    if (!fos.length) return false;
+    // 第一阶段：批量读取 .vlm 真实渲染尺寸，避免循环内读写交替引发强制同步回流
+    const plans = [];
+    for (const fo of fos) {
+      if (!force && fo.dataset.vlmTight === '1') continue;
+      if (fo.dataset.vlmX === undefined) continue;
+      if (svgElHidden(fo)) continue;
+      const box = fo.querySelector('.vlm-box');
+      const span = fo.querySelector('.vlm');
+      if (!box || !span) continue;
+      const w = span.offsetWidth;
+      const h = span.offsetHeight;
+      if (!(w > 0 && h > 0)) continue;
+      plans.push({ fo, box, w, h });
+    }
+    if (!plans.length) return false;
+    // 第二阶段：批量写回紧缩后的尺寸与锚点坐标
+    let changed = false;
+    for (const { fo, box, w, h } of plans) {
+      const x = parseFloat(fo.dataset.vlmX);
+      const y = parseFloat(fo.dataset.vlmY);
+      const fs = parseFloat(fo.dataset.vlmFs) || 14;
+      const anchor = fo.dataset.vlmAnchor || 'start';
+      const base = fo.dataset.vlmBase || 'auto';
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      const boxW = Math.ceil(w) + VLM_PAD_X * 2;
+      const boxH = Math.ceil(h) + VLM_PAD_Y * 2;
+      const left = anchor === 'middle' ? x - boxW / 2 : anchor === 'end' ? x - w - VLM_PAD_X : x - VLM_PAD_X;
+      const top = calcMathFOTop(y, boxH, fs, base);
+      const sx = String(+left.toFixed(2));
+      const sy = String(+top.toFixed(2));
+      const sw = String(boxW);
+      const sh = String(boxH);
+      if (fo.getAttribute('x') !== sx || fo.getAttribute('y') !== sy || fo.getAttribute('width') !== sw || fo.getAttribute('height') !== sh) {
+        fo.setAttribute('x', sx);
+        fo.setAttribute('y', sy);
+        fo.setAttribute('width', sw);
+        fo.setAttribute('height', sh);
+        box.style.width = sw + 'px';
+        box.style.height = sh + 'px';
+        box.style.justifyContent = 'center';
+        changed = true;
+      }
+      fo.dataset.vlmTight = '1';
+    }
+    return changed;
+  }
   function svgMath(svg) {
     if (!window.katex) return;
     const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
     const W = Math.max(400, (vb.length === 4 && vb[2] > 0 ? vb[2] : 600) * 2);
+    let mounted = false;
     for (const t of [...svg.querySelectorAll('text')]) {
       const txt = t.textContent || '';
       if (!SVG_MATH.test(txt)) continue;
@@ -1308,7 +1423,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const x0 = parseFloat(t.getAttribute('x')) || 0;
       const y0 = parseFloat(t.getAttribute('y')) || 0;
       if (!hasPositioned) {
-        t.replaceWith(makeMathFO(t, t, txt, x0, y0, W));
+        t.replaceWith(makeMathFO(t, t, txt, x0, y0, W, svg));
+        mounted = true;
         continue;
       }
       // 一个 <text> 里有几行（tspan 自己带 x/y/dy）：逐行算绝对坐标，带 $..$ 的行换成同位置的 foreignObject
@@ -1329,7 +1445,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const fos = [];
       for (const l of lines) {
         if (l.hasMath) {
-          fos.push(makeMathFO(l.s, t, l.txt, l.x, l.y, W));
+          fos.push(makeMathFO(l.s, t, l.txt, l.x, l.y, W, svg));
         } else {
           l.s.setAttribute('x', l.x);
           l.s.setAttribute('y', l.y);
@@ -1342,7 +1458,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       for (const fo of fos) { anchorNode.after(fo); anchorNode = fo; }
       const hasLeftover = [...t.childNodes].some((n) => (n.nodeType === 1) || (n.nodeType === 3 && /\S/.test(n.data)));
       if (!hasLeftover) t.remove();
+      mounted = true;
     }
+    if (mounted) tightenMathFOs(svg);
   }
   // 图里一个东西占的地方：公式外框画得很宽，量里面那行字
   const shapeRect = (el) => (el.tagName.toLowerCase() === 'foreignobject' ? (el.querySelector('.vlm') || el).getBoundingClientRect() : el.getBoundingClientRect());
@@ -1392,6 +1510,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   // 同一页或静态图里文字重叠时，把下面的字沿 y 轴往下挪开
   function resolveTextCollisions(svg) {
     if (!svgVisible(svg)) return false;
+    tightenMathFOs(svg);
     const vb = parseViewBox(svg);
     if (!vb) return false;
     const toSvg = makeSvgMapper(svg, vb);
@@ -1439,6 +1558,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   // 图形或公式超出声明的 viewBox 时，自动加一点留白扩开 viewBox，不让边界把图切掉
   function fitSvgViewBox(svg) {
     if (!svgVisible(svg)) return;
+    tightenMathFOs(svg);
     const vb = parseViewBox(svg);
     if (!vb) return;
     const toSvg = makeSvgMapper(svg, vb);
@@ -1492,6 +1612,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     svg.style.maxWidth = Math.max(vb[2], minW) + 'px';
   }
   function fitSvgLayout(svg) {
+    tightenMathFOs(svg);
     if (window.__VL_SKIP_SVG_AUTOFIT) {
       enforceSvgMinWidth(svg);
       return;
@@ -1500,6 +1621,27 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     resolveTextCollisions(svg);
     fitSvgViewBox(svg);
     enforceSvgMinWidth(svg);
+  }
+  function retightenAllMathFOs() {
+    document.querySelectorAll('.dw > svg').forEach((svg) => {
+      if (!svg.querySelector('foreignObject.vlm-fo')) return;
+      if (!tightenMathFOs(svg, true)) return;
+      if (svg.closest('.st.layer')) {
+        if (!window.__VL_SKIP_SVG_AUTOFIT) {
+          resolveTextCollisions(svg);
+          fitSvgViewBox(svg);
+        }
+        enforceSvgMinWidth(svg);
+      } else {
+        fitSvgLayout(svg);
+      }
+    });
+  }
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(retightenAllMathFOs).catch(() => {});
+    if (typeof document.fonts.addEventListener === 'function') {
+      document.fonts.addEventListener('loadingdone', retightenAllMathFOs);
+    }
   }
   // 画进页面以后：每张图里的 id 加上前缀（几张图都叫 arrow 也不会串）；宽度不超过它画的宽度
   let idSeq = 0;
@@ -3789,6 +3931,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     });
     const stepSvgs = [...st.querySelectorAll('.st-pic .dw > svg, .st-frame.on .dw > svg')];
     const settleStepSvgs = () => {
+      stepSvgs.forEach((svg) => tightenMathFOs(svg));
       stepSvgs.forEach(resetTextNudges);
       hideCoveredSteps(st, k);
       hideCoveredSays(st, k);
