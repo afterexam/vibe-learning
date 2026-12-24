@@ -6,7 +6,7 @@
 // 复述：白框右上角的图标、复述页（看不到原回答、图能收进思维模型、能回到原回答）、复述合集、新开一页复述再返回。
 // 删除备注：卡片上和备注页顶上的「删除」，点两下才删，连同下面挂着的备注一起删。
 // 跟着窗口大小变：没有备注的页问答在窗口正中，大窗口里问答区等比放大，目录不超出窗口。
-// 整页会不会被滚动、文字有没有撑出框、图有没有比回答区还宽、每种图有没有画出来、脚本有没有报错。有问题时退出码是 1。
+// 整页会不会被滚动、文字有没有撑出框、图有没有比回答区还宽、每种图有没有画出来、脚本有没有报错。发现排版问题时退出码是 1；格式校验报错、找不到 Chrome、超时崩溃或没拿到检查结果等检查器故障时退出码是 2。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,13 +20,13 @@ const lint = checkTopic(dir);
 for (const w of lint.warnings) console.warn('提醒：' + w);
 if (lint.errors.length) {
   console.error('格式有问题：\n' + lint.errors.map((e) => '- ' + e).join('\n'));
-  process.exit(1);
+  process.exit(2);
 }
 // 服务端 checkAnswer 回归：未转义 SVG 引号 + XML 声明都能通过并标记 repaired
 const caRes = checkAnswer('{"t":"view","kind":"draw","svg":"<?xml version="1.0"?><svg viewBox="0 0 200 80"><rect x="10" y="10" width="180" height="60"/></svg>"}');
 if (caRes.error || !caRes.repaired || !caRes.objs?.length) {
   console.error('checkAnswer 没能修复带未转义引号与 XML 声明的 SVG：', caRes.error || caRes);
-  process.exit(1);
+  process.exit(2);
 }
 // 使用共享视觉校验器汇总项目内已保存问答的 SVG 质量门禁状态
 for (const qa of (() => { try { return fs.readdirSync(path.join(dir, 'data', 'qa')).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(fs.readFileSync(path.join(dir, 'data', 'qa', n), 'utf8'))).filter(Boolean); } catch { return []; } })()) {
@@ -43,7 +43,7 @@ const chrome = process.env.CHROME || [
 ].find((p) => fs.existsSync(p));
 if (!chrome) {
   console.error('找不到 Chrome。装好 Chrome，或者用环境变量 CHROME 指定路径。');
-  process.exit(1);
+  process.exit(2);
 }
 
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
@@ -977,6 +977,7 @@ const file = path.join(tmp, 'index.html');
 fs.writeFileSync(file, pageHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
 
 let total = 0;
+let runnerErrors = 0;
 for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000'], ['大屏', '2048,1100'], ['手机', '390,844']]) {
   let dom = '';
   try {
@@ -984,12 +985,19 @@ for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000
       { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 120000 });
   } catch (e) {
     console.error(`${label}：Chrome 没跑完（${e.message.split('\n')[0]}）`);
-    total++;
+    runnerErrors++;
     continue;
   }
   const m = dom.match(/<pre id="vl-check">([\s\S]*?)<\/pre>/);
-  if (!m) { console.error(`${label}：没拿到检查结果，页面可能没加载完。`); total++; continue; }
-  const issues = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+  if (!m) { console.error(`${label}：没拿到检查结果，页面可能没加载完。`); runnerErrors++; continue; }
+  let issues;
+  try {
+    issues = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+  } catch (e) {
+    console.error(`${label}：检查结果 JSON 解析失败（${e.message}）`);
+    runnerErrors++;
+    continue;
+  }
   const seen = new Set();
   const uniq = issues.filter((x) => { const k = x.where + x.kind + x.detail; if (seen.has(k)) return false; seen.add(k); return true; });
   if (!uniq.length) { console.log(`${label}（${size.replace(',', '×')}）：没问题。自己画的图和现成格式都画出来了，边讲边画的图话在图里、翻过去变淡；备注对齐、能点开、单击能展开成整页、能标颜色；左边的目录只列页、一页一行、备注页缩进、不贴正文；没有备注的页在窗口正中，大窗口里跟着放大；能标记、能取消标记、问题里也能标记、能加新备注；地图一页一块、能跳，标记在地图里、点了能跳到那处标记，按住右键能拖动地图；「返回」能一步步退回去，往上走不多记步，直接打开的备注页一层层往上，退到头带人出项目；复述图标、复述页、收进思维模型、复述合集、新开复述都对；备注能删，点两下才删，连同下面挂着的一起删。`); continue; }
@@ -998,4 +1006,5 @@ for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000
   for (const x of uniq) console.log(`- [${x.where}] ${x.kind}${x.detail ? '：' + x.detail : ''}`);
 }
 fs.rmSync(tmp, { recursive: true, force: true });
+if (runnerErrors) process.exit(2);
 process.exit(total ? 1 : 0);
