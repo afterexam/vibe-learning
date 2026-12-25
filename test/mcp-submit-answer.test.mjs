@@ -7,7 +7,8 @@ import http from 'node:http';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { validateAnswer } from '../visual-validator.mjs';
+import { validateAnswer, QUALITY_GATES, QUALITY_GATE_HINTS } from '../visual-validator.mjs';
+import { formatValidationError } from '../mcp-server.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_SERVER = path.join(REPO, 'mcp-server.mjs');
@@ -651,5 +652,68 @@ test('end-to-end with real serve.mjs: /__app/next exposes validate mode for answ
       });
     });
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('formatValidationError covers every gate in QUALITY_GATES with actionable repair guidance', () => {
+  assert.equal(QUALITY_GATES.length, 10);
+  for (const gate of QUALITY_GATES) {
+    assert.ok(QUALITY_GATE_HINTS[gate], `Expected QUALITY_GATE_HINTS to define ${gate}`);
+    const gates = Object.fromEntries(QUALITY_GATES.map((g) => [g, g !== gate]));
+    const msg = formatValidationError({ gates, errors: [`模拟失败：${gate}`] }, { fromText: false });
+    assert.ok(msg.includes(gate), `Expected formatted error to mention gate ${gate}, got:\n${msg}`);
+    assert.ok(
+      msg.includes(QUALITY_GATE_HINTS[gate]),
+      `Expected formatted error for ${gate} to include its repair hint, got:\n${msg}`,
+    );
+  }
+  const highlightMsg = formatValidationError(
+    { gates: { svg_highlight_contrast: false }, errors: ['高亮配色不匹配'] },
+    { fromText: false },
+  );
+  assert.match(highlightMsg, /svg_highlight_contrast/);
+  assert.match(highlightMsg, /--marker-ink/);
+  assert.match(highlightMsg, /--accent-ink/);
+});
+
+test('submit_answer failing solely on svg_highlight_contrast returns gate name and --marker-ink/--accent-ink guidance and accepts fixed retry', async () => {
+  const h = await createMockHarness();
+  try {
+    h.queue.push({ id: 'req-contrast-only', prompt: '画高亮图', cwd: h.home, validate: 'answer' });
+    await h.callTool('next_request');
+
+    const badContrastSvg =
+      '<svg viewBox="0 0 400 140">' +
+      '<path d="M 40 30 H 200 V 90 H 40 Z" style="fill:var(--accent)"/>' +
+      '<text x="120" y="66" text-anchor="middle" style="fill:#fff">核心步骤</text>' +
+      '<line x1="200" y1="60" x2="320" y2="60" style="stroke:var(--ink-2)"/>' +
+      '</svg>';
+
+    const rBad = await h.callTool('submit_answer', {
+      request_id: 'req-contrast-only',
+      blocks: [
+        { t: 'text', md: '说明核心步骤。' },
+        { t: 'view', kind: 'draw', title: '高亮步骤', alt: '高亮步骤', svg: badContrastSvg },
+      ],
+    });
+    assert.equal(rBad.isError, true);
+    const msg = rBad.content[0].text;
+    assert.match(msg, /svg_highlight_contrast/);
+    assert.match(msg, /--marker-ink/);
+    assert.match(msg, /--accent-ink/);
+    assert.equal(h.answers.length, 0);
+
+    const fixedSvg = badContrastSvg.replace('style="fill:#fff"', 'style="fill:var(--accent-ink)"');
+    const rFixed = await h.callTool('submit_answer', {
+      request_id: 'req-contrast-only',
+      blocks: [
+        { t: 'text', md: '说明核心步骤。' },
+        { t: 'view', kind: 'draw', title: '高亮步骤', alt: '高亮步骤', svg: fixedSvg },
+      ],
+    });
+    assert.notEqual(rFixed.isError, true);
+    assert.equal(h.answers.length, 1);
+  } finally {
+    await h.close();
   }
 });
