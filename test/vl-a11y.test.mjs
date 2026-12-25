@@ -203,6 +203,12 @@ test('static HTML semantics are preserved across home.html, template.html, and a
   assert.match(tmpl, /initMotionControl/);
   assert.match(tmpl, /bindTooltips/);
   assert.doesNotMatch(tmpl, /\[data-tip\]:hover::after/, 'pseudo-element [data-tip] tooltip should be replaced by DOM tooltip');
+
+  // SC 1.4.10 Reflow static contracts
+  assert.match(home, /\.list\s*\{[^}]*minmax\(\s*min\(\s*100%\s*,\s*240px\s*\)\s*,\s*1fr\s*\)/);
+  assert.match(home, /\.mlist\s*\{[^}]*minmax\(\s*min\(\s*100%\s*,\s*340px\s*\)\s*,\s*1fr\s*\)/);
+  assert.match(home, /\.model\s*\{[^}]*min-width:\s*0/);
+  assert.match(home, /\.model\s+b,\s*\.model\s+span\s*\{[^}]*overflow-wrap:\s*anywhere/);
 });
 
 test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + persistence + live reduced-motion) and SC 1.4.13 tooltips (hoverable, Escape, zoom, mobile, offsets)', { skip: !CHROME }, async () => {
@@ -395,6 +401,52 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + p
     }))()`);
     assert.equal(homeRmOff.pressed, 'false');
     assert.equal(homeRmOff.paused, false);
+
+    // 3b. SC 1.4.10 Reflow at 320x640 CSS px on home page with rendered mental model cards
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 1, mobile: true });
+    await new Promise((r) => setTimeout(r, 150));
+    const homeReflow320 = await cdp.evalJs(`(() => {
+      const mlist = document.getElementById('mlist');
+      const mlistRect = mlist.getBoundingClientRect();
+      const models = [...document.querySelectorAll('#mlist .model')];
+      const modelBounds = models.map((el) => {
+        const r = el.getBoundingClientRect();
+        return { width: r.width, right: r.right, mlistRight: mlistRect.right, mlistWidth: mlistRect.width };
+      });
+      const list = document.getElementById('list');
+      const listRect = list.getBoundingClientRect();
+      const projs = [...document.querySelectorAll('#list .proj')];
+      const projBounds = projs.map((el) => {
+        const r = el.getBoundingClientRect();
+        return { width: r.width, right: r.right, listRight: listRect.right, listWidth: listRect.width };
+      });
+      return {
+        clientWidth: document.documentElement.clientWidth,
+        scrollWidth: document.documentElement.scrollWidth,
+        modelsHidden: document.getElementById('models').hidden,
+        modelBounds,
+        projBounds,
+      };
+    })()`);
+    assert.equal(homeReflow320.modelsHidden, false, '#models must be visible during 320px reflow check');
+    assert.ok(homeReflow320.modelBounds.length > 0, 'at least one .model card must be rendered');
+    assert.ok(
+      homeReflow320.scrollWidth <= homeReflow320.clientWidth,
+      `home page must not horizontally overflow at 320px (scrollWidth=${homeReflow320.scrollWidth}, clientWidth=${homeReflow320.clientWidth})`
+    );
+    for (const m of homeReflow320.modelBounds) {
+      assert.ok(
+        m.right <= m.mlistRight + 0.5,
+        `.model right edge (${m.right}) must not exceed .mlist right edge (${m.mlistRight}) at 320px`
+      );
+    }
+    for (const p of homeReflow320.projBounds) {
+      assert.ok(
+        p.right <= p.listRight + 0.5,
+        `.proj right edge (${p.right}) must not exceed .list right edge (${p.listRight}) at 320px`
+      );
+    }
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
 
     // 4. Learning page: live prefers-reduced-motion + SC 1.4.13 tooltips at 1920x1080 (--z = 1.3)
     await cdp.navigate(`http://127.0.0.1:${port}/${slug}/`);
