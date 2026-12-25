@@ -75,14 +75,15 @@ export function scanAnswer(text) {
   return { slots };
 }
 
-// 一块能不能照原样（让页面的 DOMPurify 清一遍）显示：Schema 合法，且 SVG 根元素、viewBox、标签闭合都对
+// 一块能不能照原样（让页面的 DOMPurify 清一遍）显示：只看图本身画不画得出来（不传 card 窄卡约束），
+// 这样窄卡里尺寸超限或 steps 翻页图会先尝试修，修不好时照原样保留而不是直接丢掉。
 function renderable(obj) {
   if (!obj || obj.t !== 'view') return false;
   const r = validateViewBlock(obj, { where: '' });
   if (r.ok) return true;
   return r.gates.view_schema !== false && r.gates.svg_root_and_viewbox !== false && r.gates.svg_balanced_tags !== false;
 }
-const viewCheck = (obj, where) => validateViewBlock(obj, { where });
+const viewCheck = (obj, where, opts = {}) => validateViewBlock(obj, { where, card: !!(opts && opts.card === true) });
 
 // 把一块的文字取出来当上下文（text 的 md、fold 的标题和内容、图的标题和 alt）
 function slotText(s) {
@@ -223,8 +224,10 @@ async function mapLimit(items, limit, fn) {
 // 返回 { text, changed, cancelled, repaired, dropped, bestEffort, inserted, calls, rounds, targets, validation, details }
 export async function repairAnswer({ text, question = '', context = null, run, onStatus = () => {}, maxAttempts = DEFAULT_REPAIR_ATTEMPTS, requireView = true, concurrency = 3 } = {}) {
   const src = String(text ?? '');
+  const isCard = !!(context && context.card === true);
+  const validateOpts = { card: isCard };
   const result = { text: src, changed: false, cancelled: false, repaired: 0, dropped: 0, bestEffort: 0, inserted: 0, calls: 0, rounds: 0, targets: 0, validation: null, details: [] };
-  if (!src.trim()) { result.validation = validateAnswer(src, { requireView }); return result; }
+  if (!src.trim()) { result.validation = validateAnswer(src, { requireView, card: isCard }); return result; }
 
   let { slots } = scanAnswer(src);
   let prose = false;
@@ -248,7 +251,7 @@ export async function repairAnswer({ text, question = '', context = null, run, o
     }
     if (s.normalized) { s.raw = JSON.stringify(s.obj); s.rewritten = true; }
     if (s.obj.t === 'view') {
-      const v = viewCheck(s.obj, '第 ' + viewNo + ' 张图');
+      const v = viewCheck(s.obj, '第 ' + viewNo + ' 张图', validateOpts);
       if (v.ok) validViewCount++;
       else targets.push({ kind: 'view', idx, ordinal: viewNo, expectedType: 'view', wantView: true, errors: v.errors, cur: JSON.stringify(s.obj), best: { obj: s.obj, errors: v.errors.length, renderable: renderable(s.obj) } });
     }
@@ -302,9 +305,9 @@ export async function repairAnswer({ text, question = '', context = null, run, o
           ? '修图时调模型失败（' + r.error + '）'
           : (wantView ? where + '：没有输出合法的 {"t":"view",…} 图块' : where + '：没有输出可解析的 JSON 块')];
       } else if (wantView) {
-        errs = cand.t === 'view' ? viewCheck(cand, where).errors : [where + '：必须输出 {"t":"view",…} 图块'];
+        errs = cand.t === 'view' ? viewCheck(cand, where, validateOpts).errors : [where + '：必须输出 {"t":"view",…} 图块'];
       } else if (cand.t === 'view') {
-        errs = viewCheck(cand, where).errors;
+        errs = viewCheck(cand, where, validateOpts).errors;
       } else {
         errs = validateNonViewBlock(cand, where);
       }
@@ -363,6 +366,6 @@ export async function repairAnswer({ text, question = '', context = null, run, o
     result.text = pieces.join('');
     result.changed = result.text !== src;
   }
-  result.validation = validateAnswer(result.text, { requireView });
+  result.validation = validateAnswer(result.text, { requireView, card: isCard });
   return result;
 }

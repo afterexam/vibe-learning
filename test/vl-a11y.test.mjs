@@ -583,3 +583,328 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + p
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('headless Chrome verifies SC 2.4.3 / SC 4.1.2 focus preservation (probe, TOC, stepper, home poll) and SC 1.2.2 video captions', { skip: !CHROME }, async () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-a11y-focus-'));
+  // 1. Probe topic (empty QA, has probe questions)
+  const probeSlug = 'probe-demo';
+  fs.mkdirSync(path.join(tmpHome, probeSlug, 'data', 'qa'), { recursive: true });
+  fs.writeFileSync(path.join(tmpHome, probeSlug, 'topic.json'), JSON.stringify({
+    slug: probeSlug,
+    title: '前置探测无障碍测试',
+    scope: '验证单选多选就地更新与 aria-pressed',
+    learner: '测试学习者',
+    starters: [],
+    probe: [
+      { q: '你对概率了解多少？', multi: false, options: ['完全没接触', '学过一点', '比较熟悉'] },
+      { q: '想重点看哪些部分？', multi: true, options: ['直觉图示', '公式推导', '生活例子'] },
+    ],
+  }));
+
+  // 2. TOC + Stepper topic (has tidy chapters + archive + 2-step stepper)
+  const tocSlug = 'toc-step-demo';
+  fs.mkdirSync(path.join(tmpHome, tocSlug, 'data', 'qa'), { recursive: true });
+  fs.writeFileSync(path.join(tmpHome, tocSlug, 'topic.json'), JSON.stringify({
+    slug: tocSlug,
+    title: '目录与步骤条焦点测试',
+    scope: '验证目录折叠、归档切换与步骤条边界焦点',
+    learner: '测试学习者',
+    starters: [],
+    titles: { 't-a': '核心概念', 't-b': '进阶例子', 't-dup': '重复笔记' },
+    tidy: {
+      at: '2026-12-22T00:00:00Z',
+      chapters: [{ title: '第一章 基础', items: [{ t: 't-a', kids: [] }, { t: 't-b', kids: [] }] }],
+      archive: [{ t: 't-dup', dup: 't-a' }],
+    },
+  }));
+  fs.writeFileSync(path.join(tmpHome, tocSlug, 'data', 'qa', 'qa1.json'), JSON.stringify({
+    id: 'qa1',
+    at: '2026-12-22T00:00:00Z',
+    q: '主线问题',
+    blocks: [
+      { t: 'text', md: '第一段主线文字内容，用来挂载三条备注页。' },
+      { t: 'view', kind: 'steps', title: '两步图示', alt: '两步示意', steps: [{ md: '第一步说明' }, { md: '第二步说明' }], svg: STEPPER_PULSE_SVG },
+    ],
+  }));
+  for (const [id, thread, start, end, text] of [
+    ['qa2', 't-a', 0, 4, '第一段主'],
+    ['qa3', 't-b', 4, 8, '线文字内'],
+    ['qa4', 't-dup', 8, 12, '容，用来'],
+  ]) {
+    fs.writeFileSync(path.join(tmpHome, tocSlug, 'data', 'qa', id + '.json'), JSON.stringify({
+      id,
+      at: '2026-12-22T00:01:00Z',
+      thread,
+      anchor: { qa: 'qa1', start, end, text },
+      q: '子问题 ' + thread,
+      blocks: [{ t: 'text', md: '子回答 ' + thread }],
+    }));
+  }
+
+  // 3. Course topic WITH captions
+  const capSlug = 'course-with-cap';
+  const capDir = path.join(tmpHome, capSlug);
+  fs.mkdirSync(path.join(capDir, 'data', 'qa'), { recursive: true });
+  fs.writeFileSync(path.join(capDir, 'lesson.mp4'), 'DUMMY_MP4');
+  fs.writeFileSync(path.join(capDir, 'lesson.vtt'), 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n课程第一句字幕。\n');
+  fs.writeFileSync(path.join(capDir, 'topic.json'), JSON.stringify({
+    slug: capSlug,
+    title: '有字幕课程',
+    scope: '验证自动挂载字幕',
+    learner: '测试学习者',
+    starters: [],
+    course: { id: 'c1', name: '演示课', no: 1, total: 2, teacher: '老师', duration: '0:10', video: 'lesson.mp4' },
+  }));
+  fs.writeFileSync(path.join(capDir, 'data', 'qa', 'qa1.json'), JSON.stringify({
+    id: 'qa1', at: '2026-12-22T00:00:00Z', q: '课程笔记', lesson: { part: 'learn', no: 1 },
+    blocks: [{ t: 'text', md: '见视频 0:01 处。' }],
+  }));
+
+  // 4. Course topic WITHOUT captions
+  const noCapSlug = 'course-no-cap';
+  const noCapDir = path.join(tmpHome, noCapSlug);
+  fs.mkdirSync(path.join(noCapDir, 'data', 'qa'), { recursive: true });
+  fs.writeFileSync(path.join(noCapDir, 'lesson.mp4'), 'DUMMY_MP4');
+  fs.writeFileSync(path.join(noCapDir, 'topic.json'), JSON.stringify({
+    slug: noCapSlug,
+    title: '无字幕课程',
+    scope: '验证缺失字幕降级提示',
+    learner: '测试学习者',
+    starters: [],
+    course: { id: 'c1', name: '演示课', no: 2, total: 2, teacher: '老师', duration: '0:10', video: 'lesson.mp4' },
+  }));
+  fs.writeFileSync(path.join(noCapDir, 'data', 'qa', 'qa1.json'), JSON.stringify({
+    id: 'qa1', at: '2026-12-22T00:00:00Z', q: '课程笔记', lesson: { part: 'learn', no: 1 },
+    blocks: [{ t: 'text', md: '见视频 0:01 处。' }],
+  }));
+
+  const port = 4250 + Math.floor(Math.random() * 400);
+  const server = spawn(process.execPath, [path.join(HERE, 'serve.mjs'), 'run'], {
+    env: { ...process.env, VIBE_LEARNING_HOME: tmpHome, VIBE_LEARNING_PORT: String(port), VIBE_LEARNING_DREAM: 'off' },
+    stdio: 'ignore',
+  });
+
+  let cdp = null;
+  try {
+    let ready = false;
+    for (let i = 0; i < 40; i++) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${port}/__vl`);
+        if (r.ok) { ready = true; break; }
+      } catch { /* wait */ }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(ready, 'serve.mjs did not become ready');
+
+    cdp = await startChromeCdp();
+    await cdp.send('Page.enable');
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+
+    await cdp.navigate(`http://127.0.0.1:${port}/`);
+    await cdp.evalJs('localStorage.setItem("vl-tour-home","1"); localStorage.setItem("vl-tour-learn","1");');
+
+    // A. Probe in-place update + aria-pressed + focus retention
+    await cdp.navigate(`http://127.0.0.1:${port}/${probeSlug}/?ask=${encodeURIComponent('什么是条件概率？')}`);
+    const probeRes = await cdp.evalJs(`(() => {
+      const b0 = document.querySelector('[data-probe="0:0"]');
+      const b1 = document.querySelector('[data-probe="0:1"]');
+      const m0 = document.querySelector('[data-probe="1:0"]');
+      const m1 = document.querySelector('[data-probe="1:1"]');
+      const initPressed = [b0, b1, m0, m1].map((b) => b.getAttribute('aria-pressed'));
+      b0.focus();
+      b0.click();
+      const afterB0 = { sameNode: document.activeElement === b0, pressed0: b0.getAttribute('aria-pressed'), on0: b0.classList.contains('on') };
+      b1.focus();
+      b1.click();
+      const afterB1 = {
+        sameNode: document.activeElement === b1,
+        pressed0: b0.getAttribute('aria-pressed'),
+        on0: b0.classList.contains('on'),
+        pressed1: b1.getAttribute('aria-pressed'),
+        on1: b1.classList.contains('on'),
+      };
+      m0.focus();
+      m0.click();
+      m1.focus();
+      m1.click();
+      const afterMulti = {
+        sameNode: document.activeElement === m1,
+        m0Pressed: m0.getAttribute('aria-pressed'),
+        m1Pressed: m1.getAttribute('aria-pressed'),
+      };
+      return { initPressed, afterB0, afterB1, afterMulti };
+    })()`);
+    assert.deepEqual(probeRes.initPressed, ['false', 'false', 'false', 'false']);
+    assert.deepEqual(probeRes.afterB0, { sameNode: true, pressed0: 'true', on0: true });
+    assert.deepEqual(probeRes.afterB1, { sameNode: true, pressed0: 'false', on0: false, pressed1: 'true', on1: true });
+    assert.deepEqual(probeRes.afterMulti, { sameNode: true, m0Pressed: 'true', m1Pressed: 'true' });
+
+    // B. TOC chapter collapse + archive toggle + stepper boundary focus retention
+    await cdp.navigate(`http://127.0.0.1:${port}/${tocSlug}/`);
+    const tocStepRes = await cdp.evalJs(`(() => {
+      const chap = document.querySelector('.toc [data-chap="第一章 基础"]');
+      chap.focus();
+      chap.click();
+      const afterChapShut = {
+        activeAttr: document.activeElement && document.activeElement.getAttribute('data-chap'),
+        expanded: document.activeElement && document.activeElement.getAttribute('aria-expanded'),
+      };
+      document.activeElement.click();
+      const afterChapOpen = {
+        activeAttr: document.activeElement && document.activeElement.getAttribute('data-chap'),
+        expanded: document.activeElement && document.activeElement.getAttribute('aria-expanded'),
+      };
+      const arch = document.querySelector('.toc [data-tidy="arch"]');
+      arch.focus();
+      arch.click();
+      const afterArch = {
+        activeTidy: document.activeElement && document.activeElement.getAttribute('data-tidy'),
+        expanded: document.activeElement && document.activeElement.getAttribute('aria-expanded'),
+      };
+
+      const st = document.querySelector('#qa-qa1 .st');
+      const prev = st.querySelector('[data-stmove="-1"]');
+      const next = st.querySelector('[data-stmove="1"]');
+      const initPrevDisabled = prev.getAttribute('aria-disabled');
+      prev.focus();
+      prev.click();
+      const stepAfterDisabledPrev = [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on'));
+      next.focus();
+      next.click();
+      const afterLastStep = {
+        step: [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on')),
+        nextAriaDisabled: next.getAttribute('aria-disabled'),
+        prevAriaDisabled: prev.getAttribute('aria-disabled'),
+        focusInStepper: st.contains(document.activeElement),
+        focusNotBody: document.activeElement !== document.body,
+      };
+      prev.focus();
+      prev.click();
+      const afterFirstStep = {
+        step: [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on')),
+        prevAriaDisabled: prev.getAttribute('aria-disabled'),
+        focusInStepper: st.contains(document.activeElement),
+        focusNotBody: document.activeElement !== document.body,
+      };
+      return { afterChapShut, afterChapOpen, afterArch, initPrevDisabled, stepAfterDisabledPrev, afterLastStep, afterFirstStep };
+    })()`);
+    assert.deepEqual(tocStepRes.afterChapShut, { activeAttr: '第一章 基础', expanded: 'false' });
+    assert.deepEqual(tocStepRes.afterChapOpen, { activeAttr: '第一章 基础', expanded: 'true' });
+    assert.deepEqual(tocStepRes.afterArch, { activeTidy: 'arch', expanded: 'true' });
+    assert.equal(tocStepRes.initPrevDisabled, 'true');
+    assert.equal(tocStepRes.stepAfterDisabledPrev, 0);
+    assert.deepEqual(tocStepRes.afterLastStep, { step: 1, nextAriaDisabled: 'true', prevAriaDisabled: 'false', focusInStepper: true, focusNotBody: true });
+    assert.deepEqual(tocStepRes.afterFirstStep, { step: 0, prevAriaDisabled: 'true', focusInStepper: true, focusNotBody: true });
+
+    // C. Home page 4s poll focus preservation & hidden .pdel pointer-events check
+    await cdp.navigate(`http://127.0.0.1:${port}/`);
+    const pdelHitCheck = await cdp.evalJs(`(() => {
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      const link = document.querySelector('#list a.proj[href="/${tocSlug}/"]');
+      const delBtn = document.querySelector('#list button[data-del="${tocSlug}"]');
+      delBtn.scrollIntoView({ block: 'center' });
+      const rect = delBtn.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const idleHit = document.elementFromPoint(cx, cy);
+      const idlePointerEvents = getComputedStyle(delBtn).pointerEvents;
+      delBtn.focus();
+      const focusedHit = document.elementFromPoint(cx, cy);
+      const focusedPointerEvents = getComputedStyle(delBtn).pointerEvents;
+      delBtn.blur();
+      return {
+        idleHitsLink: !!(idleHit && idleHit.closest('a.proj') === link),
+        idleNotDelBtn: idleHit !== delBtn && !delBtn.contains(idleHit),
+        idlePointerEvents,
+        focusedHitsDelBtn: !!(focusedHit && (focusedHit === delBtn || delBtn.contains(focusedHit))),
+        focusedPointerEvents,
+      };
+    })()`);
+    assert.deepEqual(pdelHitCheck, {
+      idleHitsLink: true,
+      idleNotDelBtn: true,
+      idlePointerEvents: 'none',
+      focusedHitsDelBtn: true,
+      focusedPointerEvents: 'auto',
+    }, 'hidden .pdel must not intercept clicks when idle, and must restore pointer-events on focus');
+
+    const focusedHref = await cdp.evalJs(`(() => {
+      const link = document.querySelector('#list a.proj[href="/${tocSlug}/"]');
+      link.focus();
+      return document.activeElement ? document.activeElement.getAttribute('href') : null;
+    })()`);
+    assert.equal(focusedHref, `/${tocSlug}/`);
+
+    // Mutate topic title on disk so /api/home ETag changes and forces DOM rebuild on next poll
+    const tocTopicPath = path.join(tmpHome, tocSlug, 'topic.json');
+    const updatedTopic = JSON.parse(fs.readFileSync(tocTopicPath, 'utf8'));
+    updatedTopic.title = '目录与步骤条焦点测试（已更新）';
+    fs.writeFileSync(tocTopicPath, JSON.stringify(updatedTopic));
+
+    // Wait for 4s poll to fire and update DOM
+    let updated = false;
+    for (let i = 0; i < 30; i++) {
+      const txt = await cdp.evalJs(`document.querySelector('#list a.proj[href="/${tocSlug}/"] b')?.textContent || ''`);
+      if (txt.includes('已更新')) { updated = true; break; }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    assert.equal(updated, true, 'home page poll should update topic card title');
+    const homeAfterPoll = await cdp.evalJs(`(() => ({
+      href: document.activeElement ? document.activeElement.getAttribute('href') : null,
+      notBody: document.activeElement !== document.body,
+    }))()`);
+    assert.deepEqual(homeAfterPoll, { href: `/${tocSlug}/`, notBody: true });
+
+    // Also test focus retention on delete button during poll update
+    await cdp.evalJs(`document.querySelector('#list button[data-del="${tocSlug}"]').focus()`);
+    updatedTopic.title = '目录与步骤条焦点测试（二次更新）';
+    fs.writeFileSync(tocTopicPath, JSON.stringify(updatedTopic));
+    let updated2 = false;
+    for (let i = 0; i < 30; i++) {
+      const txt = await cdp.evalJs(`document.querySelector('#list a.proj[href="/${tocSlug}/"] b')?.textContent || ''`);
+      if (txt.includes('二次更新')) { updated2 = true; break; }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    assert.equal(updated2, true);
+    const delAfterPoll = await cdp.evalJs('document.activeElement ? document.activeElement.getAttribute("data-del") : null');
+    assert.equal(delAfterPoll, tocSlug, 'focus must stay on delete button after home poll re-render');
+
+    // D. Course video WITH captions: mounts <track kind="captions">
+    await cdp.navigate(`http://127.0.0.1:${port}/${capSlug}/`);
+    await cdp.evalJs('document.getElementById("btn-video").click()');
+    await new Promise((r) => setTimeout(r, 150));
+    const capRes = await cdp.evalJs(`(() => {
+      const tr = document.querySelector('#vid-el track[kind="captions"]');
+      return {
+        hasTrack: !!tr,
+        src: tr && tr.getAttribute('src'),
+        srclang: tr && tr.srclang,
+        label: tr && tr.label,
+        hasNote: !!document.getElementById('vid-cap-note'),
+      };
+    })()`);
+    assert.deepEqual(capRes, { hasTrack: true, src: 'captions', srclang: 'zh', label: '中文字幕', hasNote: false });
+
+    // E. Course video WITHOUT captions: no <track> (no 404) and no persistent missing-captions banner
+    await cdp.navigate(`http://127.0.0.1:${port}/${noCapSlug}/`);
+    await cdp.evalJs('document.getElementById("btn-video").click()');
+    await new Promise((r) => setTimeout(r, 150));
+    const noCapRes = await cdp.evalJs(`(() => {
+      const tr = document.querySelector('#vid-el track[kind="captions"]');
+      const vid = document.getElementById('vid');
+      return {
+        hasTrack: !!tr,
+        hasNote: !!document.getElementById('vid-cap-note'),
+        vidText: vid ? vid.textContent : '',
+      };
+    })()`);
+    assert.equal(noCapRes.hasTrack, false);
+    assert.equal(noCapRes.hasNote, false);
+    assert.doesNotMatch(noCapRes.vidText, /暂无字幕/);
+  } finally {
+    if (cdp) await cdp.close();
+    server.kill('SIGTERM');
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

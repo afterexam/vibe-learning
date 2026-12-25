@@ -878,26 +878,26 @@ test('renderable numeric names, partial missing fields, boolean/empty values, an
 test('template.html RENDER and viewHTML handle null and primitive array elements without TypeError or .view-fallback', () => {
   const html = fs.readFileSync(path.join(HERE, 'template.html'), 'utf8');
   const startMarker = '  // ---------- 图：每种一个画法 ----------';
-  const endMarker = '  // 图里的字带 $..$ 公式的';
+  const endMarker = '  // 画进页面以后：';
   const startIdx = html.indexOf(startMarker);
   const endIdx = html.indexOf(endMarker);
   assert.ok(startIdx >= 0 && endIdx > startIdx, 'Could not locate RENDER/viewHTML block in template.html');
 
   const snippet = html.slice(startIdx, endIdx) + '\n;({ RENDER, viewHTML });';
   const warns = [];
+  const escFn = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
   const ctx = vm.createContext({
     window: {},
     console: { warn: (...args) => warns.push(args.join(' ')) },
-    esc: (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m])),
+    esc: escFn,
+    mathText: escFn,
+    renderKatex: () => null,
     arr: (v) => (Array.isArray(v) ? v : []),
     str: (v) => typeof v === 'string' && v.trim().length > 0,
     md: (s) => String(s == null ? '' : s),
     REL: { needs: '需要', usedBy: '被用于' },
     KINDS: Object.fromEntries(VIEW_KINDS.map((k) => [k, k])),
-    stripSvgProlog: (s) => String(s || ''),
-    SVG_POLICY: { addTags: [], addAttrs: [], forbidTags: [] },
-    svgSanitizeState: { smilCount: 0, extraRemoved: [] },
-    XHTML_NS: 'http://www.w3.org/1999/xhtml',
+    VLS: null,
     reportSvgStrip: () => {},
   });
   const { viewHTML } = vm.runInContext(snippet, ctx);

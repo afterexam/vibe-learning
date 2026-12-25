@@ -1,10 +1,12 @@
 # CI 和真模型出图评测
 
-两条 GitHub Actions：
+四条 GitHub Actions：
 
 | 工作流 | 文件 | 什么时候跑 | 要不要密钥 |
 |---|---|---|---|
-| 离线 CI | `.github/workflows/ci.yml` | 每个 PR、合入 main、手动 | 不要 |
+| 离线 CI | `.github/workflows/ci.yml` | 每个 PR、合入 main、手动、被发布工作流复用（`workflow_call`） | 不要 |
+| 版本发布 | `.github/workflows/release.yml` | 推送 `v*` 版本标签 | 不要（仅用内置 `GITHUB_TOKEN` 与 OIDC） |
+| 自动合并 Stitch 的 PR | `.github/workflows/stitch-auto-merge.yml` | `ci` 或 `eval-live-visual` 跑完时、每半小时一次、手动（默认只看不合） | 不要 |
 | 真模型出图评测 | `.github/workflows/eval-live-visual.yml` | 手动、每天北京时间 02:30（main）、PR 带 `live-eval` 标签时（加标签和之后每次推送） | 要，放在 environment `live-eval` |
 
 ## 离线 CI 做什么
@@ -12,12 +14,30 @@
 Ubuntu 24.04 + Node 22（`package.json` 的 engines 是 `>=18`，但测试和评测脚本用到全局 `WebSocket`，线上也是 22）：
 
 1. 仓库根目录已提交 `package-lock.json`（只含可选依赖 `@sentry/node-core`），CI 在 `actions/setup-node` 中启用 `cache: 'npm'`，通过 `npm ci --no-audit --no-fund` 安装依赖；中文字体 `fonts-noto-cjk` 通过 `actions/cache` 缓存到 `~/.local/share/fonts/noto-cjk`，命中时跳过 `apt-get install`。
-2. 运行 `scripts/check-syntax.sh`（本机可用 `npm run lint`）：对所有顶层 `*.mjs`、`eval/*.mjs`、`mac/*.mjs`、`test/*.mjs` 逐一执行 `node --check`，并对 `install.sh`、`scripts/*.sh`、`.githooks/pre-commit` 执行 `bash -n`。本机可运行 `npm run hooks:install` 启用 `.githooks/pre-commit`，提交前自动拦截语法错误。
+2. 运行 `scripts/check-syntax.sh`（本机可用 `npm run lint`）：对所有顶层 `*.mjs`、`eval/*.mjs`、`mac/*.mjs`、`test/*.mjs` 及第一方 `vendor/vl-*.js` 逐一执行 `node --check`（跳过第三方压缩库），对 `install.sh`、`scripts/*.sh`、`.githooks/pre-commit` 执行 `bash -n`，用 `JSON.parse` 校验 `package.json`、`plugin.json`、`mcp_config.json`、`eval/questions.json`，并调用 `pwsh` 的 PowerShell AST 解析器校验 `install.ps1`（CI 下缺失 `pwsh` 直接失败，本机未安装时输出警告并跳过）。本机可运行 `npm run hooks:install` 启用 `.githooks/pre-commit`，提交前自动拦截语法错误。
 3. `npm test`（即 `node --test` 默认并发）：会跑 `test-home-index.mjs`、`test-incremental-sync.mjs`、`test/*.test.mjs`（含浏览器测试，用系统 Chrome：`CHROME=/usr/bin/google-chrome`）。所有测试的服务端口和 Chrome CDP 调试端口均由操作系统动态分配空闲端口（`port 0`），不再硬编码 `4291`/`9344` 等端口，CI 和本机直接跑 `npm test` 均可稳定并行通过；Chrome CDP 启动带就绪轮询与 `stderr` 诊断。
 4. `node eval/visual-eval.mjs --dry-run --limit 2`：用本机假模型把评测整条路走一遍（见下）。
 5. `node check.mjs test/fixtures/ci-sample`：仓库自带的排版与交互检查，覆盖宽屏、中等、大屏、手机四种窗口。作为正式阻塞门禁，任一视口失败都会阻止 PR 合并。
 
-工作流只有 `contents: read` 权限，所有 action 都钉在提交 SHA 上。PR 推送新提交会自动取消同一 PR 上未完成的旧运行；合入 `main` 分支的提交不会互相取消，每次合入都会完整验证。
+工作流只有 `contents: read` 权限，所有 action 都钉在提交 SHA 上。PR 推送新提交会自动取消同一 PR 上未完成的旧运行；合入 `main` 分支的提交不会互相取消，每次合入都会完整验证。同时支持 `workflow_call`，供 `.github/workflows/release.yml` 在发版前直接复用全量离线门禁。
+
+## 版本发布（`release.yml`）做什么
+
+推送 `v*` 标签（例如 `v1.0.0`）时触发，按三个串联阶段执行，默认顶层权限为 `contents: read`，所有第三方 action 均固定在完整提交 SHA 上：
+
+1. **`verify`（只读门禁）**：通过 `uses: ./.github/workflows/ci.yml` 直接复用全量离线 CI（静态语法检查、`npm test`、评测流水线 dry-run、四视口排版与交互检查），仅保留 `contents: read` 权限。任一检查失败都会立刻终止流水线，阻止后续打包与发布。
+2. **`build`（只读构建）**：依赖 `verify`（`needs: verify`），继承顶层 `contents: read` 权限，使用 `persist-credentials: false` 检出代码，打包与安装脚本约定一致的 `vibe-learning-${TAG}.tar.gz`、`vibe-learning-${TAG}.zip` 及 `SHA256SUMS.txt`，并通过 `actions/upload-artifact` 上传为 `release-archives-${{ github.ref_name }}`。
+3. **`publish`（最小写权限发布与溯源）**：依赖 `build`（`needs: build`），仅此阶段授予 `contents: write`、`id-token: write` 与 `attestations: write`。不重新检出源码也不重新打包，直接通过 `actions/download-artifact` 下载 `build` 阶段产出的不可变文件，使用 `gh release upload --clobber` 或 `gh release create` 发布到 GitHub Releases，并调用 `actions/attest-build-provenance` 为 `.tar.gz`、`.zip` 和 `SHA256SUMS.txt` 签发 GitHub Artifact Attestations。
+
+### 校验发布产物的构建溯源证明
+
+终端用户除了通过安装脚本自动校验 `SHA256SUMS.txt`，还可以使用 GitHub CLI（`gh`）验证任意发布产物确实由本仓库的发布工作流构建：
+
+```bash
+gh attestation verify vibe-learning-v1.0.0.tar.gz --repo afterexam/vibe-learning
+gh attestation verify vibe-learning-v1.0.0.zip --repo afterexam/vibe-learning
+gh attestation verify SHA256SUMS.txt --repo afterexam/vibe-learning
+```
 
 ## 真模型出图评测做什么
 
@@ -86,3 +106,20 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 - PR 评论：找正文带 `<!-- live-visual-eval -->` 的那一条（由 github-actions 机器人发，每次更新同一条）。
 - 运行 Summary：同一份 Markdown 表格。
 - artifact `live-visual-eval`：`eval-out/results.json`（每题的分数、图的种类、视觉门禁结果、实际渲染 SVG 与几何图元数、SVG 解析错误、字重叠/出界与回退提示数、`check.mjs` 运行状态与新问题、页面报错）和截图。
+
+## 自动合并 Stitch 的 PR
+
+`stitch-auto-merge.yml` 会合并同时满足这些条件的 PR，没有人先看：
+
+- 是 Stitch 的应用账号开的（认账号编号，不认标题和分支名），分支在本仓库，要合进 `main`，不是草稿。
+- `test` 和 `eval` 都通过，别的检查也没有失败或没跑完的，和 `main` 没有冲突。`eval` 分数低也算通过，它只拦跑不起来的情况。
+- 没碰工作流、依赖、安装脚本、第三方库、给 AI 的说明，也没碰 `serve.mjs`、`mcp-server.mjs`（登录、文件权限都在里面）。完整名单在工作流的 `SENSITIVE` 里。
+- 没有 `hold` 标签。
+
+一次只合一个，合完在 `main` 上启动 `ci`，过了再合下一个；`main` 的 CI 红了就停下，等人修。工作流自带的 token 合并时不会自己触发 `main` 的 CI，所以要由它启动。
+
+它不检出、不运行 PR 里的代码，只读 GitHub 接口；运行的总是 `main` 上的那份工作流。
+
+- **拦住一个 PR**：贴 `hold` 标签（没有就先建一个）。
+- **整个关掉**：Actions → stitch-auto-merge → 右上角 `…` → Disable workflow。
+- **先看看会合哪些**：Actions → stitch-auto-merge → Run workflow，保持 `dry_run` 勾着。

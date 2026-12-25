@@ -3,7 +3,9 @@
 <title>Vibe Learning</title>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/_vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/_vendor/vl-theme.css">
+<link rel="stylesheet" href="/_vendor/vl-svg.css">
 <style>
 /* 首页：开新项目的输入框，下面是学过的项目。颜色、字体和学习页一样 */
 html, body { margin: 0; min-height: 100%; }
@@ -75,10 +77,10 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .proj small { color: var(--ink-3); font-size: 12.5px; font-weight: 500; }
 /* 删除：平时不露，鼠标移到卡片上才出来，在卡片右下角；点一下变成红字「确定删除」，再点才删（2026-11-18） */
 .pw { position: relative; display: grid; min-width: 0; }
-.pdel { position: absolute; right: 12px; bottom: 13px; border: 0; background: var(--sheet); padding: 2px 4px; cursor: pointer; color: var(--ink-3); font: inherit; font-size: 12.5px; visibility: hidden; }
+.pdel { position: absolute; right: 12px; bottom: 13px; border: 0; background: var(--sheet); padding: 2px 4px; cursor: pointer; color: var(--ink-3); font: inherit; font-size: 12.5px; opacity: 0; pointer-events: none; }
 .pdel:hover, .pdel.arm { color: var(--r-contrast); }
 .pdel.arm { font-weight: 600; }
-.pw:hover .pdel, .pdel.arm, .pdel:focus-visible { visibility: visible; }
+.pw:hover .pdel, .pdel.arm, .pdel:focus, .pdel:focus-visible { opacity: 1; pointer-events: auto; }
 .pw:hover .pdel { transform: translateY(-1px); }
 .pdel:disabled { cursor: default; color: var(--ink-3); }
 /* 一门课的页：返回首页、课名，下面按顺序一集一张卡片 */
@@ -99,7 +101,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .starters { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 2px 0; }
 .starters button { padding: 7px 14px; border: 1px solid var(--rule-ui); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 14px; cursor: pointer; transition: border-color .15s, color .15s; }
 .starters button:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); color: var(--ink); }
-.dw svg { display: block; width: 100%; height: auto; max-height: 300px; overflow: visible; fill: var(--ink); font-family: var(--f-body); font-size: 14px; }
+.dw > svg { max-height: 300px; }
 </style>
 <link rel="stylesheet" href="/_vendor/vl-a11y.css">
 
@@ -135,6 +137,8 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
   <div id="models" hidden><div class="list-head"><h2 class="list-h">思维模型</h2><button type="button" class="vl-motion-btn" id="btn-motion" aria-pressed="false" hidden>暂停动画</button></div><div class="mlist" id="mlist"></div></div>
 </main>
 <script src="/_vendor/purify.min.js"></script>
+<script src="/_vendor/katex/katex.min.js"></script>
+<script src="/_vendor/vl-svg.js"></script>
 <script src="/_vendor/vl-overlay.js"></script>
 <script src="/_vendor/vl-custom-api.js"></script>
 <script src="/_vendor/vl-a11y.js"></script>
@@ -265,6 +269,23 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     const sec = ls.reduce((n, t) => { const p = String(t.course.duration || '').split(':').map(Number); return n + (p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : 0); }, 0);
     return sec ? '约 ' + Math.round(sec / 3600) + ' 小时' : '';
   }
+  let lastListHtml = null;
+  let lastCourseHeadHtml = null;
+  const escAttr = (v) => String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const listFocusKey = (el) => {
+    if (!el || !el.getAttribute) return null;
+    if (el.matches && el.matches('button[data-del]')) return 'button[data-del="' + escAttr(el.getAttribute('data-del')) + '"]';
+    if (el.matches && el.matches('a.proj[href]')) return 'a.proj[href="' + escAttr(el.getAttribute('href')) + '"]';
+    return null;
+  };
+  function setListHtml(nextHtml) {
+    if (nextHtml === lastListHtml) return;
+    lastListHtml = nextHtml;
+    const box = $('list');
+    const update = () => { box.innerHTML = nextHtml; };
+    if (window.VLA11y && window.VLA11y.preserveFocus) window.VLA11y.preserveFocus(box, update, listFocusKey);
+    else update();
+  }
   function render() {
     renderModes();
     const ts = data.topics || [];
@@ -281,13 +302,14 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     $('projects').hidden = !ts.length;
     $('home').classList.toggle('has-list', ts.length > 0);
     $('starters').hidden = ts.length > 0;
-    $('list').innerHTML = items.map((it) => {
+    const nextHtml = items.map((it) => {
       if (!it.group) return card(it);
       const ls = it.lessons;
       const n = asked(ls);
       return '<a class="proj stack" href="' + courseUrl(it.group) + '"><b>' + esc(it.group.name) + '</b><p>' + esc(it.group.teacher) + '</p><span>' +
         [ls.length + ' 集', n ? n + ' 个问题' : '', ago(ls[0].at)].filter(Boolean).join(' · ') + '</span></a>';
     }).join('');
+    setListHtml(nextHtml);
   }
   // 一门课的页：按第几集排，一集一张卡片
   function renderCourse(ts) {
@@ -299,96 +321,43 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     $('new').hidden = true;
     $('models').hidden = true;
     $('course-head').hidden = false;
-    $('course-head').innerHTML = '<a class="back" href="/"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>我的学习</a>' +
+    const nextHeadHtml = '<a class="back" href="/"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>我的学习</a>' +
       '<h1>' + esc(c.name) + '</h1><p>' + [c.teacher, ls.length ? ls.length + ' 集' : '', hours(ls)].filter(Boolean).map(esc).join(' · ') + '</p>';
+    if (nextHeadHtml !== lastCourseHeadHtml) {
+      lastCourseHeadHtml = nextHeadHtml;
+      const head = $('course-head');
+      if (window.VLA11y && window.VLA11y.preserveFocus) window.VLA11y.preserveFocus(head, () => { head.innerHTML = nextHeadHtml; });
+      else head.innerHTML = nextHeadHtml;
+    }
     $('projects').hidden = false;
     $('projects').querySelector('.list-h').hidden = true;
-    $('list').innerHTML = ls.length ? ls.map((t) => '<a class="proj" href="/' + encodeURIComponent(t.slug) + '/"><small>' + esc(['第 ' + t.course.no + ' 集', t.course.duration.replace(/:\d\d$/, '')].filter(Boolean).join(' · ')) + '</small><b>' + esc(t.title.replace(/^[A-Za-z]+\d+\s+/, '')) + '</b><p>' + esc(t.scope) + '</p><span>' +
+    const nextHtml = ls.length ? ls.map((t) => '<a class="proj" href="/' + encodeURIComponent(t.slug) + '/"><small>' + esc(['第 ' + t.course.no + ' 集', t.course.duration.replace(/:\d\d$/, '')].filter(Boolean).join(' · ')) + '</small><b>' + esc(t.title.replace(/^[A-Za-z]+\d+\s+/, '')) + '</b><p>' + esc(t.scope) + '</p><span>' +
       [t.count ? t.count + ' 个问题' : '', ago(t.at)].filter(Boolean).join(' · ') + '</span></a>').join('') : '<p class="status">这门课还没有内容。</p>';
+    setListHtml(nextHtml);
   }
   render();
 
-  // 思维模型：图和学习页里一样按统一 SVG_POLICY 清理（去掉脚本和外部资源，放行受控 SMIL），再给每张图里的 id 加前缀
-  const SVG_NS = 'http://www.w3.org/2000/svg';
-  const SVG_POLICY = data.svgPolicy || {
-    forbidTags: ['style', 'image', 'foreignObject', 'a', 'script', 'iframe', 'use', 'set', 'discard', 'mpath', 'animateMotion', 'animateColor'],
-    smilTags: ['animate', 'animateTransform'],
-    addTags: ['animate'],
-    smilAttrs: ['attributeName', 'type', 'from', 'to', 'values', 'dur', 'begin', 'repeatCount', 'keyTimes', 'calcMode', 'fill'],
-    addAttrs: ['from', 'to', 'calcMode'],
-    allowedAttributeNames: ['opacity', 'fill-opacity', 'stroke-opacity', 'transform', 'stroke-dashoffset', 'stroke-width', 'cx', 'cy', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'r', 'rx', 'ry', 'width', 'height', 'fill', 'stroke', 'd', 'points'],
-    allowedTransformTypes: ['translate', 'scale', 'rotate', 'skewX', 'skewY'],
-    allowedSmilFills: ['freeze', 'remove'],
-    allowedCalcModes: ['discrete', 'linear', 'paced', 'spline'],
-    allowedDataAnims: ['draw', 'slide', 'scale', 'rotate', 'pulse'],
-    maxSmilNodes: 20,
-    minSmilDurMs: 200,
-  };
-  const SMIL_TAG_SET = new Set((SVG_POLICY.smilTags || []).map((t) => t.toLowerCase()));
-  const SMIL_ATTR_SET = new Set((SVG_POLICY.smilAttrs || []).map((a) => a.toLowerCase()));
-  const ALLOWED_SMIL_ATTR_NAME_SET = new Set((SVG_POLICY.allowedAttributeNames || []).map((a) => a.toLowerCase()));
-  const ALLOWED_TRANSFORM_TYPE_SET = new Set((SVG_POLICY.allowedTransformTypes || []).map((t) => t.toLowerCase()));
-  const ALLOWED_SMIL_FILL_SET = new Set((SVG_POLICY.allowedSmilFills || []).map((f) => f.toLowerCase()));
-  const ALLOWED_CALC_MODE_SET = new Set((SVG_POLICY.allowedCalcModes || []).map((c) => c.toLowerCase()));
-  const ALLOWED_DATA_ANIM_SET = new Set((SVG_POLICY.allowedDataAnims || []).map((a) => a.toLowerCase()));
-  const SAFE_SMIL_BEGIN_RE = /^(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?)(?:\s*;\s*(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?))*$/i;
-  let homeSmilCount = 0;
-  if (window.DOMPurify) {
-    DOMPurify.addHook('afterSanitizeAttributes', (el) => {
-      if (el.namespaceURI === SVG_NS && SMIL_TAG_SET.has(el.tagName.toLowerCase())) {
-        const attrName = (el.getAttribute('attributeName') || '').trim().toLowerCase();
-        if (!attrName || !ALLOWED_SMIL_ATTR_NAME_SET.has(attrName) || ++homeSmilCount > (SVG_POLICY.maxSmilNodes || 20)) el.remove();
-      }
-    });
-    DOMPurify.addHook('uponSanitizeAttribute', (node, d) => {
-      if (node.namespaceURI !== SVG_NS) return;
-      const attrLower = String(d.attrName || '').toLowerCase();
-      const v = String(d.attrValue || '').trim();
-      if ((attrLower === 'href' || attrLower === 'xlink:href') && !v.startsWith('#')) { d.keepAttr = false; return; }
-      if (/url\(\s*['"]?(?!#)/i.test(v) || /\bjavascript\s*:/i.test(v)) { d.keepAttr = false; return; }
-      if ((attrLower === 'data-anim' || attrLower === 'data-motion') && (!v || !ALLOWED_DATA_ANIM_SET.has(v.toLowerCase()))) { d.keepAttr = false; return; }
-      const tagLower = String(node.tagName || '').toLowerCase();
-      if (SMIL_TAG_SET.has(tagLower)) {
-        if (!SMIL_ATTR_SET.has(attrLower)) { d.keepAttr = false; return; }
-        const vl = v.toLowerCase();
-        if (attrLower === 'attributename' && !ALLOWED_SMIL_ATTR_NAME_SET.has(vl)) { d.keepAttr = false; return; }
-        if (attrLower === 'type' && tagLower === 'animatetransform' && !ALLOWED_TRANSFORM_TYPE_SET.has(vl)) { d.keepAttr = false; return; }
-        if (attrLower === 'begin' && v && !SAFE_SMIL_BEGIN_RE.test(v)) { d.keepAttr = false; return; }
-        if (attrLower === 'fill' && v && !ALLOWED_SMIL_FILL_SET.has(vl)) { d.keepAttr = false; return; }
-        if (attrLower === 'calcmode' && v && !ALLOWED_CALC_MODE_SET.has(vl)) { d.keepAttr = false; return; }
-      }
-    });
-  }
-  const drawing = (src) => {
-    if (!window.DOMPurify || !/^\s*<svg[\s>]/i.test(src || '')) return '';
-    homeSmilCount = 0;
-    return DOMPurify.sanitize(src, { USE_PROFILES: { svg: true, svgFilters: true }, ADD_TAGS: SVG_POLICY.addTags, ADD_ATTR: SVG_POLICY.addAttrs, FORBID_TAGS: SVG_POLICY.forbidTags });
-  };
+  // 思维模型：复用共享 vendor/vl-svg.js（统一剥离前导头、按 SVG_POLICY 净化含 SMIL dur 门禁、KaTeX 公式排版、文字避让与扩框）
+  const VLS = window.VLSvg;
+  if (VLS) VLS.init({ policy: data.svgPolicy });
+  const drawing = (src) => (VLS ? VLS.sanitizeSvg(src) : '');
   const motionCtrl = window.VLA11y && window.VLA11y.initMotionControl
     ? window.VLA11y.initMotionControl({ button: $('btn-motion'), root: $('models'), autoHide: true })
     : null;
   function fixIds(root, models) {
     const reduce = motionCtrl ? motionCtrl.isPaused() : !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-    root.querySelectorAll('.dw svg').forEach((svg, k) => {
-      svg.removeAttribute('width');
-      svg.removeAttribute('height');
+    root.querySelectorAll('.dw').forEach((dw, k) => {
+      const svg = dw.querySelector(':scope > svg');
+      if (!svg) return;
       const m = models && models[k];
       const label = (m && (m.alt || m.title)) || '思维模型示意图';
-      if (window.VLA11y) window.VLA11y.labelSvg(svg, label, 'm' + k + '-title-');
-      else {
-        svg.setAttribute('role', 'img');
-        const t = document.createElementNS(SVG_NS, 'title');
-        t.id = 'm' + k + '-title';
-        t.textContent = label;
-        svg.insertBefore(t, svg.firstChild);
-        svg.setAttribute('aria-labelledby', t.id);
-      }
-      const pre = 'm' + k + '-';
-      const map = {};
-      svg.querySelectorAll('[id]').forEach((el) => { map[el.id] = pre + el.id; el.id = pre + el.id; });
-      if (Object.keys(map).length) {
-        const fix = (v) => v.replace(/url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/g, (m, id) => (map[id] ? 'url(#' + map[id] + ')' : m)).replace(/^#(.+)$/, (m, id) => (map[id] ? '#' + map[id] : m));
-        svg.querySelectorAll('*').forEach((el) => { for (const a of [...el.attributes]) { const v = fix(a.value); if (v !== a.value) el.setAttribute(a.name, v); } });
+      if (VLS) {
+        VLS.enhanceDrawing(svg, {
+          label,
+          idPrefix: 'm' + k + '-',
+          titleIdPrefix: 'm' + k + '-title-',
+          enforceMinWidth: false,
+        });
       }
       if (!motionCtrl && reduce && svg.querySelector('animate, animateTransform')) {
         try { if (typeof svg.pauseAnimations === 'function') svg.pauseAnimations(); if (typeof svg.setCurrentTime === 'function') svg.setCurrentTime(0); } catch { /* ignore */ }
