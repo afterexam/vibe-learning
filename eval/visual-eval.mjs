@@ -52,6 +52,11 @@ export const MEASURE = `(() => {
     const r = f.getBoundingClientRect();
     const kind = ([...f.classList].find((c) => c.startsWith('v-')) || '').slice(2);
     const fallbackHints = [...f.querySelectorAll('.view-fallback')].filter((h) => vis(h, f)).length;
+    let dwOverflowPx = 0;
+    for (const dw of f.querySelectorAll('.dw')) {
+      if (!vis(dw, f) || dw.clientWidth <= 0) continue;
+      dwOverflowPx = Math.max(dwOverflowPx, Math.max(0, Math.round(dw.scrollWidth - dw.clientWidth)));
+    }
     let svgs = 0, primitives = 0, texts = 0, overlaps = 0, outside = 0;
     for (const s of f.querySelectorAll('svg')) {
       if (!vis(s, f)) continue;
@@ -76,7 +81,8 @@ export const MEASURE = `(() => {
         }
       }
     }
-    return { i, kind, width: Math.round(r.width), tooWide: r.width > mw + 2, svgs, primitives, fallbackHints, texts, overlaps, outside };
+    const tooWide = r.width > mw + 2 || (innerWidth >= 900 && dwOverflowPx > 2);
+    return { i, kind, width: Math.round(r.width), dwOverflowPx, tooWide, svgs, primitives, fallbackHints, texts, overlaps, outside };
   });
   return JSON.stringify({ figs, mainWidth: Math.round(mw), title: document.title, status: (document.getElementById('ask-status') || {}).textContent || '' });
 })()`;
@@ -176,6 +182,8 @@ export function runCheck(dir, opts = {}) {
   const runEnv = opts.env ? { ...opts.env } : { ...process.env };
   const chrome = opts.chrome ?? findChrome(runEnv);
   if (chrome) runEnv.CHROME = chrome;
+  if (opts.skipSvgAutofit === true) runEnv.VL_CHECK_SKIP_SVG_AUTOFIT = '1';
+  else if (opts.skipSvgAutofit === false) delete runEnv.VL_CHECK_SKIP_SVG_AUTOFIT;
   const timeout = opts.timeout ?? 240000;
   return new Promise((resolve) => {
     execFile(process.execPath, [path.join(REPO, 'check.mjs'), dir], { env: runEnv, timeout, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
@@ -567,7 +575,7 @@ async function main() {
       r.status = '出错：' + e.message;
     } finally { tab.close(); }
     if (r.answered) {
-      const c = await runCheck(dir, { chrome: CHROME, env });
+      const c = await runCheck(dir, { chrome: CHROME, env, skipSvgAutofit: env.VL_CHECK_SKIP_SVG_AUTOFIT !== '0' });
       const base = new Set(baseline?.issues || []);
       const failed = !!(baseline?.failed || c.failed);
       const failReason = c.failed
@@ -602,7 +610,7 @@ async function main() {
 
   // 基线：一个空项目跑 check.mjs，看它自带的样例本来就有哪些问题
   const bdir = makeTopic('eval-baseline', '（基线）', '基线');
-  const baseline = await runCheck(bdir, { chrome: CHROME, env });
+  const baseline = await runCheck(bdir, { chrome: CHROME, env, skipSvgAutofit: env.VL_CHECK_SKIP_SVG_AUTOFIT !== '0' });
   log(baseline.failed
     ? `check.mjs 基线失败：${baseline.error || 'exit ' + baseline.exit}`
     : `check.mjs 基线：${baseline.issues.length} 处已有问题（视口 ${baseline.viewports.length}/${EXPECTED_CHECK_VIEWPORTS.length}）`);
