@@ -180,6 +180,103 @@ test('Gate 7 (svg_step_parity): validates steps array against data-step and data
   assert.equal(missingSay.gates.svg_step_parity, false);
 });
 
+test('Gate 7 & 8 regression: static draw and per-step steps[].svg forbid data-step/data-say and do not bypass svg_text_density', () => {
+  // 1. 静态 draw 携带 data-say 包裹 4 段超长文本（合计 144 字）+ 2 个平铺矩形：必须同时触发 svg_step_parity 与 svg_text_density
+  const saySentence = '这是一段放在静态卡片里的超长说明文字用来验证旁白属性不能绕过字数与结构检查一共三十六个字';
+  const drawWithSaySvg =
+    '<svg viewBox="0 0 720 320">' +
+    '<rect x="20" y="20" width="320" height="260" rx="10" style="fill:var(--sheet);stroke:var(--rule)"/>' +
+    '<rect x="380" y="20" width="320" height="260" rx="10" style="fill:var(--sheet);stroke:var(--rule)"/>' +
+    `<g data-say="1"><text x="40" y="70" font-size="14">${saySentence}</text></g>` +
+    `<g data-say="2"><text x="40" y="130" font-size="14">${saySentence}</text></g>` +
+    `<g data-say="3"><text x="400" y="70" font-size="14">${saySentence}</text></g>` +
+    `<g data-say="4"><text x="400" y="130" font-size="14">${saySentence}</text></g>` +
+    '</svg>';
+
+  const directRes = validateSvgMarkup(drawWithSaySvg);
+  assert.equal(directRes.ok, false);
+  assert.equal(directRes.gates.svg_step_parity, false);
+  assert.equal(directRes.gates.svg_text_density, false);
+  assert.equal(directRes.metrics.dataSayWords, 0);
+  assert.equal(directRes.metrics.dataSayTextCount, 0);
+  assert.ok(directRes.metrics.labelWords > MAX_LABEL_TOTAL_UNITS, `Expected labelWords > ${MAX_LABEL_TOTAL_UNITS}, got ${directRes.metrics.labelWords}`);
+  assert.ok(directRes.errors.some((e) => e.includes('data-say') && e.includes('kind: "steps"')), directRes.errors.join('; '));
+
+  const drawSayAnswer = [
+    JSON.stringify({ t: 'text', md: '下面是一张静态卡片图。' }),
+    JSON.stringify({ t: 'view', kind: 'draw', title: '伪装旁白的卡片', alt: '两张卡片', svg: drawWithSaySvg }),
+  ].join('\n');
+  const drawSayRes = validateAnswer(drawSayAnswer);
+  assert.equal(drawSayRes.ok, false);
+  assert.equal(drawSayRes.gates.svg_step_parity, false);
+  assert.equal(drawSayRes.gates.svg_text_density, false);
+
+  // 2. 静态 draw 携带 data-step：即使文字很少、有连线，也必须触发 svg_step_parity 失败
+  const drawWithStepSvg =
+    '<svg viewBox="0 0 720 220">' +
+    '<rect x="30" y="60" width="200" height="80" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="130" y="106" text-anchor="middle" font-size="16">浏览器</text>' +
+    '<line data-step="2" x1="230" y1="100" x2="460" y2="100" style="stroke:var(--accent);stroke-width:2"/>' +
+    '<rect data-step="2" x="460" y="60" width="200" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/>' +
+    '<text data-step="2" x="560" y="106" text-anchor="middle" font-size="16">服务器</text>' +
+    '</svg>';
+  const drawStepRes = validateViewBlock({
+    t: 'view',
+    kind: 'draw',
+    title: '带死属性的 draw',
+    alt: '浏览器连服务器',
+    svg: drawWithStepSvg,
+  });
+  assert.equal(drawStepRes.ok, false);
+  assert.equal(drawStepRes.gates.svg_step_parity, false);
+  assert.equal(drawStepRes.gates.svg_text_density, true);
+  assert.ok(drawStepRes.errors.some((e) => e.includes('data-step') && e.includes('kind: "steps"')), drawStepRes.errors.join('; '));
+
+  // 3. 每步独立 s.svg 的 steps 视图携带 data-step / data-say：因为不走 .st-pic 分层翻页，也应被 svg_step_parity 拦截
+  const perStepRes = validateViewBlock({
+    t: 'view',
+    kind: 'steps',
+    title: '每步独立 SVG',
+    alt: '两步独立图',
+    steps: [
+      { md: '第一步', svg: VALID_SVG },
+      { md: '第二步', svg: drawWithStepSvg },
+    ],
+  });
+  assert.equal(perStepRes.ok, false);
+  assert.equal(perStepRes.gates.svg_step_parity, false);
+
+  // 4. 合法的分层 kind: "steps" 视图继续通过（含超过单标签上限但在每页旁白上限内的 data-say）
+  const validLayeredSteps = validateViewBlock({
+    t: 'view',
+    kind: 'steps',
+    title: '合法分层翻页图',
+    alt: '两步连线',
+    steps: [
+      { say: '第一步：浏览器发出请求到服务器。' },
+      { say: '第二步：服务器处理后把结果返回给浏览器。' },
+    ],
+    svg:
+      '<svg viewBox="0 0 720 240">' +
+      '<rect x="30" y="60" width="180" height="70" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+      '<text x="120" y="100" text-anchor="middle" font-size="15">浏览器</text>' +
+      '<g data-say="1"><text x="30" y="190" font-size="14">第一步：浏览器先向服务器发起一次请求。</text></g>' +
+      '<line data-step="2" x1="210" y1="95" x2="490" y2="95" style="stroke:var(--accent);stroke-width:2"/>' +
+      '<rect data-step="2" x="490" y="60" width="180" height="70" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/>' +
+      '<text data-step="2" x="580" y="100" text-anchor="middle" font-size="15">服务器</text>' +
+      '<g data-say="2"><text x="30" y="218" font-size="14">第二步：服务器收到后把结果发回浏览器。</text></g>' +
+      '</svg>',
+  });
+  assert.equal(validLayeredSteps.ok, true, validLayeredSteps.errors.join('; '));
+  assert.equal(validLayeredSteps.gates.svg_step_parity, true);
+  assert.equal(validLayeredSteps.gates.svg_text_density, true);
+
+  // 5. 门禁提示与修复提示词明确说明静态 draw 禁用 data-step / data-say
+  assert.match(QUALITY_GATE_HINTS.svg_step_parity, /静态 draw 视图禁止使用/);
+  const repairPrompt = buildRepairPrompt('base', drawSayAnswer, drawSayRes, 1);
+  assert.match(repairPrompt, /静态 draw 视图禁止使用/);
+});
+
 test('Gate 8 (svg_text_density): rejects text-only slides and overly long <text> nodes', () => {
   // Pure text slide (0 geometric primitives)
   const pureTextSlide =
@@ -913,6 +1010,133 @@ test('Strict highlight contrast whitelist: catches hardcoded colors, inherited h
   assert.equal(rCross.metrics.highlightInkMismatches, 2);
   assert.ok(rCross.errors.some((e) => e.includes('错配一') && e.includes('var(--marker-ink)') && e.includes('var(--accent-ink)')), rCross.errors.join('; '));
   assert.ok(rCross.errors.some((e) => e.includes('错配二') && e.includes('var(--accent-ink)') && e.includes('var(--marker-ink)')), rCross.errors.join('; '));
+});
+
+test('Highlight contrast step ranges & default text coordinates: data-say isolation, cross-step occlusion subtraction, translate default (0,0), and textPath exemption', () => {
+  // 1. data-say="2" overlapping a data-step="1-1" --marker rect: never on screen together -> no false positive
+  const dataSayNoOverlap =
+    '<svg viewBox="0 0 460 160">' +
+    '<rect data-step="1-1" x="40" y="30" width="180" height="70" rx="8" style="fill:var(--marker)"/>' +
+    '<line x1="220" y1="65" x2="320" y2="65" style="stroke:var(--ink-2)"/>' +
+    '<g data-say="1"><text x="340" y="65" style="fill:var(--ink)">第一步说明</text></g>' +
+    '<g data-say="2"><text x="130" y="68" text-anchor="middle" style="fill:var(--ink)">第二步旁白</text></g>' +
+    '</svg>';
+  const rSayOk = validateSvgMarkup(dataSayNoOverlap, {
+    steps: [{ say: '第一步' }, { say: '第二步' }],
+  });
+  assert.equal(rSayOk.ok, true, rSayOk.errors.join('; '));
+  assert.equal(rSayOk.gates.svg_highlight_contrast, true);
+  assert.equal(rSayOk.metrics.highlightInkMismatches, 0);
+
+  // 1b. data-say="2" overlapping a data-step="2-2" --marker rect: visible together on step 2 -> caught
+  const dataSayOverlap = dataSayNoOverlap.replace('data-step="1-1"', 'data-step="2-2"');
+  const rSayBad = validateSvgMarkup(dataSayOverlap, {
+    steps: [{ say: '第一步' }, { say: '第二步' }],
+  });
+  assert.equal(rSayBad.ok, false);
+  assert.equal(rSayBad.gates.svg_highlight_contrast, false);
+  assert.equal(rSayBad.metrics.highlightInkMismatches, 1);
+
+  // 1c. Same element with contradictory data-step="1-1" and data-say="2" (never visible) -> skipped without false positive
+  const neverVisible =
+    '<svg viewBox="0 0 400 140">' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--marker)"/>' +
+    '<text data-step="1-1" data-say="2" x="120" y="66" text-anchor="middle" style="fill:var(--ink)">永不可见</text>' +
+    '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rNever = validateSvgMarkup(neverVisible);
+  assert.equal(rNever.ok, true, rNever.errors.join('; '));
+  assert.equal(rNever.gates.svg_highlight_contrast, true);
+
+  // 1d. Invalid data-say="0" is ignored by parseStepRange and still caught by svg_step_parity
+  const invalidSay =
+    '<svg viewBox="0 0 400 140">' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--sheet)"/>' +
+    '<g data-say="0"><text x="120" y="66" style="fill:var(--ink)">非法页码</text></g>' +
+    '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rInvalidSay = validateSvgMarkup(invalidSay, {
+    steps: [{ say: '第一步' }, { say: '第二步' }],
+  });
+  assert.equal(rInvalidSay.ok, false);
+  assert.equal(rInvalidSay.gates.svg_step_parity, false);
+
+  // 2. Step 2 --sheet covering step 1 --marker: step 1 contrast violation must NOT be masked
+  const partialOcclusion =
+    '<svg viewBox="0 0 460 160">' +
+    '<rect data-step="1" x="40" y="30" width="180" height="70" rx="8" style="fill:var(--marker)"/>' +
+    '<rect data-step="2" x="40" y="30" width="180" height="70" rx="8" style="fill:var(--sheet)"/>' +
+    '<text x="130" y="68" text-anchor="middle" style="fill:var(--ink)">第1步违例</text>' +
+    '<line x1="220" y1="65" x2="320" y2="65" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rPartial = validateSvgMarkup(partialOcclusion, {
+    steps: [{ md: '第一步' }, { md: '第二步' }],
+  });
+  assert.equal(rPartial.ok, false);
+  assert.equal(rPartial.gates.svg_highlight_contrast, false);
+  assert.equal(rPartial.metrics.highlightInkMismatches, 1);
+
+  // 2b. Middle-step --sheet (data-step="2-2") splitting [1, Infinity] still catches step 1 / step 3+ exposure
+  const splitOcclusion =
+    '<svg viewBox="0 0 460 160">' +
+    '<rect data-step="1-3" x="40" y="30" width="180" height="70" rx="8" style="fill:var(--accent)"/>' +
+    '<rect data-step="2-2" x="40" y="30" width="180" height="70" rx="8" style="fill:var(--sheet)"/>' +
+    '<text x="130" y="68" text-anchor="middle" style="fill:var(--ink)">区间拆分</text>' +
+    '<line x1="220" y1="65" x2="320" y2="65" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rSplit = validateSvgMarkup(splitOcclusion, {
+    steps: [{ md: '第一步' }, { md: '第二步' }, { md: '第三步' }],
+  });
+  assert.equal(rSplit.ok, false);
+  assert.equal(rSplit.gates.svg_highlight_contrast, false);
+  assert.equal(rSplit.metrics.highlightInkMismatches, 1);
+
+  // 3. Full-coverage --sheet from step 1 onward properly occludes underlying --marker -> passes
+  const fullOcclusion =
+    '<svg viewBox="0 0 460 160">' +
+    '<rect data-step="1" x="40" y="30" width="180" height="70" rx="8" style="fill:var(--marker)"/>' +
+    '<rect data-step="1" x="40" y="30" width="180" height="70" rx="8" style="fill:var(--sheet)"/>' +
+    '<text x="130" y="68" text-anchor="middle" style="fill:var(--ink)">全程遮挡</text>' +
+    '<line x1="220" y1="65" x2="320" y2="65" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rFull = validateSvgMarkup(fullOcclusion, {
+    steps: [{ md: '第一步' }, { md: '第二步' }],
+  });
+  assert.equal(rFull.ok, true, rFull.errors.join('; '));
+  assert.equal(rFull.gates.svg_highlight_contrast, true);
+  assert.equal(rFull.metrics.highlightInkMismatches, 0);
+
+  // 4. <text> omitting x/y inside <g transform="translate(...)"> defaults to (0, 0) + translate offset
+  const translatedDefaultBad =
+    '<svg viewBox="0 0 420 160">' +
+    '<rect x="60" y="30" width="160" height="70" rx="8" style="fill:var(--marker)"/>' +
+    '<g transform="translate(140, 68)">' +
+    '<text text-anchor="middle" style="fill:var(--ink)">省略坐标</text>' +
+    '</g>' +
+    '<line x1="220" y1="65" x2="320" y2="65" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rTransBad = validateSvgMarkup(translatedDefaultBad);
+  assert.equal(rTransBad.ok, false);
+  assert.equal(rTransBad.gates.svg_highlight_contrast, false);
+  assert.equal(rTransBad.metrics.highlightInkMismatches, 1);
+
+  const translatedDefaultGood = translatedDefaultBad.replace('style="fill:var(--ink)"', 'style="fill:var(--marker-ink)"');
+  const rTransGood = validateSvgMarkup(translatedDefaultGood);
+  assert.equal(rTransGood.ok, true, rTransGood.errors.join('; '));
+  assert.equal(rTransGood.gates.svg_highlight_contrast, true);
+
+  // 4b. <text><textPath> must NOT be falsely checked at default origin (0, 0) against an origin highlight rect
+  const textPathOriginSafe =
+    '<svg viewBox="0 0 420 160">' +
+    '<defs><path id="arc1" d="M 120 120 Q 220 40 320 120"/></defs>' +
+    '<rect x="0" y="0" width="80" height="40" rx="6" style="fill:var(--marker)"/>' +
+    '<text style="fill:var(--ink)"><textPath href="#arc1">沿路径文字</textPath></text>' +
+    '<line x1="80" y1="20" x2="180" y2="20" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rTextPath = validateSvgMarkup(textPathOriginSafe);
+  assert.equal(rTextPath.ok, true, rTextPath.errors.join('; '));
+  assert.equal(rTextPath.gates.svg_highlight_contrast, true);
+  assert.equal(rTextPath.metrics.highlightInkMismatches, 0);
 });
 
 test('Closed solid <path> highlight contrast: catches violations on polygon/curved/arc/implicitly-closed paths and avoids false positives on open, stroke-only, translucent, or <defs> paths', () => {

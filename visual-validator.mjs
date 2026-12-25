@@ -111,7 +111,7 @@ export const QUALITY_GATE_HINTS = Object.freeze({
   svg_size_limit: '精简 SVG 体积至 30KB 以内。',
   svg_balanced_tags: '补齐所有未闭合或错配的 SVG 标签（例如 <g>…</g>）。',
   svg_forbidden_tags: '移除禁用标签（如 <style>/<script>/<foreignObject>/<image>/<a>/<iframe>/<use>）、外部引用与 on* 事件属性。',
-  svg_step_parity: '确保 steps 至少有 2 步，且每步的 svg 或 data-step/data-say 页码与 steps 长度一致。',
+  svg_step_parity: '确保 steps 至少有 2 步，且每步的 svg 或 data-step/data-say 页码与 steps 长度一致；data-step/data-say 仅允许用于 kind: "steps" 视图，静态 draw 视图禁止使用。',
   svg_text_density: '精简图内 <text> 标签字数，避免纯文字矩形卡片网格，并补充连线/箭头或非矩形图元等结构编码。',
   svg_highlight_contrast: '高亮底色与文字前景色必须严格配对：在 fill:var(--marker) 图形内写文字必须显式声明 style="fill:var(--marker-ink)"，在 fill:var(--accent) 图形内写文字必须显式声明 style="fill:var(--accent-ink)"，不要省略 fill、使用硬编码颜色或其他语义令牌。',
 });
@@ -1114,15 +1114,47 @@ function parseFillRule(attrs) {
 }
 
 function parseStepRange(attrs) {
+  let stepRange = null;
+  let sayStart = null;
   for (const a of attrs) {
-    if (a.lower !== 'data-step') continue;
-    const m = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(String(a.value || ''));
-    if (!m) return null;
-    const start = Number(m[1]);
-    const end = m[2] != null ? Number(m[2]) : Infinity;
-    return [start, end];
+    if (a.lower === 'data-step') {
+      const m = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(String(a.value || ''));
+      if (m) {
+        const start = Number(m[1]);
+        const end = m[2] != null ? Number(m[2]) : Infinity;
+        stepRange = [start, end];
+      }
+    } else if (a.lower === 'data-say') {
+      const m = /^\s*(\d+)\s*$/.exec(String(a.value || ''));
+      if (m) {
+        const n = Number(m[1]);
+        if (n >= 1) sayStart = n;
+      }
+    }
   }
+  if (stepRange && sayStart != null) {
+    return [Math.max(stepRange[0], sayStart), stepRange[1]];
+  }
+  if (stepRange) return stepRange;
+  if (sayStart != null) return [sayStart, Infinity];
   return null;
+}
+
+function subtractStepRange(intervals, cutStart, cutEnd) {
+  const next = [];
+  for (const [start, end] of intervals) {
+    if (cutEnd < start || cutStart > end) {
+      next.push([start, end]);
+      continue;
+    }
+    if (cutStart > start) {
+      next.push([start, cutStart - 1]);
+    }
+    if (cutEnd < end) {
+      next.push([cutEnd + 1, end]);
+    }
+  }
+  return next;
 }
 
 // 校验单张 SVG 的结构、大小、标签平衡、禁用标签、步骤一致性和文字密度
@@ -1219,10 +1251,11 @@ export function validateSvgMarkup(svg, opts = {}) {
     const plain = rawSlice.replace(/\s+/g, ' ').trim();
     if (!plain) return;
     const spanFrame = activeText.spanStack[activeText.spanStack.length - 1];
+    const inTextPath = activeText.textPathDepth > 0;
     activeText.segments.push({
       text: plain,
-      x: activeText.curX,
-      y: activeText.curY,
+      x: inTextPath ? null : activeText.curX,
+      y: inTextPath ? null : activeText.curY,
       fill: spanFrame ? spanFrame.fill : activeText.fill,
       stepStart: spanFrame ? spanFrame.stepStart : activeText.stepStart,
       stepEnd: spanFrame ? spanFrame.stepEnd : activeText.stepEnd,
@@ -1424,16 +1457,14 @@ export function validateSvgMarkup(svg, opts = {}) {
         });
         if (curDefsDepth === 0 && tok.lower === 'text' && !activeText) {
           const textFontSize = parseFontSize(tok.attrs, 14);
-          const rawX = parseSvgNumberAttr(tok.attrs, 'x', null, metrics.viewBox?.width, textFontSize);
-          const rawY = parseSvgNumberAttr(tok.attrs, 'y', null, metrics.viewBox?.height, textFontSize);
+          const rawX = parseSvgNumberAttr(tok.attrs, 'x', 0, metrics.viewBox?.width, textFontSize);
+          const rawY = parseSvgNumberAttr(tok.attrs, 'y', 0, metrics.viewBox?.height, textFontSize);
           const rawDx = parseSvgNumberAttr(tok.attrs, 'dx', null, metrics.viewBox?.width, textFontSize);
           const rawDy = parseSvgNumberAttr(tok.attrs, 'dy', null, metrics.viewBox?.height, textFontSize);
           const offsetDx = curOffset.dx + ownShift.dx;
           const offsetDy = curOffset.dy + ownShift.dy;
-          let initX = rawX != null ? rawX + offsetDx : null;
-          let initY = rawY != null ? rawY + offsetDy : null;
-          if (rawDx != null && initX != null) initX += rawDx;
-          if (rawDy != null && initY != null) initY += rawDy;
+          const initX = rawX + offsetDx + (rawDx ?? 0);
+          const initY = rawY + offsetDy + (rawDy ?? 0);
           activeText = {
             contentStart: tok.end,
             cursorPos: tok.end,
@@ -1450,6 +1481,7 @@ export function validateSvgMarkup(svg, opts = {}) {
             stepStart: effectiveStepStart,
             stepEnd: effectiveStepEnd,
             ignoredDepth: 0,
+            textPathDepth: 0,
             spanStack: [{
               fill: effectiveFill,
               stepStart: effectiveStepStart,
@@ -1479,6 +1511,8 @@ export function validateSvgMarkup(svg, opts = {}) {
               stepEnd: effectiveStepEnd,
               fontSize: spanFontSize,
             });
+          } else if (tok.lower === 'textpath') {
+            activeText.textPathDepth++;
           } else if (TEXT_NON_RENDER_TAGS.has(tok.lower)) {
             activeText.ignoredDepth++;
           }
@@ -1505,6 +1539,8 @@ export function validateSvgMarkup(svg, opts = {}) {
         flushActiveTextSegment(tok.start);
         if (tok.lower === 'tspan' && activeText.spanStack.length > 1) {
           activeText.spanStack.pop();
+        } else if (tok.lower === 'textpath' && activeText.textPathDepth > 0) {
+          activeText.textPathDepth--;
         } else if (TEXT_NON_RENDER_TAGS.has(tok.lower) && activeText.ignoredDepth > 0) {
           activeText.ignoredDepth--;
         }
@@ -1635,20 +1671,13 @@ export function validateSvgMarkup(svg, opts = {}) {
         }
       }
     }
-  } else {
-    // 非 steps 图如果写了 data-step / data-say，检查格式是否合法
-    for (const v of stepMarks) {
-      if (!/^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.test(v)) {
-        gates.svg_step_parity = false;
-        errors.push(`${prefix}data-step「${v}」格式不对`);
-      }
-    }
-    for (const v of sayMarks) {
-      if (!/^\s*\d+\s*$/.test(v)) {
-        gates.svg_step_parity = false;
-        errors.push(`${prefix}data-say「${v}」格式不对`);
-      }
-    }
+  } else if (stepMarks.length > 0 || sayMarks.length > 0) {
+    // 非 steps 视图（如静态 draw 或每步独立 s.svg）不会渲染翻页控件，禁止使用 data-step / data-say
+    gates.svg_step_parity = false;
+    const found = [];
+    if (stepMarks.length > 0) found.push(`data-step（${stepMarks.length} 处）`);
+    if (sayMarks.length > 0) found.push(`data-say（${sayMarks.length} 处）`);
+    errors.push(`${prefix}非 steps 视图禁止使用 ${found.join('、')}（不会触发翻页）；请移除这些属性，或改用带 steps 数组的 kind: "steps" 视图`);
   }
 
   // Gate: svg_text_density
@@ -1665,7 +1694,7 @@ export function validateSvgMarkup(svg, opts = {}) {
       if (words === 0) continue;
       metrics.textCount++;
       metrics.totalWords += words;
-      if (entry.inDataSay) {
+      if (Array.isArray(steps) && entry.inDataSay) {
         metrics.dataSayTextCount++;
         metrics.dataSayWords += words;
         const g = sayGroups.get(entry.sayId) || { words: 0, preview: '' };
@@ -1754,33 +1783,31 @@ export function validateSvgMarkup(svg, opts = {}) {
             stepEnd: entry.stepEnd,
           }];
       for (const seg of segments) {
-        if (seg.x == null || seg.y == null || !seg.text) continue;
-        // 找文字下方最近一层（绘制顺序最靠后）的实心图形，避免无填充描边框或嵌套普通子图形误报
-        let topShape = null;
-        for (let i = solidShapes.length - 1; i >= 0; i--) {
+        if (seg.x == null || seg.y == null || !seg.text || seg.stepStart > seg.stepEnd) continue;
+        // 按绘制逆序逐段扣除已覆盖步序区间，精确判定文字在各可见步骤下方的顶层实心图形
+        let uncovered = [[seg.stepStart, seg.stepEnd]];
+        for (let i = solidShapes.length - 1; i >= 0 && uncovered.length > 0; i--) {
           const shape = solidShapes[i];
           if (shape.order >= entry.order) continue;
-          if (shape.stepStart > seg.stepEnd || seg.stepStart > shape.stepEnd) continue;
-          if (isPointInShape(seg.x, seg.y, shape)) {
-            topShape = shape;
+          if (shape.stepStart > shape.stepEnd) continue;
+          if (!uncovered.some(([uStart, uEnd]) => shape.stepStart <= uEnd && uStart <= shape.stepEnd)) continue;
+          if (!isPointInShape(seg.x, seg.y, shape)) continue;
+          const expectedInk = HIGHLIGHT_BG_TO_INK[shape.fill];
+          if (expectedInk && seg.fill !== expectedInk) {
+            metrics.highlightInkMismatches++;
+            const preview = seg.text.slice(0, 20);
+            const actualDesc = !seg.fill
+              ? '未指定（默认继承 var(--ink)）'
+              : seg.fill.startsWith('--')
+                ? `var(${seg.fill})`
+                : seg.fill;
+            const shapeLabel = SHAPE_TYPE_LABELS[shape.type] || '图形';
+            highlightViolations.push(
+              `${prefix}高亮配色不匹配：文字「${preview}」落在 fill:var(${shape.fill}) ${shapeLabel}内，但文字颜色为 ${actualDesc}（浅色或深色模式下对比度不足），请改用 style="fill:var(${expectedInk})"`,
+            );
             break;
           }
-        }
-        if (!topShape) continue;
-        const expectedInk = HIGHLIGHT_BG_TO_INK[topShape.fill];
-        if (!expectedInk) continue;
-        if (seg.fill !== expectedInk) {
-          metrics.highlightInkMismatches++;
-          const preview = seg.text.slice(0, 20);
-          const actualDesc = !seg.fill
-            ? '未指定（默认继承 var(--ink)）'
-            : seg.fill.startsWith('--')
-              ? `var(${seg.fill})`
-              : seg.fill;
-          const shapeLabel = SHAPE_TYPE_LABELS[topShape.type] || '图形';
-          highlightViolations.push(
-            `${prefix}高亮配色不匹配：文字「${preview}」落在 fill:var(${topShape.fill}) ${shapeLabel}内，但文字颜色为 ${actualDesc}（浅色或深色模式下对比度不足），请改用 style="fill:var(${expectedInk})"`,
-          );
+          uncovered = subtractStepRange(uncovered, shape.stepStart, shape.stepEnd);
         }
       }
     }
@@ -1936,7 +1963,7 @@ export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt 
     '- SVG 必须有完整 <svg viewBox="...">…</svg>、体积小于 30KB、标签严格闭合；严禁使用 <use>/<set>/<discard>/<mpath>/<style>/<image>/<foreignObject>/<a>/<script>/<iframe>、外部 href/url(...) 引用或任何 on* 内联事件属性。\n' +
     '- 连续动效仅允许受控 SMIL 标签 <animate> 与 <animateTransform>（单图 ≤ 20 个、dur ≥ 0.2s），仅使用安全属性（attributeName/type/from/to/values/dur/begin/repeatCount/keyTimes/calcMode/fill），且 attributeName 仅限视觉几何与样式属性（如 opacity/transform/stroke-dashoffset/cx/cy/x/y/r/width/height/fill/stroke），严禁修改 href/xlink:href。\n' +
     '- 声明式动效 data-anim / data-motion 仅允许 draw/slide/scale/rotate/pulse。\n' +
-    '- steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应；话写在图里时每页只写一句短话包在 <g data-say> 里（每页不超过 ' + MAX_SAY_UNITS_PER_STEP + ' 字），不要堆成段落。\n' +
+    '- data-step / data-say 仅允许用于带 steps 数组的 kind: "steps" 视图，静态 draw 视图禁止使用；steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应，话写在图里时每页只写一句短话包在 <g data-say> 里（每页不超过 ' + MAX_SAY_UNITS_PER_STEP + ' 字），不要堆成段落。\n' +
     '- 严禁使用平铺的纯文字矩形卡片框做文字幻灯片：请移除纯文字卡片框，每个标签 <text> 缩短到 ' + MAX_LABEL_UNITS + ' 字以内（汉字逐字计、英文按词计），整图标签合计不超过 ' + MAX_LABEL_TOTAL_UNITS + ' 字。\n' +
     '- 必须补充有效的视觉结构编码：至少包含关系连线/箭头（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的层级嵌套 <rect> 包含结构。\n' +
     '- 高亮底色与文字前景色必须配对：在 fill:var(--marker) 图形上写文字必须显式声明 style="fill:var(--marker-ink)"，在 fill:var(--accent) 图形上写文字必须显式声明 style="fill:var(--accent-ink)"，不要省略 fill 或使用 var(--ink)/var(--ink-2)/var(--ink-3)。\n' +
