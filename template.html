@@ -798,31 +798,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   // 普通文字里的数学公式：$$..$$、\\[..\\]（独占一行），$..$、\\(..\\)（行内）。先抠出来换成占位符，
   // 免得 marked 吃掉反斜杠，排完版再换成 KaTeX 的结果（KaTeX 自己转义，不经 DOMPurify）
-  const texFix = (t) => (VLS ? VLS.texFix(t) : String(t));
+  const texFix = (t) => (VLS ? VLS.texFix(t) : String(t == null ? '' : t));
+  const stripMathDelims = (t) => (VLS ? VLS.stripMathDelims(t) : String(t == null ? '' : t).trim());
+  const renderKatex = (tex, opts) => (VLS ? VLS.renderKatex(tex, opts) : null);
+  const mathOut = (text, opts) => (VLS ? VLS.mathOut(text, opts) : { text: String(text == null ? '' : text), box: [] });
+  const mathIn = (html, box) => (VLS ? VLS.mathIn(html, box) : String(html == null ? '' : html));
   const inlineMathHTML = (t) => (VLS ? VLS.inlineMathHTML(t) : esc(t));
-  function mathOut(text) {
-    const box = [];
-    if (!window.katex) return { text, box };
-    const put = (tex, disp, raw) => {
-      let h;
-      try { h = katex.renderToString(texFix(tex).trim(), { throwOnError: false, displayMode: disp, output: 'html' }); /* 不带 MathML：选中、备注取到的字就是看到的字 */ } catch { return raw; }
-      box.push(h);
-      return 'VLMATHx' + (box.length - 1) + 'x';
-    };
-    // 代码块、行内代码里的 $ 不动
-    const keep = [];
-    text = text.replace(/```[\s\S]*?```|`[^`\n]+`/g, (m) => { keep.push(m); return 'VLCODEx' + (keep.length - 1) + 'x'; });
-    text = text
-      .replace(/\$\$([\s\S]+?)\$\$/g, (m, t) => put(t, true, m))
-      .replace(/\\\[([\s\S]+?)\\\]/g, (m, t) => put(t, true, m))
-      .replace(/\\\(([\s\S]+?)\\\)/g, (m, t) => put(t, false, m))
-      .replace(/(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g, (m, pre, t) => pre + put(t, false, m.slice(pre.length)));
-    text = text.replace(/VLCODEx(\d+)x/g, (m, i) => keep[+i]);
-    return { text, box };
-  }
-  function mathIn(html, box) {
-    return box.length ? html.replace(/VLMATHx(\d+)x/g, (m, i) => box[+i] ?? m) : html;
-  }
+  const mathText = (t) => inlineMathHTML(t);
   function md(src) {
     const raw = String(src == null ? '' : src);
     const { text, box } = mathOut(raw);
@@ -858,7 +840,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   };
 
   // ---------- 图：每种一个画法 ----------
-  const note = (n) => (n ? '<small>' + esc(n) + '</small>' : '');
+  const note = (n) => (n ? '<small>' + mathText(n) + '</small>' : '');
   const pct = (x) => x.toFixed(2) + '%';
 
   const RENDER = {
@@ -867,7 +849,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         if (!n || typeof n !== 'object' || d > 4) return '';
         const kids = arr(n.children).slice(0, 10);
         const mark = n.mark === true || (n.id && n.id === v.mark);
-        return '<li><span class="tn' + (mark ? ' mark' : '') + '"><b>' + esc(n.name) + '</b>' + note(n.note) + '</span>' +
+        return '<li><span class="tn' + (mark ? ' mark' : '') + '"><b>' + mathText(n.name) + '</b>' + note(n.note) + '</span>' +
           (kids.length ? '<ul>' + kids.map((k) => node(k, d + 1)).join('') + '</ul>' : '') + '</li>';
       };
       return '<div class="tv"><ul>' + node(v.root, 0) + '</ul></div>';
@@ -882,12 +864,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       });
       const f = (x) => x.toFixed(2);
       const svg = '<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">' + pts.map((p) => '<line x1="50" y1="50" x2="' + f(p.x) + '" y2="' + f(p.y) + '" class="r-' + esc(p.l.rel) + '"/>').join('') + '</svg>';
-      const labels = pts.map((p) => '<span class="wl r-' + esc(p.l.rel) + '" style="left:' + f(50 + (p.x - 50) * 0.5) + '%;top:' + f(50 + (p.y - 50) * 0.5) + '%">' + esc(REL[p.l.rel] || p.l.rel || '相关') + '</span>').join('');
-      const nodes = pts.map((p) => '<div class="wn" style="left:' + f(p.x) + '%;top:' + f(p.y) + '%"><b>' + esc(p.l.name) + '</b>' + note(p.l.note) + '</div>').join('');
-      const center = '<div class="wn wc" style="left:50%;top:50%"><b>' + esc(c.name) + '</b>' + note(c.note) + '</div>';
+      const labels = pts.map((p) => '<span class="wl r-' + esc(p.l.rel) + '" style="left:' + f(50 + (p.x - 50) * 0.5) + '%;top:' + f(50 + (p.y - 50) * 0.5) + '%">' + mathText(REL[p.l.rel] || p.l.rel || '相关') + '</span>').join('');
+      const nodes = pts.map((p) => '<div class="wn" style="left:' + f(p.x) + '%;top:' + f(p.y) + '%"><b>' + mathText(p.l.name) + '</b>' + note(p.l.note) + '</div>').join('');
+      const center = '<div class="wn wc" style="left:50%;top:50%"><b>' + mathText(c.name) + '</b>' + note(c.note) + '</div>';
       const groups = {};
       for (const l of links) (groups[l.rel] = groups[l.rel] || []).push(l);
-      const list = '<div class="wv-list"><div class="wv-c">' + esc(c.name) + '</div>' + Object.keys(groups).map((r) => '<div><span class="wl r-' + esc(r) + '">' + esc(REL[r] || r) + '</span>' + groups[r].map((l) => esc(l.name) + (l.note ? '（' + esc(l.note) + '）' : '')).join('、') + '</div>').join('') + '</div>';
+      const list = '<div class="wv-list"><div class="wv-c">' + mathText(c.name) + '</div>' + Object.keys(groups).map((r) => '<div><span class="wl r-' + esc(r) + '">' + mathText(REL[r] || r) + '</span>' + groups[r].map((l) => mathText(l.name) + (l.note ? '（' + mathText(l.note) + '）' : '')).join('、') + '</div>').join('') + '</div>';
       return '<div class="wv"><div class="wv-graph">' + svg + labels + nodes + center + '</div>' + list + '</div>';
     },
     flow(v) {
@@ -921,35 +903,35 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     compare(v) {
       const items = arr(v.items).slice(0, 4);
       const rows = arr(v.rows).slice(0, 8);
-      const val = (r, j) => esc(arr(r.values)[j] == null ? '' : arr(r.values)[j]);
+      const val = (r, j) => mathText(arr(r.values)[j] == null ? '' : arr(r.values)[j]);
       const colW = items.length ? Math.round((80 / (items.length + 0.8)) * 10) / 10 : 25;
       const grid = '<table class="cv-grid"><colgroup><col style="width:' + Math.max(18, Math.min(30, colW)) + '%">' +
         items.map(() => '<col>').join('') + '</colgroup><thead><tr><th scope="col" class="cv-h"><span class="sr-only">对比项</span></th>' +
-        items.map((it) => '<th scope="col" class="cv-h">' + esc(it.name) + '</th>').join('') +
+        items.map((it) => '<th scope="col" class="cv-h">' + mathText(it.name) + '</th>').join('') +
         '</tr></thead><tbody>' +
-        rows.map((r) => '<tr><th scope="row" class="cv-a">' + esc(r.aspect) + '</th>' + items.map((_, j) => '<td>' + val(r, j) + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
-      const cards = '<div class="cv-cards">' + items.map((it, j) => '<div class="cv-card"><b>' + esc(it.name) + '</b><dl>' + rows.map((r) => '<div><dt>' + esc(r.aspect) + '</dt><dd>' + val(r, j) + '</dd></div>').join('') + '</dl></div>').join('') + '</div>';
-      return grid + cards + (v.bottom ? '<p class="v-bottom">' + esc(v.bottom) + '</p>' : '');
+        rows.map((r) => '<tr><th scope="row" class="cv-a">' + mathText(r.aspect) + '</th>' + items.map((_, j) => '<td>' + val(r, j) + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
+      const cards = '<div class="cv-cards">' + items.map((it, j) => '<div class="cv-card"><b>' + mathText(it.name) + '</b><dl>' + rows.map((r) => '<div><dt>' + mathText(r.aspect) + '</dt><dd>' + val(r, j) + '</dd></div>').join('') + '</dl></div>').join('') + '</div>';
+      return grid + cards + (v.bottom ? '<p class="v-bottom">' + mathText(v.bottom) + '</p>' : '');
     },
     cause(v) {
       const chain = arr(v.chain).slice(0, 8);
-      return '<div class="ca">' + chain.map((c, i) => (i ? '<div class="ca-arrow">↓ 所以</div>' : '') + '<div class="ca-n">' + esc(c.text) + '</div>').join('') + '</div>' +
-        (v.flip ? '<div class="ca-flip"><span>反过来想</span>' + esc(String(v.flip).replace(/^反过来想[：:，,]?\s*/, '')) + '</div>' : '');
+      return '<div class="ca">' + chain.map((c, i) => (i ? '<div class="ca-arrow">↓ 所以</div>' : '') + '<div class="ca-n">' + mathText(c.text) + '</div>').join('') + '</div>' +
+        (v.flip ? '<div class="ca-flip"><span>反过来想</span>' + mathText(String(v.flip).replace(/^反过来想[：:，,]?\s*/, '')) + '</div>' : '');
     },
     analogy(v) {
       const pairs = arr(v.pairs).slice(0, 8);
-      return '<div class="an"><div class="an-h">这里</div><div></div><div class="an-h">' + esc(v.source ? '像' + v.source + '里的' : '像') + '</div>' +
-        pairs.map((p) => '<div class="an-r">' + esc(p.real) + '</div><div class="an-x">⟷</div><div class="an-l">' + esc(p.like) + '</div>').join('') + '</div>' +
-        (v.breaks ? '<div class="an-b"><span>哪里不像</span>' + esc(v.breaks) + '</div>' : '');
+      return '<div class="an"><div class="an-h">这里</div><div></div><div class="an-h">' + mathText(v.source ? '像' + v.source + '里的' : '像') + '</div>' +
+        pairs.map((p) => '<div class="an-r">' + mathText(p.real) + '</div><div class="an-x">⟷</div><div class="an-l">' + mathText(p.like) + '</div>').join('') + '</div>' +
+        (v.breaks ? '<div class="an-b"><span>哪里不像</span>' + mathText(v.breaks) + '</div>' : '');
     },
     layers(v) {
       const ls = arr(v.layers).slice(0, 6);
       let h = '';
       for (let i = ls.length - 1; i >= 0; i--) {
         const l = ls[i] || {};
-        h = '<div class="ly"><div class="ly-h"><b>' + esc(l.name) + '</b>' + note(l.note) + '</div>' + h + '</div>';
+        h = '<div class="ly"><div class="ly-h"><b>' + mathText(l.name) + '</b>' + note(l.note) + '</div>' + h + '</div>';
       }
-      return (v.label ? '<div class="ly-label">' + esc(v.label) + '</div>' : '') + h;
+      return (v.label ? '<div class="ly-label">' + mathText(v.label) + '</div>' : '') + h;
     },
     instance(v) {
       if (str(v.code)) {
@@ -957,12 +939,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         const marks = arr(v.marks).filter((m) => Number.isInteger(m.line));
         const at = new Map(marks.map((m, i) => [m.line, i + 1]));
         return '<div class="in-code"><pre>' + lines.map((ln, i) => '<span class="in-l' + (at.has(i + 1) ? ' mk' : '') + '"><i>' + (i + 1) + '</i>' + esc(ln) + (at.has(i + 1) ? '<em>' + at.get(i + 1) + '</em>' : '') + '</span>').join('') + '</pre></div>' +
-          (marks.length ? '<ol class="in-notes">' + marks.map((m) => '<li>第 ' + m.line + ' 行：' + esc(m.note) + '</li>').join('') + '</ol>' : '');
+          (marks.length ? '<ol class="in-notes">' + marks.map((m) => '<li>第 ' + m.line + ' 行：' + mathText(m.note) + '</li>').join('') + '</ol>' : '');
       }
-      return '<dl class="in-rows">' + arr(v.rows).slice(0, 12).map((r) => '<div><dt>' + esc(r.label) + '</dt><dd>' + esc(r.value) + '</dd></div>').join('') + '</dl>';
+      return '<dl class="in-rows">' + arr(v.rows).slice(0, 12).map((r) => '<div><dt>' + mathText(r.label) + '</dt><dd>' + mathText(r.value) + '</dd></div>').join('') + '</dl>';
     },
     timeline(v) {
-      return '<ol class="tl">' + arr(v.events).slice(0, 12).map((e) => '<li><span class="when">' + esc(e.when) + '</span><div><b>' + esc(e.what) + '</b>' + note(e.note) + '</div></li>').join('') + '</ol>';
+      return '<ol class="tl">' + arr(v.events).slice(0, 12).map((e) => '<li><span class="when">' + mathText(e.when) + '</span><div><b>' + mathText(e.what) + '</b>' + note(e.note) + '</div></li>').join('') + '</ol>';
     },
     scale(v) {
       const items = arr(v.items).slice(0, 10).map((it) => Object.assign({}, it, { value: Number(it.value) || 0 }));
@@ -972,7 +954,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const min = v.log ? Math.min(...vals) : 0;
       const w = (x) => (max === min ? 100 : 6 + ((x - min) / (max - min)) * 94);
       const fmt = (x) => (Math.abs(x) >= 1e5 || (Math.abs(x) < 1e-3 && x !== 0) ? x.toExponential(1) : String(Math.round(x * 1000) / 1000));
-      return '<div class="sc">' + items.map((it, i) => '<div class="sc-r"><span>' + esc(it.name) + '</span><span class="sc-bar"><i style="width:' + w(vals[i]).toFixed(1) + '%"></i></span><span class="sc-v">' + esc(it.label || fmt(it.value) + (v.unit ? ' ' + v.unit : '')) + '</span></div>').join('') + '</div>' +
+      return '<div class="sc">' + items.map((it, i) => '<div class="sc-r"><span>' + mathText(it.name) + '</span><span class="sc-bar"><i style="width:' + w(vals[i]).toFixed(1) + '%"></i></span><span class="sc-v">' + mathText(it.label || fmt(it.value) + (v.unit ? ' ' + v.unit : '')) + '</span></div>').join('') + '</div>' +
         (v.log ? '<p class="hint">对数刻度：每长一截是十倍。</p>' : '');
     },
     // 一步步的图：「上一步」「下一步」翻，每一步上面一两句说明。两种：
@@ -1021,10 +1003,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     },
     formula(v) {
       // 每一块的符号是 TeX（\operatorname、\Sigma…），照公式排出来；解释里带 $..$ 的也排
-      const symHTML = (t) => { t = String(t || ''); if (!window.katex) return esc(t); try { return katex.renderToString(texFix(t.replace(/^\s*\$+|\$+\s*$/g, '')).trim(), { throwOnError: false, output: 'html' }); } catch { return esc(t); } };
-      const mathText = (t) => (window.katex ? inlineMathHTML(String(t || '')) : esc(t));
-      let tex = '<code>' + esc(v.tex) + '</code>';
-      if (window.katex) { try { tex = katex.renderToString(String(v.tex || ''), { throwOnError: false, displayMode: true }); } catch { /* 用原文 */ } }
+      const symHTML = (t) => { const h = renderKatex(t, { stripDelims: true }); return h != null ? h : esc(t); };
+      const tex = renderKatex(v.tex, { displayMode: true, stripDelims: true }) ?? ('<code>' + esc(v.tex) + '</code>');
       return '<div class="fm">' + tex + '</div>' +
         (arr(v.parts).length ? '<dl class="fm-parts">' + arr(v.parts).map((p) => '<div><dt>' + symHTML(p.sym) + '</dt><dd>' + mathText(p.means) + '</dd></div>').join('') + '</dl>' : '') +
         (v.read ? '<p class="v-bottom">' + mathText(v.read) + '</p>' : '');
@@ -1039,7 +1019,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       console.warn('图没画出来', e);
       inner = '<p class="hint view-fallback">这张图没画出来。</p>';
     }
-    return '<figure class="view-fig v-' + esc(v.kind) + '" aria-label="' + esc(v.alt || KINDS[v.kind]) + '">' + (v.title ? '<figcaption class="vt">' + esc(v.title) + '</figcaption>' : '') + inner + '</figure>';
+    return '<figure class="view-fig v-' + esc(v.kind) + '" aria-label="' + esc(v.alt || KINDS[v.kind]) + '">' + (v.title ? '<figcaption class="vt">' + mathText(v.title) + '</figcaption>' : '') + inner + '</figure>';
   }
   // 画进页面以后：经共享 vendor/vl-svg.js 完成 KaTeX 公式替换、ID 前缀重写、无障碍标签与自适应布局（学习页开启 enforceSvgMinWidth，多步图层 .st.layer 由 setStep 统一排布）
   let idSeq = 0;

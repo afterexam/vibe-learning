@@ -179,20 +179,86 @@
   // 模型在 JSON 里把 \\frac 写成了 \frac，读出来成了换页符 + rac：公式里这几个控制字符换回反斜杠加字母
   const texFix = (t) => String(t).replace(/[\f\t\b\r\v]/g, (c) => ({ '\f': '\\f', '\t': '\\t', '\b': '\\b', '\r': '\\r', '\v': '\\v' })[c]);
 
-  function inlineMathHTML(t) {
-    const str = String(t == null ? '' : t);
-    if (!window.katex) return esc(str);
-    let out = '';
-    let last = 0;
-    const re = new RegExp(SVG_MATH.source, 'g');
-    for (let m; (m = re.exec(str));) {
-      const s0 = m.index + m[1].length;
-      let h;
-      try { h = window.katex.renderToString(texFix(m[2]).trim(), { throwOnError: false, output: 'html' }); } catch { continue; }
-      out += esc(str.slice(last, s0)) + h;
-      last = s0 + m[0].length - m[1].length;
+  function stripMathDelims(t) {
+    const s = String(t == null ? '' : t).trim();
+    if (/^\$\$[\s\S]*\$\$$/.test(s) && s.length >= 4) return s.slice(2, -2).trim();
+    if (/^\\\[[\s\S]*\\\]$/.test(s) && s.length >= 4) return s.slice(2, -2).trim();
+    if (/^\\\([\s\S]*\\\)$/.test(s) && s.length >= 4) return s.slice(2, -2).trim();
+    if (/^\$[\s\S]*\$$/.test(s) && s.length >= 2) return s.slice(1, -1).trim();
+    return s;
+  }
+
+  function renderKatex(tex, { displayMode = false, stripDelims = false } = {}) {
+    if (!window.katex) return null;
+    const src = texFix(stripDelims ? stripMathDelims(tex) : String(tex == null ? '' : tex)).trim();
+    try {
+      return window.katex.renderToString(src, { throwOnError: false, displayMode, output: 'html' }); /* 不带 MathML：选中、备注取到的字就是看到的字 */
+    } catch {
+      return null;
     }
-    return out + esc(str.slice(last));
+  }
+
+  const MATH_RULES = [
+    { re: /\$\$([\s\S]+?)\$\$/g, disp: true, pre: false, singleDollar: false },
+    { re: /\\\[([\s\S]+?)\\\]/g, disp: true, pre: false, singleDollar: false },
+    { re: /\\\(([\s\S]+?)\\\)/g, disp: false, pre: false, singleDollar: false },
+    { re: /(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/g, disp: false, pre: true, singleDollar: true },
+  ];
+
+  // Shell / PHP 等变量串（如 $PATH:$HOME、$a,$b、$DIR/$FILE）：单个 $...$ 内仅含变量名加末尾分隔符，且结尾 $ 紧跟字母或下划线时不当公式
+  const isShellVarSpan = (tex, nextChar) => /^[A-Za-z0-9_]+[:,/;.|-]*$/.test(tex) && /^[A-Za-z_]/.test(nextChar || '');
+
+  function hasMath(t) {
+    const s = String(t == null ? '' : t);
+    for (const { re, pre, singleDollar } of MATH_RULES) {
+      re.lastIndex = 0;
+      for (let m; (m = re.exec(s));) {
+        if (singleDollar && isShellVarSpan(pre ? m[2] : m[1], s[m.index + m[0].length])) continue;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function mathOut(text, { preserveCode = true, allowDisplay = true } = {}) {
+    const box = [];
+    let out = String(text == null ? '' : text);
+    if (!window.katex) return { text: out, box };
+    const put = (tex, disp, raw) => {
+      const h = renderKatex(tex, { displayMode: allowDisplay && disp });
+      if (h == null) return raw;
+      box.push(h);
+      return 'VLMATHx' + (box.length - 1) + 'x';
+    };
+    const keep = [];
+    if (preserveCode) {
+      // 代码块、行内代码里的 $ 不动
+      out = out.replace(/```[\s\S]*?```|`[^`\n]+`/g, (m) => { keep.push(m); return 'VLCODEx' + (keep.length - 1) + 'x'; });
+    }
+    for (const { re, disp, pre, singleDollar } of MATH_RULES) {
+      re.lastIndex = 0;
+      out = pre
+        ? out.replace(re, (m, p, t, offset, full) => {
+          if (singleDollar && isShellVarSpan(t, full[offset + m.length])) return m;
+          return p + put(t, disp, m.slice(p.length));
+        })
+        : out.replace(re, (m, t) => put(t, disp, m));
+    }
+    if (preserveCode && keep.length) {
+      out = out.replace(/VLCODEx(\d+)x/g, (m, i) => keep[+i]);
+    }
+    return { text: out, box };
+  }
+
+  function mathIn(html, box) {
+    return box && box.length ? String(html).replace(/VLMATHx(\d+)x/g, (m, i) => box[+i] ?? m) : String(html);
+  }
+
+  function inlineMathHTML(t) {
+    const raw = String(t == null ? '' : t);
+    if (!window.katex) return esc(raw);
+    const { text, box } = mathOut(raw, { preserveCode: false, allowDisplay: false });
+    return mathIn(esc(text), box);
   }
 
   function parseSvgLen(val, fs) {
@@ -263,10 +329,10 @@
     return y - (boxH / 2 + 0.35 * fs);
   }
 
-  function makeMathFO(el, parentText, txt, x, y, W, svg) {
+  function makeMathFO(el, parentText, txt, x, y, W, svg, anchorOverride) {
     const cs = getComputedStyle(el);
     const fs = parseFloat(cs.fontSize) || parseFloat(getComputedStyle(parentText).fontSize) || 14;
-    const anchor = cs.textAnchor || el.getAttribute('text-anchor') || parentText.getAttribute('text-anchor') || 'start';
+    const anchor = anchorOverride || cs.textAnchor || el.getAttribute('text-anchor') || parentText.getAttribute('text-anchor') || 'start';
     const base = cs.dominantBaseline || el.getAttribute('dominant-baseline') || parentText.getAttribute('dominant-baseline') || 'auto';
     const H = fs * 4;
     const fo = document.createElementNS(SVG_NS, 'foreignObject');
@@ -361,9 +427,9 @@
     let mounted = false;
     for (const t of [...svg.querySelectorAll('text')]) {
       const txt = t.textContent || '';
-      if (!SVG_MATH.test(txt)) continue;
+      if (!hasMath(txt)) continue;
       const tspans = [...t.querySelectorAll('tspan')];
-      const hasPositioned = tspans.some((s) => s.hasAttribute('x') || s.hasAttribute('y') || s.hasAttribute('dy'));
+      const hasPositioned = tspans.some((s) => s.hasAttribute('x') || s.hasAttribute('y') || s.hasAttribute('dx') || s.hasAttribute('dy'));
       const x0 = parseFloat(t.getAttribute('x')) || 0;
       const y0 = parseFloat(t.getAttribute('y')) || 0;
       if (!hasPositioned) {
@@ -371,36 +437,169 @@
         mounted = true;
         continue;
       }
-      const tfs = parseFloat(getComputedStyle(t).fontSize) || 14;
+      // 一个 <text> 里有几段（直接文本节点与带 x/y/dx/dy 的 tspan 混排）：
+      // 替换任何节点前先按 childNodes 文档顺序收集各段，用 getStartPositionOfChar 取真实起点，避免同行混排重叠
+      const tcs = getComputedStyle(t);
+      const tfs = parseFloat(tcs.fontSize) || 14;
+      const tAnchor = tcs.textAnchor || t.getAttribute('text-anchor') || 'start';
+      const totalChars = typeof t.getNumberOfChars === 'function' ? (() => { try { return t.getNumberOfChars(); } catch { return 0; } })() : 0;
+      const readStartPos = (charIdx) => {
+        if (!(totalChars > 0) || charIdx < 0 || charIdx >= totalChars) return null;
+        try {
+          const pt = t.getStartPositionOfChar(charIdx);
+          if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) return { x: pt.x, y: pt.y };
+        } catch { /* 隐藏或未布局时回退 curX/curY */ }
+        return null;
+      };
       let curX = x0;
       let curY = y0;
-      const lines = [];
-      for (const s of tspans) {
-        const sfs = parseFloat(getComputedStyle(s).fontSize) || tfs;
-        if (s.hasAttribute('x')) { const nx = parseFloat(s.getAttribute('x')); if (Number.isFinite(nx)) curX = nx; }
-        if (s.hasAttribute('dx')) curX += parseSvgLen(s.getAttribute('dx'), sfs);
-        if (s.hasAttribute('y')) { const ny = parseFloat(s.getAttribute('y')); if (Number.isFinite(ny)) curY = ny; }
-        if (s.hasAttribute('dy')) curY += parseSvgLen(s.getAttribute('dy'), sfs);
-        const stxt = s.textContent || '';
-        lines.push({ s, x: curX, y: curY, txt: stxt, hasMath: SVG_MATH.test(stxt) });
-      }
-      if (!lines.some((l) => l.hasMath)) continue;
-      const fos = [];
-      for (const l of lines) {
-        if (l.hasMath) {
-          fos.push(makeMathFO(l.s, t, l.txt, l.x, l.y, W, svg));
+      let charOffset = 0;
+      const segs = [];
+      for (const node of [...t.childNodes]) {
+        if (node.nodeType === 3) {
+          const raw = node.data || '';
+          const wsLead = raw.search(/\S/);
+          const startOffset = charOffset;
+          charOffset += raw.length;
+          if (wsLead < 0) continue;
+          const stxt = raw.trim();
+          segs.push({
+            node,
+            el: t,
+            isText: true,
+            hasExplicitX: false,
+            hasExplicitY: false,
+            curX,
+            curY,
+            raw,
+            txt: stxt,
+            hasMath: hasMath(stxt),
+            measureIdx: startOffset + wsLead,
+            rawMeasureIdx: startOffset + wsLead,
+          });
+        } else if (node.nodeType === 1 && node.tagName.toLowerCase() === 'tspan') {
+          const raw = node.textContent || '';
+          const startOffset = charOffset;
+          charOffset += raw.length;
+          const sfs = parseFloat(getComputedStyle(node).fontSize) || tfs;
+          const hasExplicitX = node.hasAttribute('x');
+          const hasExplicitY = node.hasAttribute('y');
+          if (hasExplicitX) { const nx = parseFloat(node.getAttribute('x')); if (Number.isFinite(nx)) curX = nx; }
+          if (node.hasAttribute('dx')) curX += parseSvgLen(node.getAttribute('dx'), sfs);
+          if (hasExplicitY) { const ny = parseFloat(node.getAttribute('y')); if (Number.isFinite(ny)) curY = ny; }
+          if (node.hasAttribute('dy')) curY += parseSvgLen(node.getAttribute('dy'), sfs);
+          const wsLead = raw.search(/\S/);
+          const stxt = raw.trim();
+          segs.push({
+            node,
+            el: node,
+            isText: false,
+            hasExplicitX,
+            hasExplicitY,
+            curX,
+            curY,
+            raw,
+            txt: stxt || raw,
+            hasMath: hasMath(raw),
+            measureIdx: wsLead >= 0 ? startOffset + wsLead : startOffset,
+            rawMeasureIdx: startOffset,
+          });
         } else {
-          l.s.setAttribute('x', l.x);
-          l.s.setAttribute('y', l.y);
-          l.s.removeAttribute('dx');
-          l.s.removeAttribute('dy');
+          charOffset += (node.textContent || '').length;
         }
       }
-      for (const l of lines) if (l.hasMath) l.s.remove();
+      if (!segs.some((l) => l.hasMath)) continue;
+
+      // 独占一个 text chunk（自身起新 chunk 且下一段也起新 chunk 或已是末段）时沿用声明的 x/y 与原 text-anchor；
+      // 否则用 getStartPositionOfChar 取真实左边缘起点，并将锚点固定为 'start'，避免 middle/end 时偏移或同行叠字
+      const lines = segs.map((seg, i) => {
+        const startsChunk = i === 0 || seg.hasExplicitX;
+        const nextStartsChunk = i === segs.length - 1 || segs[i + 1].hasExplicitX;
+        if (startsChunk && nextStartsChunk) {
+          return { ...seg, x: seg.curX, y: seg.curY, anchorOverride: null, useMeasured: false };
+        }
+        const idx = (!seg.isText && !seg.hasMath) ? seg.rawMeasureIdx : seg.measureIdx;
+        const pos = readStartPos(idx);
+        if (pos) {
+          return {
+            ...seg,
+            x: +pos.x.toFixed(2),
+            y: +pos.y.toFixed(2),
+            anchorOverride: 'start',
+            useMeasured: true,
+          };
+        }
+        return { ...seg, x: seg.curX, y: seg.curY, anchorOverride: null, useMeasured: false };
+      });
+
+      // 仍在 DOM 中时先为所有公式段创建 foreignObject 并读取 tspan 计算样式，避免摘除节点后 getComputedStyle 丢失继承样式
+      for (const l of lines) {
+        if (l.hasMath) {
+          l.fo = makeMathFO(l.el, t, l.txt, l.x, l.y, W, svg, l.anchorOverride);
+        } else if (!l.isText && l.anchorOverride) {
+          l.elAnchor = getComputedStyle(l.node).textAnchor || l.node.getAttribute('text-anchor') || tAnchor;
+        }
+      }
+
+      // 按文档顺序输出：连续的非公式段留在同一个 <text> 里，遇到公式段则输出 foreignObject，
+      // 其后若还有非公式段则克隆一个新的兄弟 <text> 承载，避免单个 <text> 的包围盒横跨公式导致碰撞避让误触发
+      const outNodes = [];
+      let curText = t;
+      let curHasContent = false;
+      let seenMath = false;
+      while (t.firstChild) t.firstChild.remove();
+
+      const ensureTextBucket = (l) => {
+        if (!seenMath) return curText;
+        if (!curText || curText === t) {
+          const clone = t.cloneNode(false);
+          clone.removeAttribute('id');
+          clone.setAttribute('x', l.x);
+          clone.setAttribute('y', l.y);
+          if (l.anchorOverride) clone.setAttribute('text-anchor', l.anchorOverride);
+          outNodes.push(clone);
+          curText = clone;
+        }
+        return curText;
+      };
+
+      for (const l of lines) {
+        if (l.hasMath) {
+          outNodes.push(l.fo);
+          seenMath = true;
+          curText = null;
+        } else if (l.isText) {
+          const bucket = ensureTextBucket(l);
+          if (bucket === t) curHasContent = true;
+          const bx = parseFloat(bucket.getAttribute('x')) || 0;
+          const by = parseFloat(bucket.getAttribute('y')) || 0;
+          const bAnchor = bucket.getAttribute('text-anchor') || tAnchor;
+          if ((l.useMeasured && bucket === t) || l.x !== bx || l.y !== by || (l.anchorOverride && bAnchor !== l.anchorOverride)) {
+            const sp = document.createElementNS(SVG_NS, 'tspan');
+            sp.setAttribute('x', l.x);
+            sp.setAttribute('y', l.y);
+            if (l.anchorOverride && bAnchor !== l.anchorOverride) sp.setAttribute('text-anchor', l.anchorOverride);
+            sp.textContent = l.useMeasured ? l.txt : l.raw;
+            bucket.appendChild(sp);
+          } else {
+            bucket.appendChild(document.createTextNode(l.useMeasured ? l.txt : l.raw));
+          }
+        } else {
+          const bucket = ensureTextBucket(l);
+          if (bucket === t) curHasContent = true;
+          l.node.setAttribute('x', l.x);
+          l.node.setAttribute('y', l.y);
+          if (l.anchorOverride && l.elAnchor !== l.anchorOverride) {
+            l.node.setAttribute('text-anchor', l.anchorOverride);
+          }
+          l.node.removeAttribute('dx');
+          l.node.removeAttribute('dy');
+          bucket.appendChild(l.node);
+        }
+      }
       let anchorNode = t;
-      for (const fo of fos) { anchorNode.after(fo); anchorNode = fo; }
-      const hasLeftover = [...t.childNodes].some((n) => (n.nodeType === 1) || (n.nodeType === 3 && /\S/.test(n.data)));
-      if (!hasLeftover) t.remove();
+      for (const n of outNodes) { anchorNode.after(n); anchorNode = n; }
+      if (!curHasContent) t.remove();
       mounted = true;
     }
     if (mounted) tightenMathFOs(svg);
@@ -640,6 +839,7 @@
       const enforceMin = svg.dataset.vlNoMinWidth !== '1';
       if (svg.closest('.st.layer')) {
         if (!window.__VL_SKIP_SVG_AUTOFIT) {
+          resetTextNudges(svg);
           resolveTextCollisions(svg);
           fitSvgViewBox(svg);
         }
@@ -665,12 +865,18 @@
     SVG_NS,
     DEFAULT_SVG_POLICY,
     SVG_MATH,
+    MATH_RULES,
     init,
     getPolicy: () => SVG_POLICY,
     stripSvgProlog,
     parseSmilDurMs,
     sanitizeSvg,
     texFix,
+    stripMathDelims,
+    renderKatex,
+    hasMath,
+    mathOut,
+    mathIn,
     inlineMathHTML,
     makeMathFO,
     tightenMathFOs,
