@@ -96,6 +96,7 @@ export function mergePoints(old, changes, { known, sigs, times }) {
     if (!c || typeof c !== 'object') continue;
     const name = one(c.name, 40);
     let p = points.find((x) => c.id && x.id === c.id) || (name && points.find((x) => keyOf(x.name) === keyOf(name)));
+    if (p?.gone) continue; // 他删掉的，不再写回来
     if (!p) {
       if (!name) continue;
       p = { id: 'p' + ++seq, name, level: LEVELS[0], qa: [] };
@@ -105,15 +106,19 @@ export function mergePoints(old, changes, { known, sigs, times }) {
     p.qa = [...new Set([...(Array.isArray(p.qa) ? p.qa : []), ...ids])].sort((a, b) => (times.get(a) || 0) - (times.get(b) || 0));
     // 复述的依据别被挤掉
     while (p.qa.length > QA_MAX) p.qa.splice(Math.max(0, p.qa.findIndex((id) => !inRetell(sigs.get(id)))), 1);
-    if (name) p.name = name;
+    if (name && !p.mine) p.name = name;
     const retold = p.qa.some((id) => inRetell(sigs.get(id)));
     if (!retold) delete p.retell;
     else if (RETELLS.includes(c.retell)) p.retell = c.retell;
     let level = LEVELS.includes(c.level) ? c.level : p.level;
-    if (level === '已掌握' && p.retell !== '对') { level = '大概懂'; lowered++; }
+    // 他自己定过档的不改。只有一种例外：定完以后他又复述，而且讲对了，那是他自己又证明了一次
+    if (p.mine) {
+      if (level === '已掌握' && c.retell === '对' && ids.some((id) => inRetell(sigs.get(id)) && (times.get(id) || 0) > (Date.parse(p.mine) || 0))) delete p.mine;
+      else level = p.level;
+    } else if (level === '已掌握' && p.retell !== '对') { level = '大概懂'; lowered++; }
     p.level = level;
     if (typeof c.why === 'string') p.why = one(c.why, 120);
-    if (typeof c.stuck === 'string' || level === '已掌握') { const s = one(c.stuck, 120); if (s) p.stuck = s; else delete p.stuck; }
+    if (typeof c.stuck === 'string' || level === '已掌握') { const s = p.mine && level === '已掌握' ? '' : one(c.stuck, 120); if (s) p.stuck = s; else delete p.stuck; }
     const signs = new Set(Array.isArray(p.signs) ? p.signs : []);
     if (retold) signs.add('复述');
     if (p.qa.some((id) => ['note', 'more'].includes(sigs.get(id)?.kind))) signs.add('选中追问');
@@ -122,8 +127,8 @@ export function mergePoints(old, changes, { known, sigs, times }) {
     const at = Math.max(0, ...p.qa.map((id) => times.get(id) || 0));
     if (at) p.at = new Date(at).toISOString();
   }
-  while (points.length > POINTS_MAX) {
-    const plain = points.map((p, i) => ({ p, i })).sort((a, b) => (a.p.signs?.length ? 1 : 0) - (b.p.signs?.length ? 1 : 0) || LEVELS.indexOf(a.p.level) - LEVELS.indexOf(b.p.level) || String(a.p.at || '').localeCompare(String(b.p.at || '')));
+  while (points.filter((p) => !p.gone).length > POINTS_MAX) {
+    const plain = points.map((p, i) => ({ p, i })).filter((x) => !x.p.gone).sort((a, b) => (a.p.mine ? 1 : 0) - (b.p.mine ? 1 : 0) || (a.p.signs?.length ? 1 : 0) - (b.p.signs?.length ? 1 : 0) || LEVELS.indexOf(a.p.level) - LEVELS.indexOf(b.p.level) || String(a.p.at || '').localeCompare(String(b.p.at || '')));
     points.splice(plain[0].i, 1);
   }
   return { points, lowered };
@@ -135,19 +140,32 @@ const INVITE_AFTER_MS = 3 * 24 * 3600 * 1000;
 export function invitesFor(points, now = Date.now()) {
   const off = (p) => (p.retell === '偏' || p.retell === '没讲完' ? 1 : 0);
   return list(points)
-    .filter((p) => p.level !== '已掌握' && (off(p) || (p.level === '大概懂' && p.signs?.some((x) => x === '反复问' || x === '选中追问'))))
+    .filter((p) => p.level !== '已掌握' && !p.mine && (off(p) || (p.level === '大概懂' && p.signs?.some((x) => x === '反复问' || x === '选中追问'))))
     .filter((p) => p.qa?.length && now - (Date.parse(p.at) || now) >= INVITE_AFTER_MS)
     .sort((a, b) => off(b) - off(a) || String(b.at).localeCompare(String(a.at)))
     .slice(0, 12)
     .map((p) => ({ p: p.id, name: p.name, qa: p.qa }));
 }
 
-const list = (points) => (Array.isArray(points) ? points : []).filter((p) => p && one(p.name, 40) && LEVELS.includes(p.level));
+const list = (points) => (Array.isArray(points) ? points : []).filter((p) => p && !p.gone && one(p.name, 40) && LEVELS.includes(p.level));
+export const livePoints = list;
+// 他在画像页上改一个点：定档，或者删掉。返回改过的清单，找不到这个点返回 null
+export function editPoint(points, id, { level, gone }, now = new Date().toISOString()) {
+  if (!list(points).some((p) => p.id === id)) return null;
+  return points.map((p) => {
+    if (p?.id !== id) return p;
+    if (gone) return { id: p.id, name: p.name, gone: now }; // 留个名字，后面做梦才知道别写回来
+    const next = { ...p, level, mine: now };
+    if (level === '已掌握') delete next.stuck;
+    return next;
+  });
+}
 export const levelCounts = (points) => LEVELS.map((l) => l + ' ' + list(points).filter((p) => p.level === l).length).join('，');
 // 给项目梦看的：带 id，让它照 id 改
 export function pointsForDream(points) {
-  return list(points).map((p) => '- ' + p.id + ' ' + p.name + '：' + p.level + (p.retell ? '（复述' + p.retell + (p.retell === '对' ? '了' : '') + '）' : '') + (p.stuck ? '；卡在：' + p.stuck : '')).join('\n');
+  return list(points).map((p) => '- ' + p.id + ' ' + p.name + '：' + p.level + (p.retell ? '（复述' + p.retell + (p.retell === '对' ? '了' : '') + '）' : '') + (p.mine ? '（他自己定的档，别改）' : '') + (p.stuck ? '；卡在：' + p.stuck : '')).join('\n') + goneNote(points);
 }
+const goneNote = (points) => { const g = (Array.isArray(points) ? points : []).filter((p) => p?.gone).map((p) => p.name); return g.length ? '\n他删掉的点，别再写：' + g.join('、') : ''; };
 // 给总梦看的：一行一档，不带依据
 export function pointsForProfile(points) {
   const ps = list(points);
@@ -163,7 +181,7 @@ export function pointsForTutor(points) {
   const ps = list(points);
   const row = (head, xs) => (xs.length ? '- ' + head + '：' + xs.join('、') : '');
   const rows = [
-    row('已掌握（他自己讲对过，不用再从头讲，直接用）', ps.filter((p) => p.level === '已掌握').map((p) => p.name)),
+    row('已掌握（他自己讲对过，或者自己标的；不用再从头讲，直接用）', ps.filter((p) => p.level === '已掌握').map((p) => p.name)),
     row('大概懂（从他怎么问看像是懂了，没有验证过；用到时一句话带过，别整个跳过）', ps.filter((p) => p.level === '大概懂').map((p) => p.name)),
     row('讲过（不知道懂没懂；用到时先用一两句补上）', ps.filter((p) => p.level === '讲过').map((p) => p.name)),
     row('卡过的地方（讲到这里先补）', ps.filter((p) => p.stuck).map((p) => p.name + '：' + p.stuck)),
