@@ -677,6 +677,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 <script src="/_vendor/vl-overlay.js"></script>
 <script src="/_vendor/vl-custom-api.js"></script>
 <script src="/_vendor/vl-a11y.js"></script>
+<script src="/_vendor/vl-upload.js"></script>
 <script type="application/json" id="topic-data">__TOPIC_JSON__</script>
 <script type="application/json" id="spec-data">__SPEC_JSON__</script>
 <script type="application/json" id="svg-policy-data">__SVG_POLICY_JSON__</script>
@@ -4012,84 +4013,25 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const box = $('ask-imgs');
     box.innerHTML = S.imgs.map((x, idx) => x.file
       ? '<div class="ask-img file' + (x.name ? '' : ' up') + '" title="' + esc(x.fname) + '"><span><span aria-hidden="true">📎</span> ' + esc(x.fname) + '</span><button type="button" data-unimg="' + esc(x.id) + '" aria-label="去掉这个">×</button></div>'
-      : '<div class="ask-img' + (x.name ? '' : ' up') + '"><img src="' + esc(x.src) + '" alt="' + esc(x.fname ? '附图：' + x.fname : '附图 ' + (idx + 1)) + '"><button type="button" data-unimg="' + esc(x.id) + '" aria-label="去掉这张">×</button></div>').join('');
+      : '<div class="ask-img' + (x.name ? '' : ' up') + '">' + (x.src ? '<img src="' + esc(x.src) + '" alt="' + esc(x.fname ? '附图：' + x.fname : '附图 ' + (idx + 1)) + '">' : '') + '<button type="button" data-unimg="' + esc(x.id) + '" aria-label="去掉这张">×</button></div>').join('');
     box.hidden = !S.imgs.length;
     document.querySelector('.ask-row').classList.toggle('has-img', S.imgs.length > 0);
   }
-  // 压小：最长边 1600，转成 JPEG，太大就再降质量（服务端一次最多收约 1MB）
-  function shrink(file) {
-    return new Promise((ok, bad) => {
-      const url = URL.createObjectURL(file);
-      const im = new Image();
-      im.onload = () => {
-        URL.revokeObjectURL(url);
-        const k = Math.min(1, 1600 / Math.max(im.naturalWidth, im.naturalHeight));
-        const c = document.createElement('canvas');
-        c.width = Math.max(1, Math.round(im.naturalWidth * k));
-        c.height = Math.max(1, Math.round(im.naturalHeight * k));
-        const g = c.getContext('2d');
-        g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
-        g.drawImage(im, 0, 0, c.width, c.height);
-        let q = 0.88, d = c.toDataURL('image/jpeg', q);
-        while (d.length > 900000 && q > 0.4) { q -= 0.12; d = c.toDataURL('image/jpeg', q); }
-        if (d.length > 900000) { const c2 = document.createElement('canvas'); c2.width = Math.round(c.width / 2); c2.height = Math.round(c.height / 2); c2.getContext('2d').drawImage(c, 0, 0, c2.width, c2.height); d = c2.toDataURL('image/jpeg', 0.8); }
-        ok(d);
-      };
-      im.onerror = () => { URL.revokeObjectURL(url); bad(new Error('读不了这张图')); };
-      im.src = url;
+  function addImages(files) {
+    return window.VLUpload.uploadBatch(files, {
+      isBalanced: askMode === 'balanced',
+      fileExt: FILE_EXT,
+      fileMax: FILE_MAX,
+      imgMax: IMG_MAX,
+      canUpload: () => !!S.sample,
+      uploadUrl: 'api/upload',
+      getList: () => S.imgs,
+      setList: (next) => { S.imgs = next; },
+      newId,
+      render: renderImgs,
+      notify: toast,
+      clearOnStart: false,
     });
-  }
-  async function addImages(files) {
-    files = [...files].filter(Boolean);
-    const isImg = (f) => /^image\//.test(f.type);
-    // 文件（PDF、Word、压缩包……）只有均衡模式收
-    const nonImg = files.filter((f) => !isImg(f));
-    if (nonImg.length) {
-      if (askMode !== 'balanced') toast('只有均衡模式能读附件（PDF、Word、压缩包……），先在模式菜单里切到均衡。');
-      else if (nonImg.some((f) => !FILE_EXT.test(f.name))) toast('有的文件类型读不了，跳过了。');
-      else if (nonImg.some((f) => f.size > FILE_MAX)) toast('一个文件最多 20 MB，太大的跳过了。');
-    }
-    files = files.filter((f) => isImg(f) || (askMode === 'balanced' && FILE_EXT.test(f.name) && f.size > 0 && f.size <= FILE_MAX));
-    if (!files.length) return;
-    if (!S.sample) { toast('没连上本机服务，不能附图。'); return; }
-    const many = askMode === 'balanced' ? ' 个附件' : ' 张图';
-    const room = IMG_MAX - S.imgs.length;
-    if (room <= 0) { toast('一次最多附 ' + IMG_MAX + many + '。'); return; }
-    if (files.length > room) toast('一次最多附 ' + IMG_MAX + many + '，多的没加上。');
-    for (const f of files.slice(0, room)) {
-      if (!isImg(f)) {
-        // 文件不压：原样字节传上去，原名放在 X-Filename 头里
-        const x = { id: newId(), src: '', name: '', file: true, fname: f.name };
-        S.imgs.push(x);
-        renderImgs();
-        try {
-          const r = await fetch('api/upload', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/octet-stream', 'X-Filename': encodeURIComponent(f.name) }, body: f });
-          const j = r.ok ? await r.json() : null;
-          if (!j || !j.name) throw new Error();
-          x.name = j.name;
-          x.fname = j.fname || f.name;
-        } catch {
-          S.imgs = S.imgs.filter((y) => y !== x);
-          toast('有一个文件没传上去，再试一次。');
-        }
-        renderImgs();
-        continue;
-      }
-      const x = { id: newId(), src: '', name: '', fname: f.name || '' };
-      try { x.src = await shrink(f); } catch { toast('有一张图读不了，跳过了。'); continue; }
-      S.imgs.push(x);
-      renderImgs();
-      try {
-        const r = await fetch('api/upload', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data: x.src }) });
-        const j = r.ok ? await r.json() : null;
-        if (!j || !j.name) throw new Error();
-        x.name = j.name;
-      } catch {
-        S.imgs = S.imgs.filter((y) => y !== x);
-        toast('有一张图没传上去，再试一次。');
-      }
-      renderImgs();
-    }
   }
   $('btn-attach').addEventListener('click', () => $('ask-file').click());
   $('ask-file').addEventListener('change', (e) => { addImages(e.target.files); e.target.value = ''; });
