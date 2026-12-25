@@ -766,7 +766,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 <div class="cpop" id="cpop" role="menu" aria-label="给这一页标颜色" hidden></div>
 <div class="modal" id="modal" hidden><div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-head"><b id="modal-title"></b><button type="button" class="btn sm" id="modal-close">关闭</button></div><div class="modal-body" id="modal-body"></div></div></div>
 <div class="toast" id="toast" role="status" hidden></div>
-<div class="vid" id="vid" role="region" aria-labelledby="vid-title" hidden><div class="vid-head" id="vid-head"><b id="vid-title">视频</b><button type="button" class="btn sm" id="vid-pos" title="切换位置（方向键微调）" aria-label="移动视频位置（按回车切换角落，方向键微调）">位置</button><button type="button" class="btn sm" id="vid-size">放大</button><button type="button" class="btn sm" id="vid-close">关闭</button></div><video id="vid-el" controls preload="none" playsinline></video><div class="vid-cap-note" id="vid-cap-note" role="status" hidden></div></div>
+<div class="vid" id="vid" role="region" aria-labelledby="vid-title" hidden><div class="vid-head" id="vid-head"><b id="vid-title">视频</b><button type="button" class="btn sm" id="vid-pos" title="切换位置（方向键微调）" aria-label="移动视频位置（按回车切换角落，方向键微调）">位置</button><button type="button" class="btn sm" id="vid-size">放大</button><button type="button" class="btn sm" id="vid-close">关闭</button></div><video id="vid-el" controls preload="none" playsinline></video></div>
 
 <script src="/_vendor/marked.min.js"></script>
 <script src="/_vendor/purify.min.js"></script>
@@ -4207,7 +4207,6 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   let vidCorner = 0; // 0: 右下, 1: 左下, 2: 左上, 3: 右上
   let vidCapInit = false;
   function syncVideoCaptions(c) {
-    const note = $('vid-cap-note');
     const existing = video.querySelector('track[data-vl-captions]');
     if (c && c.hasCaptions) {
       const lang = (typeof c.captionsLang === 'string' && c.captionsLang.trim()) || 'zh';
@@ -4224,14 +4223,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (tr.getAttribute('src') !== 'captions') tr.setAttribute('src', 'captions');
       tr.srclang = lang;
       tr.label = label;
-      if (note) { note.hidden = true; note.textContent = ''; }
     } else {
       if (existing) existing.remove();
       vidCapInit = false;
-      if (note) {
-        note.textContent = '当前视频暂无字幕文件（可在视频同目录放置同名 .vtt 字幕文件后刷新）';
-        note.hidden = false;
-      }
     }
   }
   function initVideoTextTracks() {

@@ -306,12 +306,3 @@ main[tabindex="-1"]:focus {
   outline-offset: 2px;
 }
 
-/* ---------- WCAG 2.2 SC 1.2.2 课程视频缺失字幕提示 ---------- */
-.vid-cap-note {
-  padding: 6px 12px;
-  border-top: 1px solid var(--rule, #D5DCE4);
-  background: var(--paper, #F8F9FB);
-  color: var(--ink-2, #3A4754);
-  font: 12px/1.45 var(--f-body, system-ui, sans-serif);
-}
-

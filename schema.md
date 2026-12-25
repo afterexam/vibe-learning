@@ -54,7 +54,7 @@
 课程视频字幕规范（满足 WCAG 2.2 SC 1.2.2）：
 
 - 推荐在视频同目录放置同基名 WebVTT 文件（如 `01.mp4` 对应 `01.vtt` 或 `01.zh.vtt`），或在 `topic.json` 中显式设置 `course.captions`（仅允许项目目录或 `videoDirs` / `VIBE_LEARNING_VIDEO_DIRS` 白名单内的 `.vtt` 文件）。
-- 存量课程若仅有 `.srt` 字幕或尚未生成字幕，可用 `ffmpeg -i 01.srt 01.vtt` 转换，或用 Whisper 等离线转写工具导出 WebVTT（`whisper 01.mp4 --output_format vtt --language zh`）后放入同目录，刷新学习页即可自动挂载；缺失 `.vtt` 文件时播放器不会请求 404，并在视频浮窗底部显示缺失字幕提示。
+- 存量课程若仅有 `.srt` 字幕或尚未生成字幕，可用 `ffmpeg -i 01.srt 01.vtt` 转换，或用 Whisper 等离线转写工具导出 WebVTT（`whisper 01.mp4 --output_format vtt --language zh`）后放入同目录，刷新学习页即可自动挂载；缺失 `.vtt` 文件时播放器不会发起字幕请求，避免 404。
 
 `sources` 里有敏感文件（密钥、密码）时，在 `note` 里写明「只看结构，不写出来」。
 

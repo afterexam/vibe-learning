@@ -698,6 +698,7 @@ test('headless Chrome verifies SC 2.4.3 / SC 4.1.2 focus preservation (probe, TO
 
     cdp = await startChromeCdp();
     await cdp.send('Page.enable');
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 
     await cdp.navigate(`http://127.0.0.1:${port}/`);
@@ -796,8 +797,38 @@ test('headless Chrome verifies SC 2.4.3 / SC 4.1.2 focus preservation (probe, TO
     assert.deepEqual(tocStepRes.afterLastStep, { step: 1, nextAriaDisabled: 'true', prevAriaDisabled: 'false', focusInStepper: true, focusNotBody: true });
     assert.deepEqual(tocStepRes.afterFirstStep, { step: 0, prevAriaDisabled: 'true', focusInStepper: true, focusNotBody: true });
 
-    // C. Home page 4s poll focus preservation when topic data actually changes
+    // C. Home page 4s poll focus preservation & hidden .pdel pointer-events check
     await cdp.navigate(`http://127.0.0.1:${port}/`);
+    const pdelHitCheck = await cdp.evalJs(`(() => {
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      const link = document.querySelector('#list a.proj[href="/${tocSlug}/"]');
+      const delBtn = document.querySelector('#list button[data-del="${tocSlug}"]');
+      delBtn.scrollIntoView({ block: 'center' });
+      const rect = delBtn.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const idleHit = document.elementFromPoint(cx, cy);
+      const idlePointerEvents = getComputedStyle(delBtn).pointerEvents;
+      delBtn.focus();
+      const focusedHit = document.elementFromPoint(cx, cy);
+      const focusedPointerEvents = getComputedStyle(delBtn).pointerEvents;
+      delBtn.blur();
+      return {
+        idleHitsLink: !!(idleHit && idleHit.closest('a.proj') === link),
+        idleNotDelBtn: idleHit !== delBtn && !delBtn.contains(idleHit),
+        idlePointerEvents,
+        focusedHitsDelBtn: !!(focusedHit && (focusedHit === delBtn || delBtn.contains(focusedHit))),
+        focusedPointerEvents,
+      };
+    })()`);
+    assert.deepEqual(pdelHitCheck, {
+      idleHitsLink: true,
+      idleNotDelBtn: true,
+      idlePointerEvents: 'none',
+      focusedHitsDelBtn: true,
+      focusedPointerEvents: 'auto',
+    }, 'hidden .pdel must not intercept clicks when idle, and must restore pointer-events on focus');
+
     const focusedHref = await cdp.evalJs(`(() => {
       const link = document.querySelector('#list a.proj[href="/${tocSlug}/"]');
       link.focus();
@@ -839,39 +870,38 @@ test('headless Chrome verifies SC 2.4.3 / SC 4.1.2 focus preservation (probe, TO
     const delAfterPoll = await cdp.evalJs('document.activeElement ? document.activeElement.getAttribute("data-del") : null');
     assert.equal(delAfterPoll, tocSlug, 'focus must stay on delete button after home poll re-render');
 
-    // D. Course video WITH captions: mounts <track kind="captions">, hides fallback note
+    // D. Course video WITH captions: mounts <track kind="captions">
     await cdp.navigate(`http://127.0.0.1:${port}/${capSlug}/`);
     await cdp.evalJs('document.getElementById("btn-video").click()');
     await new Promise((r) => setTimeout(r, 150));
     const capRes = await cdp.evalJs(`(() => {
       const tr = document.querySelector('#vid-el track[kind="captions"]');
-      const note = document.getElementById('vid-cap-note');
       return {
         hasTrack: !!tr,
         src: tr && tr.getAttribute('src'),
         srclang: tr && tr.srclang,
         label: tr && tr.label,
-        noteHidden: note ? note.hidden : null,
+        hasNote: !!document.getElementById('vid-cap-note'),
       };
     })()`);
-    assert.deepEqual(capRes, { hasTrack: true, src: 'captions', srclang: 'zh', label: '中文字幕', noteHidden: true });
+    assert.deepEqual(capRes, { hasTrack: true, src: 'captions', srclang: 'zh', label: '中文字幕', hasNote: false });
 
-    // E. Course video WITHOUT captions: no <track> (no 404), shows fallback note
+    // E. Course video WITHOUT captions: no <track> (no 404) and no persistent missing-captions banner
     await cdp.navigate(`http://127.0.0.1:${port}/${noCapSlug}/`);
     await cdp.evalJs('document.getElementById("btn-video").click()');
     await new Promise((r) => setTimeout(r, 150));
     const noCapRes = await cdp.evalJs(`(() => {
       const tr = document.querySelector('#vid-el track[kind="captions"]');
-      const note = document.getElementById('vid-cap-note');
+      const vid = document.getElementById('vid');
       return {
         hasTrack: !!tr,
-        noteHidden: note ? note.hidden : null,
-        noteText: note ? note.textContent : '',
+        hasNote: !!document.getElementById('vid-cap-note'),
+        vidText: vid ? vid.textContent : '',
       };
     })()`);
     assert.equal(noCapRes.hasTrack, false);
-    assert.equal(noCapRes.noteHidden, false);
-    assert.match(noCapRes.noteText, /暂无字幕/);
+    assert.equal(noCapRes.hasNote, false);
+    assert.doesNotMatch(noCapRes.vidText, /暂无字幕/);
   } finally {
     if (cdp) await cdp.close();
     server.kill('SIGTERM');

@@ -75,10 +75,10 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .proj small { color: var(--ink-3); font-size: 12.5px; font-weight: 500; }
 /* 删除：平时不露，鼠标移到卡片上才出来，在卡片右下角；点一下变成红字「确定删除」，再点才删（2026-11-18） */
 .pw { position: relative; display: grid; min-width: 0; }
-.pdel { position: absolute; right: 12px; bottom: 13px; border: 0; background: var(--sheet); padding: 2px 4px; cursor: pointer; color: var(--ink-3); font: inherit; font-size: 12.5px; opacity: 0; }
+.pdel { position: absolute; right: 12px; bottom: 13px; border: 0; background: var(--sheet); padding: 2px 4px; cursor: pointer; color: var(--ink-3); font: inherit; font-size: 12.5px; opacity: 0; pointer-events: none; }
 .pdel:hover, .pdel.arm { color: var(--r-contrast); }
 .pdel.arm { font-weight: 600; }
-.pw:hover .pdel, .pdel.arm, .pdel:focus, .pdel:focus-visible { opacity: 1; }
+.pw:hover .pdel, .pdel.arm, .pdel:focus, .pdel:focus-visible { opacity: 1; pointer-events: auto; }
 .pw:hover .pdel { transform: translateY(-1px); }
 .pdel:disabled { cursor: default; color: var(--ink-3); }
 /* 一门课的页：返回首页、课名，下面按顺序一集一张卡片 */
