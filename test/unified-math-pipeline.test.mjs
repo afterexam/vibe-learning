@@ -534,3 +534,206 @@ test('Structured views and formula card safely fall back to esc() when window.ka
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('SVG inline mixed text and tspan segments do not overlap (including middle/end text-anchor)', { skip: !CHROME }, async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-svg-inline-overlap-'));
+  try {
+    const qas = [{
+      id: 'qa-inline-overlap',
+      at: 'Thu 2026-01-01 8:00 AM CST (UTC+08:00)',
+      q: '同一行混排公式不重叠',
+      blocks: [{
+        t: 'view',
+        kind: 'draw',
+        title: '同行混排不重叠验证',
+        alt: '同行混排不重叠',
+        svg: `<svg viewBox="0 0 640 240">
+          <rect x="8" y="8" width="624" height="224" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>
+          <g class="case-1"><text x="20" y="40" font-size="16">x<tspan dy="-6">2</tspan><tspan dy="6"> 与 </tspan>$y$ 有关</text></g>
+          <g class="case-2"><text x="20" y="95" font-size="16">速度 <tspan x="100">$v$</tspan> 很快</text></g>
+          <g class="case-3"><text x="320" y="150" text-anchor="middle" font-size="16">x<tspan dy="-6">2</tspan><tspan dy="6"> 与 </tspan>$y$ 有关</text></g>
+          <g class="case-4"><text x="560" y="205" text-anchor="end" font-size="16">x<tspan dy="-6">2</tspan><tspan dy="6"> 与 </tspan>$y$ 有关</text></g>
+        </svg>`,
+      }],
+    }];
+    const file = buildHtml(tmpRoot, qas);
+
+    await withCdpPage(pathToFileURL(file).href, {}, async ({ ev }) => {
+      const res = await ev(`(() => {
+        const svg = document.querySelector('.dw > svg');
+        const measureGroup = (sel) => {
+          const g = svg.querySelector(sel);
+          const rects = [];
+          for (const t of g.querySelectorAll('text')) {
+            const tspans = [...t.querySelectorAll('tspan')];
+            if (tspans.length) {
+              // 文本节点若仍直接挂在 <text> 下，用 Range 取其真实包围盒
+              for (const node of [...t.childNodes]) {
+                if (node.nodeType === 3 && /\\S/.test(node.data)) {
+                  const rng = document.createRange();
+                  rng.selectNodeContents(node);
+                  const r = rng.getBoundingClientRect();
+                  if (r.width > 0 && r.height > 0) {
+                    rects.push({ kind: 'text-node', text: node.data.trim(), left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+                  }
+                } else if (node.nodeType === 1 && node.tagName.toLowerCase() === 'tspan') {
+                  const r = node.getBoundingClientRect();
+                  if (r.width > 0 && r.height > 0) {
+                    rects.push({ kind: 'tspan', text: (node.textContent || '').trim(), left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+                  }
+                }
+              }
+            } else {
+              const r = t.getBoundingClientRect();
+              if (r.width > 0 && r.height > 0) {
+                rects.push({ kind: 'text', text: (t.textContent || '').trim(), left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+              }
+            }
+          }
+          for (const fo of g.querySelectorAll('foreignObject.vlm-fo')) {
+            const span = fo.querySelector('.vlm') || fo;
+            const r = span.getBoundingClientRect();
+            rects.push({
+              kind: 'fo',
+              text: (fo.textContent || '').trim(),
+              katexCount: fo.querySelectorAll('.katex').length,
+              nudged: !!fo.getAttribute('transform'),
+              left: r.left,
+              right: r.right,
+              top: r.top,
+              bottom: r.bottom,
+            });
+          }
+          const overlaps = [];
+          for (let i = 0; i < rects.length; i++) {
+            for (let j = i + 1; j < rects.length; j++) {
+              const a = rects[i];
+              const b = rects[j];
+              const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+              const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+              if (ox > 1 && oy > 1) {
+                overlaps.push({ a: a.text, b: b.text, ox: +ox.toFixed(2), oy: +oy.toFixed(2) });
+              }
+            }
+          }
+          return { rects, overlaps };
+        };
+        return {
+          c1: measureGroup('.case-1'),
+          c2: measureGroup('.case-2'),
+          c3: measureGroup('.case-3'),
+          c4: measureGroup('.case-4'),
+        };
+      })()`);
+
+      for (const [name, g] of Object.entries(res)) {
+        assert.ok(g.rects.length >= 3, `${name} should have >= 3 rendered segments, got ${JSON.stringify(g.rects)}`);
+        const fos = g.rects.filter((r) => r.kind === 'fo');
+        assert.equal(fos.length, 1, `${name} should have 1 math foreignObject`);
+        assert.ok(fos[0].katexCount >= 1, `${name} foreignObject should render .katex`);
+        assert.equal(fos[0].nudged, false, `${name} foreignObject should stay on the same line without vertical collision nudge`);
+        assert.deepEqual(g.overlaps, [], `${name} segments must not overlap: ${JSON.stringify(g)}`);
+      }
+      // Verify left-to-right ordering on case 2: "速度" < "$v$" < "很快"
+      const c2Speed = res.c2.rects.find((r) => r.text.includes('速度'));
+      const c2V = res.c2.rects.find((r) => r.kind === 'fo');
+      const c2Fast = res.c2.rects.find((r) => r.text.includes('很快'));
+      assert.ok(c2Speed && c2V && c2Fast, `case 2 should contain all 3 segments: ${JSON.stringify(res.c2.rects)}`);
+      assert.ok(c2Speed.right <= c2V.left + 1, `速度 (${c2Speed.right}) should be left of $v$ (${c2V.left})`);
+      assert.ok(c2V.right <= c2Fast.left + 1, `$v$ (${c2V.right}) should be left of 很快 (${c2Fast.left})`);
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('Structured views keep shell/PHP $var strings literal ($PATH:$HOME, $a,$b) while rendering real math ($E=mc^2$, $x$)', { skip: !CHROME }, async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-shell-var-math-'));
+  try {
+    const qas = [{
+      id: 'qa-shell-vars',
+      at: 'Thu 2026-01-01 8:00 AM CST (UTC+08:00)',
+      q: '结构化视图变量与公式边界',
+      blocks: [
+        {
+          t: 'view',
+          kind: 'compare',
+          title: 'Shell 与公式对比',
+          alt: '对比',
+          items: [{ name: '环境变量 $PATH:$HOME' }, { name: '参数 $a,$b' }],
+          rows: [
+            { aspect: '路径拼接', values: ['$PATH:$HOME', '$DIR/$FILE'] },
+            { aspect: 'PHP 变量', values: ['$a,$b', '公式 $E=mc^2$ 与 $x$'] },
+          ],
+          bottom: '保留 $PATH:$HOME 与 $a,$b，照常渲染 $E=mc^2$ 和 $x$。',
+        },
+        {
+          t: 'view',
+          kind: 'instance',
+          title: '实例视图变量边界',
+          alt: '实例',
+          rows: [
+            { label: 'PATH', value: '$PATH:$HOME' },
+            { label: 'PHP', value: '$a,$b' },
+            { label: '方程', value: '$E=mc^2$' },
+            { label: '单变量', value: '$x$' },
+          ],
+        },
+      ],
+    }];
+    const file = buildHtml(tmpRoot, qas);
+
+    await withCdpPage(pathToFileURL(file).href, {}, async ({ ev }) => {
+      const res = await ev(`(() => {
+        const compareCells = [...document.querySelectorAll('.v-compare .cv-grid th, .v-compare .cv-grid td')].map((el) => ({
+          text: el.textContent || '',
+          katex: el.querySelectorAll('.katex').length,
+        }));
+        const compareBottom = document.querySelector('.v-compare .v-bottom');
+        const instRows = [...document.querySelectorAll('.v-instance .in-rows > div')].map((row) => ({
+          label: row.querySelector('dt')?.textContent || '',
+          valueText: row.querySelector('dd')?.textContent || '',
+          valueKatex: row.querySelector('dd')?.querySelectorAll('.katex').length || 0,
+        }));
+        return {
+          compareCells,
+          compareBottom: {
+            text: compareBottom?.textContent || '',
+            katex: compareBottom?.querySelectorAll('.katex').length || 0,
+          },
+          instRows,
+        };
+      })()`);
+
+      // Instance rows: $PATH:$HOME and $a,$b stay literal with 0 .katex; $E=mc^2$ and $x$ render .katex
+      const pathRow = res.instRows.find((r) => r.label === 'PATH');
+      const phpRow = res.instRows.find((r) => r.label === 'PHP');
+      const eqRow = res.instRows.find((r) => r.label === '方程');
+      const xRow = res.instRows.find((r) => r.label === '单变量');
+
+      assert.equal(pathRow?.valueText, '$PATH:$HOME', '$PATH:$HOME must stay literal');
+      assert.equal(pathRow?.valueKatex, 0, '$PATH:$HOME must not render .katex');
+      assert.equal(phpRow?.valueText, '$a,$b', '$a,$b must stay literal');
+      assert.equal(phpRow?.valueKatex, 0, '$a,$b must not render .katex');
+      assert.equal(eqRow?.valueKatex, 1, '$E=mc^2$ must render .katex');
+      assert.equal(xRow?.valueKatex, 1, '$x$ must render .katex');
+
+      // Compare view cells
+      const pathCell = res.compareCells.find((c) => c.text === '$PATH:$HOME');
+      const dirCell = res.compareCells.find((c) => c.text === '$DIR/$FILE');
+      const abCell = res.compareCells.find((c) => c.text === '$a,$b');
+      const mathCell = res.compareCells.find((c) => c.text.includes('公式'));
+      assert.ok(pathCell && pathCell.katex === 0, 'compare $PATH:$HOME stays literal with 0 .katex');
+      assert.ok(dirCell && dirCell.katex === 0, 'compare $DIR/$FILE stays literal with 0 .katex');
+      assert.ok(abCell && abCell.katex === 0, 'compare $a,$b stays literal with 0 .katex');
+      assert.ok(mathCell && mathCell.katex === 2, `compare real math cell should render 2 .katex ($E=mc^2$ and $x$), got ${mathCell?.katex}`);
+
+      // Mixed bottom note keeps $PATH:$HOME and $a,$b literal while rendering $E=mc^2$ and $x$
+      assert.match(res.compareBottom.text, /\$PATH:\$HOME/, 'bottom note preserves $PATH:$HOME');
+      assert.match(res.compareBottom.text, /\$a,\$b/, 'bottom note preserves $a,$b');
+      assert.equal(res.compareBottom.katex, 2, 'bottom note renders $E=mc^2$ and $x$');
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

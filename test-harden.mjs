@@ -7,7 +7,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { checkAnswer, stripSvgProlog, repairJson } from './serve.mjs';
+import { checkAnswer, stripSvgProlog, repairJson, validAppToken } from './serve.mjs';
 
 test('stripSvgProlog strips BOM, XML declaration, DOCTYPE, and comments', () => {
   const raw = '\uFEFF  <?xml version="1.0" encoding="UTF-8"?>\n<!-- first comment -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<!-- second\nmultiline comment -->\n<svg viewBox="0 0 100 100"><rect width="10" height="10"/></svg>';
@@ -290,4 +290,96 @@ test('local non-public VIBE_LEARNING_FRAME_ANCESTORS accepts valid origins/schem
   const csp = res.headers.get('content-security-policy') || '';
   assert.equal(res.headers.get('x-frame-options'), null);
   assert.match(csp, /frame-ancestors 'self' vscode-webview: http:\/\/127\.0\.0\.1:9000(?:;|$)/);
+});
+
+test('validAppToken compares tokens in constant time and handles edge cases safely', () => {
+  const token = '0123456789abcdef0123456789abcdef0123456789abcdef';
+  const sameLenWrong = '0123456789abcdef0123456789abcdef0123456789abcde0';
+  const shorterWrong = '0123456789abcdef';
+  const longerWrong = token + 'extra';
+  const multiByteWrong = '口令🔑' + token.slice(4);
+
+  assert.equal(validAppToken(token, token), true);
+  assert.equal(validAppToken(sameLenWrong, token), false);
+  assert.equal(validAppToken(shorterWrong, token), false);
+  assert.equal(validAppToken(longerWrong, token), false);
+  assert.equal(validAppToken(multiByteWrong, token), false);
+  assert.equal(validAppToken('口令🔑', '口令🔑'), true);
+  assert.equal(validAppToken('', token), false);
+  assert.equal(validAppToken(undefined, token), false);
+  assert.equal(validAppToken(null, token), false);
+  assert.equal(validAppToken(12345, token), false);
+  assert.equal(validAppToken([token], token), false);
+  assert.equal(validAppToken(token, ''), false);
+  assert.equal(validAppToken('', ''), false);
+  // Default uninitialized APP_TOKEN when module is imported without listen()
+  assert.equal(validAppToken(token), false);
+  assert.equal(validAppToken(''), false);
+  assert.equal(validAppToken(undefined), false);
+});
+
+test('APP_TOKEN verification protects /__app/next and password gate for valid, invalid, empty, and missing headers', async (t) => {
+  const password = 'test-app-token-password';
+  const { base, tmpHome } = await startServe(t, {
+    extraEnv: {
+      VIBE_LEARNING_PASSWORD_HASH: makeScryptHash(password),
+    },
+  });
+
+  const token = fs.readFileSync(path.join(tmpHome, '.app-token'), 'utf8').trim();
+  assert.match(token, /^[0-9a-f]{48}$/);
+  const sameLenWrong = (token[0] === '0' ? '1' : '0') + token.slice(1);
+  const diffLenWrong = token.slice(0, 12);
+
+  // /__app/next: valid token succeeds
+  const okAppRes = await fetch(`${base}/__app/next`, {
+    headers: { 'x-vl-token': token },
+  });
+  assert.equal(okAppRes.status, 200);
+  const okAppBody = await okAppRes.json();
+  assert.deepEqual(okAppBody, { request: null, answering: 0 });
+
+  // /__app/next: same-length wrong, different-length wrong, empty, and missing header return 403
+  for (const headers of [
+    { 'x-vl-token': sameLenWrong },
+    { 'x-vl-token': diffLenWrong },
+    { 'x-vl-token': '' },
+    {},
+  ]) {
+    const res = await fetch(`${base}/__app/next`, { headers });
+    assert.equal(res.status, 403);
+    assert.deepEqual(await res.json(), { error: 'token' });
+  }
+
+  // Password gate: valid x-vl-token bypasses login for both API and HTML
+  const okGateApi = await fetch(`${base}/demo-topic/api/rev`, {
+    headers: { 'x-vl-token': token },
+    redirect: 'manual',
+  });
+  assert.equal(okGateApi.status, 200);
+
+  const okGateHtml = await fetch(`${base}/`, {
+    headers: { 'x-vl-token': token, Accept: 'text/html' },
+    redirect: 'manual',
+  });
+  assert.equal(okGateHtml.status, 200);
+
+  // Password gate: wrong, empty, and missing x-vl-token are rejected with 401 (API) / 302 (HTML)
+  for (const headers of [
+    { 'x-vl-token': sameLenWrong },
+    { 'x-vl-token': diffLenWrong },
+    { 'x-vl-token': '' },
+    {},
+  ]) {
+    const apiRes = await fetch(`${base}/demo-topic/api/rev`, { headers, redirect: 'manual' });
+    assert.equal(apiRes.status, 401);
+    assert.deepEqual(await apiRes.json(), { error: 'login' });
+
+    const htmlRes = await fetch(`${base}/`, {
+      headers: { ...headers, Accept: 'text/html' },
+      redirect: 'manual',
+    });
+    assert.equal(htmlRes.status, 302);
+    assert.equal(htmlRes.headers.get('location'), '/_login');
+  }
 });
