@@ -1235,9 +1235,11 @@ test('Narrow card gate (card: true): rejects steps and oversized viewBox across 
     '<text x="220" y="80" text-anchor="middle" font-size="14">发送</text>' +
     '</svg>';
   const exactBoundCardSvg = validCardSvg.replace('0 0 300 180', '0 0 300 200');
+  const softTallCardSvg = validCardSvg.replace('0 0 300 180', '0 0 300 210');
+  const softMaxCardSvg = validCardSvg.replace('0 0 300 180', '0 0 300 240');
   const oversizedDrawSvg = validCardSvg.replace('0 0 300 180', '0 0 360 220');
   const wideOnlySvg = validCardSvg.replace('0 0 300 180', '0 0 301 180');
-  const tallOnlySvg = validCardSvg.replace('0 0 300 180', '0 0 300 201');
+  const tallOnlySvg = validCardSvg.replace('0 0 300 180', '0 0 300 241');
   const wideStepsSvg =
     '<svg viewBox="0 0 720 340">' +
     '<rect x="30" y="60" width="200" height="80" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
@@ -1249,6 +1251,7 @@ test('Narrow card gate (card: true): rejects steps and oversized viewBox across 
 
   const textBlock = { t: 'text', md: 'cwnd 控制一次能发出去的在途字节数。' };
   const validCardView = { t: 'view', kind: 'draw', title: 'cwnd 示意图', alt: '窄卡小图', svg: validCardSvg };
+  const softTallCardView = { t: 'view', kind: 'draw', title: '稍高小图', alt: '300x210', svg: softTallCardSvg };
   const oversizedDrawView = { t: 'view', kind: 'draw', title: '超宽图', alt: '360x220', svg: oversizedDrawSvg };
   const wideStepsView = {
     t: 'view',
@@ -1259,21 +1262,45 @@ test('Narrow card gate (card: true): rejects steps and oversized viewBox across 
     svg: wideStepsSvg,
   };
 
-  // 1. 合法 300x180 与边界 300x200 均通过
-  assert.equal(validateSvgMarkup(validCardSvg, { card: true }).ok, true);
-  assert.equal(validateSvgMarkup(exactBoundCardSvg, { card: true }).ok, true);
+  // 1. 合法 300x180 与推荐边界 300x200 均无警告通过
+  const rValid = validateSvgMarkup(validCardSvg, { card: true });
+  assert.equal(rValid.ok, true);
+  assert.equal(rValid.warnings.length, 0);
+  const rExact = validateSvgMarkup(exactBoundCardSvg, { card: true });
+  assert.equal(rExact.ok, true);
+  assert.equal(rExact.warnings.length, 0);
   assert.equal(validateViewBlock(validCardView, { card: true }).ok, true);
   assert.equal(validateBlocks([textBlock, validCardView], { card: true }).ok, true);
   const validCardAnswer = [JSON.stringify(textBlock), JSON.stringify(validCardView)].join('\n');
   assert.equal(validateAnswer(validCardAnswer, { card: true }).ok, true);
   assert.equal(checkAnswer(validCardAnswer, { card: true }).ok, true);
 
-  // 2. 360x220 / 301x180 / 300x201 在 card: true 下触发 svg_root_and_viewbox 门禁失败，且报错含实际宽高与上限
-  for (const [svg, dim] of [[oversizedDrawSvg, '360×220'], [wideOnlySvg, '301×180'], [tallOnlySvg, '300×201']]) {
+  // 1b. 高度在 201–240（如 300x210、300x240）时通过校验但记录 warnings，不报错也不触发修图
+  for (const [svg, dim] of [[softTallCardSvg, '300×210'], [softMaxCardSvg, '300×240']]) {
+    const r = validateSvgMarkup(svg, { card: true });
+    assert.equal(r.ok, true, `Expected ${dim} to pass with warning, got errors: ${r.errors.join('; ')}`);
+    assert.equal(r.gates.svg_root_and_viewbox, true);
+    assert.equal(r.errors.length, 0);
+    assert.ok(r.warnings.some((w) => w.includes(dim) && w.includes('200') && w.includes('240')), r.warnings.join('; '));
+  }
+  const softTallAnswer = [JSON.stringify(textBlock), JSON.stringify(softTallCardView)].join('\n');
+  for (const res of [
+    validateViewBlock(softTallCardView, { card: true }),
+    validateBlocks([textBlock, softTallCardView], { card: true }),
+    validateAnswer(softTallAnswer, { card: true }),
+    checkAnswer(softTallAnswer, { card: true }),
+  ]) {
+    assert.equal(res.ok, true);
+    assert.equal(res.gates.svg_root_and_viewbox, true);
+    assert.ok(res.warnings.some((w) => w.includes('300×210')), (res.warnings || []).join('; '));
+  }
+
+  // 2. 360x220 / 301x180 / 300x241 在 card: true 下触发 svg_root_and_viewbox 门禁失败，且报错含实际宽高与上限
+  for (const [svg, dim] of [[oversizedDrawSvg, '360×220'], [wideOnlySvg, '301×180'], [tallOnlySvg, '300×241']]) {
     const r = validateSvgMarkup(svg, { card: true });
     assert.equal(r.ok, false);
     assert.equal(r.gates.svg_root_and_viewbox, false);
-    assert.ok(r.errors.some((e) => e.includes(dim) && e.includes('300') && e.includes('200')), r.errors.join('; '));
+    assert.ok(r.errors.some((e) => e.includes(dim) && e.includes('300') && e.includes('240')), r.errors.join('; '));
   }
   const oversizedAnswer = [JSON.stringify(textBlock), JSON.stringify(oversizedDrawView)].join('\n');
   for (const res of [
@@ -1284,7 +1311,7 @@ test('Narrow card gate (card: true): rejects steps and oversized viewBox across 
   ]) {
     assert.equal(res.ok, false);
     assert.equal(res.gates.svg_root_and_viewbox, false);
-    assert.ok(res.errors.some((e) => e.includes('360×220') && e.includes('300') && e.includes('200')), res.errors.join('; '));
+    assert.ok(res.errors.some((e) => e.includes('360×220') && e.includes('300') && e.includes('240')), res.errors.join('; '));
   }
 
   // 3. 720x340 steps 图在 card: true 下触发 view_schema 门禁失败，并给出中文报错

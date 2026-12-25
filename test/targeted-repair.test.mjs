@@ -458,7 +458,7 @@ test('api/ask: truncated view block cannot silently downgrade to text or unknown
   assert.equal(tel[0].droppedBlocks, 1);
 });
 
-test('repairAnswer (card: true): triggers repair on steps/oversized draw, rejects oversized candidates, and drops unfixed blocks instead of keeping bestEffort', async () => {
+test('repairAnswer (card: true): repairs steps/oversized draw, warns without repair on 300x210, and keeps renderable diagrams (dropped=0) when repair always fails', async () => {
   const cardDrawSvg =
     "<svg viewBox='0 0 300 180'>" +
     "<rect x='16' y='45' width='90' height='60' rx='8' style='fill:var(--accent-soft);stroke:var(--accent)'/>" +
@@ -468,7 +468,9 @@ test('repairAnswer (card: true): triggers repair on steps/oversized draw, reject
     "<text x='220' y='80' text-anchor='middle' font-size='14'>发送</text>" +
     '</svg>';
   const cardDrawView = { t: 'view', kind: 'draw', title: 'cwnd 窄卡图', alt: '300x180 小图', svg: cardDrawSvg };
+  const softTallView = { t: 'view', kind: 'draw', title: '稍高窄卡图', alt: '300x210', svg: cardDrawSvg.replace('0 0 300 180', '0 0 300 210') };
   const oversizedDrawView = { t: 'view', kind: 'draw', title: '超宽图', alt: '360x220', svg: cardDrawSvg.replace('0 0 300 180', '0 0 360 220') };
+  const wideDrawView = { t: 'view', kind: 'draw', title: '宽页图', alt: '720x240', svg: cardDrawSvg.replace('0 0 300 180', '0 0 720 240') };
   const wideStepsView = {
     t: 'view',
     kind: 'steps',
@@ -498,21 +500,46 @@ test('repairAnswer (card: true): triggers repair on steps/oversized draw, reject
   assert.ok(prompts[1].includes('360×220'), 'second prompt reports oversized viewBox rejection');
   assert.deepEqual(scanAnswer(rOk.text).slots.map((s) => s.obj), [TEXT1, cardDrawView]);
 
-  // 2. 多次修图均失败时，720px steps 图与 360x220 超宽图均被丢弃，绝不作为 bestEffort 塞回窄卡
-  for (const badView of [wideStepsView, oversizedDrawView]) {
-    const rDrop = await repairAnswer({
-      text: L(TEXT1, badView),
+  // 2. card: true 且修图一直失败时：300x210（仅 warning 不调模型）、720x240 和 steps 三种图都保留，dropped 为 0
+  const rSoft = await repairAnswer({
+    text: L(TEXT1, softTallView),
+    question: 'cwnd 是什么？',
+    context: { card: true },
+    run: async () => ({ error: 'upstream_error', text: '' }),
+  });
+  assert.equal(rSoft.calls, 0, '300x210 should not trigger repair calls');
+  assert.equal(rSoft.dropped, 0, '300x210 must not be dropped');
+  assert.equal(rSoft.bestEffort, 0);
+  assert.equal(rSoft.validation.ok, true);
+  assert.ok(rSoft.validation.warnings.some((w) => w.includes('300×210')), rSoft.validation.warnings.join('; '));
+  assert.deepEqual(scanAnswer(rSoft.text).slots.map((s) => s.obj), [TEXT1, softTallView]);
+
+  for (const view of [wideDrawView, wideStepsView]) {
+    const rKeep = await repairAnswer({
+      text: L(TEXT1, view),
       question: 'cwnd 是什么？',
       context: { card: true },
-      run: async () => ({ text: JSON.stringify(badView) }),
+      run: async () => ({ text: '对不起，修不好' }),
     });
-    assert.equal(rDrop.calls, 2);
-    assert.equal(rDrop.repaired, 0);
-    assert.equal(rDrop.bestEffort, 0, 'invalid card view must not be kept as bestEffort');
-    assert.equal(rDrop.dropped, 1, 'invalid card view must be dropped after failed repairs');
-    assert.equal(rDrop.validation.ok, false);
-    assert.deepEqual(scanAnswer(rDrop.text).slots.map((s) => s.obj), [TEXT1]);
+    assert.equal(rKeep.calls, 2, `${view.title} should attempt repair twice`);
+    assert.equal(rKeep.repaired, 0);
+    assert.equal(rKeep.bestEffort, 1, `${view.title} should be kept as bestEffort when repair fails`);
+    assert.equal(rKeep.dropped, 0, `${view.title} must not be dropped when repair fails`);
+    assert.equal(rKeep.validation.ok, false);
+    assert.deepEqual(scanAnswer(rKeep.text).slots.map((s) => s.obj), [TEXT1, view]);
   }
+
+  // 3. 真正画不出来的坏图（缺 viewBox / 标签未闭合）在 card: true 下仍会被丢弃
+  const rBroken = await repairAnswer({
+    text: L(TEXT1, BROKEN_VIEW),
+    question: 'cwnd 是什么？',
+    context: { card: true },
+    run: async () => ({ text: JSON.stringify(BROKEN_VIEW) }),
+  });
+  assert.equal(rBroken.calls, 2);
+  assert.equal(rBroken.dropped, 1);
+  assert.equal(rBroken.bestEffort, 0);
+  assert.deepEqual(scanAnswer(rBroken.text).slots.map((s) => s.obj), [TEXT1]);
 });
 
 test('resolveThreadRepairContext recovers earliest thread anchor/retell and skips corrupt JSON safely', async (t) => {

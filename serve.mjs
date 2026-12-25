@@ -2519,7 +2519,7 @@ function checkAnswer(text, opts = {}) {
   const objs = [];
   let depth = 0, start = -1, inStr = false, escp = false, n = 0, repaired = false;
   // 解析失败时各门禁全算未通过（和 validateAnswer 解析失败时的 gates 一致）
-  const fail = (msg) => ({ ok: false, objs, error: msg, errors: [msg], gates: createGateMap(false), repaired });
+  const fail = (msg) => ({ ok: false, objs, error: msg, errors: [msg], warnings: [], gates: createGateMap(false), repaired });
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (inStr) {
@@ -2556,8 +2556,8 @@ function checkAnswer(text, opts = {}) {
   const usable = objs.filter((o) => (o.t === 'text' && typeof o.md === 'string' && o.md.trim()) || (o.t === 'view' && typeof o.kind === 'string') || (o.t === 'saved' && typeof o.path === 'string'));
   if (!usable.length) return fail('回答里的 JSON 对象没有一个是 text 或 view');
   const v = validateBlocks(objs, { requireView: true, card: isCard });
-  if (!v.ok) return { ok: false, objs, error: v.errors[0], errors: v.errors, gates: v.gates, repaired };
-  return { ok: true, objs, errors: [], gates: v.gates, repaired };
+  if (!v.ok) return { ok: false, objs, error: v.errors[0], errors: v.errors, warnings: v.warnings, gates: v.gates, repaired };
+  return { ok: true, objs, errors: [], warnings: v.warnings, gates: v.gates, repaired };
 }
 async function customSubmit(req, res, dir) {
   const startedAt = Date.now();

@@ -75,10 +75,11 @@ export function scanAnswer(text) {
   return { slots };
 }
 
-// 一块能不能照原样（让页面的 DOMPurify 清一遍）显示：Schema 合法，且 SVG 根元素、viewBox、标签闭合都对
-function renderable(obj, opts = {}) {
+// 一块能不能照原样（让页面的 DOMPurify 清一遍）显示：只看图本身画不画得出来（不传 card 窄卡约束），
+// 这样窄卡里尺寸超限或 steps 翻页图会先尝试修，修不好时照原样保留而不是直接丢掉。
+function renderable(obj) {
   if (!obj || obj.t !== 'view') return false;
-  const r = validateViewBlock(obj, { where: '', card: !!(opts && opts.card === true) });
+  const r = validateViewBlock(obj, { where: '' });
   if (r.ok) return true;
   return r.gates.view_schema !== false && r.gates.svg_root_and_viewbox !== false && r.gates.svg_balanced_tags !== false;
 }
@@ -252,7 +253,7 @@ export async function repairAnswer({ text, question = '', context = null, run, o
     if (s.obj.t === 'view') {
       const v = viewCheck(s.obj, '第 ' + viewNo + ' 张图', validateOpts);
       if (v.ok) validViewCount++;
-      else targets.push({ kind: 'view', idx, ordinal: viewNo, expectedType: 'view', wantView: true, errors: v.errors, cur: JSON.stringify(s.obj), best: { obj: s.obj, errors: v.errors.length, renderable: renderable(s.obj, validateOpts) } });
+      else targets.push({ kind: 'view', idx, ordinal: viewNo, expectedType: 'view', wantView: true, errors: v.errors, cur: JSON.stringify(s.obj), best: { obj: s.obj, errors: v.errors.length, renderable: renderable(s.obj) } });
     }
   });
   for (const t of targets) {
@@ -317,12 +318,12 @@ export async function repairAnswer({ text, question = '', context = null, run, o
         return;
       }
       result.details.push({ target: t.kind, ordinal: t.ordinal || 0, attempt, ok: false, errors: errs.slice(0, 5) });
-      if (t.kind === 'missing') { t.lastErrors = errs; if (cand && cand.t === 'view' && renderable(cand, validateOpts) && (!t.best || errs.length < t.best.errors)) t.best = { obj: cand, errors: errs.length }; return; }
+      if (t.kind === 'missing') { t.lastErrors = errs; if (cand && cand.t === 'view' && renderable(cand) && (!t.best || errs.length < t.best.errors)) t.best = { obj: cand, errors: errs.length }; return; }
       // 下一轮接着修这次的输出（仅当候选块类型合法时才替换 cur，避免非法块覆盖受损原文）
       if (cand && VALID_BLOCK_TYPES.has(cand.t) && (!wantView || cand.t === 'view')) {
         t.cur = JSON.stringify(cand);
         t.errors = errs;
-        const rr = cand.t === 'view' ? renderable(cand, validateOpts) : false;
+        const rr = cand.t === 'view' ? renderable(cand) : false;
         if (rr && (!t.best || !t.best.renderable || errs.length < t.best.errors)) t.best = { obj: cand, errors: errs.length, renderable: true };
       } else if (r && !r.error) {
         t.errors = [...errs, ...t.errors].slice(0, 8);
