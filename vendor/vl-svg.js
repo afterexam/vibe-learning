@@ -553,16 +553,12 @@
     }
     let minFs = Infinity;
     svg.querySelectorAll('text, tspan, .vlm-box').forEach((el) => {
-      if (el.closest(SVG_DEFS_SEL) || el.closest('.st-off')) return;
+      if (el.closest(SVG_DEFS_SEL)) return;
       if (el.querySelector('tspan')) {
         const hasDirectText = [...el.childNodes].some((n) => n.nodeType === 3 && /\S/.test(n.data));
         if (!hasDirectText) return;
       } else if (!(el.textContent || '').trim()) {
         return;
-      }
-      for (let cur = el; cur && cur !== svg.parentElement; cur = cur.parentElement) {
-        const ccs = getComputedStyle(cur);
-        if (ccs.display === 'none' || ccs.visibility === 'hidden' || parseFloat(ccs.opacity) === 0) return;
       }
       const computedFs = parseFloat(getComputedStyle(el).fontSize);
       if (!(computedFs > 0)) return;

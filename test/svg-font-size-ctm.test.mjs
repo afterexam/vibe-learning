@@ -1,6 +1,6 @@
 // 回归：
 // 1. check.mjs 内联浏览器脚本模板字符串中的正则转义完整性（viewBox 空格拆分与按钮非空校验）；
-// 2. template.html 的 enforceSvgMinWidth 基于 getComputedStyle 与 getScreenCTM 相对缩放计算 minWidth；
+// 2. vendor/vl-svg.js 的 enforceSvgMinWidth 基于 getComputedStyle 与 getScreenCTM 相对缩放计算 minWidth（不过滤可见性，保证分步图与淡入动画宽度稳定）；
 // 3. check.mjs 的 SVG 最小字号门禁基于 getComputedStyle、tspan 遍历与 getScreenCTM 缩放拦截过小文字并放行合法相对单位。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -73,7 +73,7 @@ test('check.mjs inline runner template properly double-escapes regexes', () => {
   assert.equal(/\S/.test('   \t\n '), false);
 });
 
-test('template.html enforceSvgMinWidth uses getComputedStyle and relative getScreenCTM scaling', { skip: !CHROME }, () => {
+test('vendor/vl-svg.js enforceSvgMinWidth uses getComputedStyle and relative getScreenCTM scaling', { skip: !CHROME }, () => {
   const qas = [
     {
       id: 'qa-enforce',
@@ -118,9 +118,16 @@ test('template.html enforceSvgMinWidth uses getComputedStyle and relative getScr
         {
           t: 'view',
           kind: 'draw',
-          title: 'case-hidden-and-wrapper',
-          alt: 'hidden and wrapper',
-          svg: '<svg viewBox="0 0 600 160"><defs><text font-size="4">定义区</text></defs><rect x="10" y="10" width="580" height="140" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/><text x="300" y="60" text-anchor="middle" font-size="5"><tspan font-size="14">仅子元素有字</tspan></text><text x="300" y="95" text-anchor="middle" font-size="4" style="display:none">隐藏一</text><text x="300" y="110" text-anchor="middle" font-size="4" style="visibility:hidden">隐藏二</text><text x="300" y="125" text-anchor="middle" font-size="4" style="opacity:0">隐藏三</text></svg>',
+          title: 'case-defs-and-wrapper',
+          alt: 'defs and wrapper',
+          svg: '<svg viewBox="0 0 600 160"><defs><text font-size="4">定义区</text></defs><rect x="10" y="10" width="580" height="140" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/><text x="300" y="88" text-anchor="middle" font-size="5"><tspan font-size="14">仅子元素有字</tspan></text></svg>',
+        },
+        {
+          t: 'view',
+          kind: 'draw',
+          title: 'case-opacity0-animate',
+          alt: 'opacity 0 animate',
+          svg: '<svg viewBox="0 0 600 160"><rect x="10" y="10" width="580" height="140" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/><text x="300" y="70" text-anchor="middle" font-size="16">主标题</text><text x="300" y="110" text-anchor="middle" font-size="7" opacity="0">淡入小字<animate attributeName="opacity" from="0" to="1" dur="0.5s" begin="indefinite" fill="freeze"/></text></svg>',
         },
       ],
     },
@@ -180,8 +187,101 @@ setTimeout(() => {
     // <g transform="scale(0.5)"><text font-size="14"> (effective 7px): Math.ceil(600 * 11 / 7) = 943
     assert.equal(res.cases['case-scale'].minW, 943, `scale(0.5) minWidth should be 943, got ${res.cases['case-scale'].minW}`);
 
-    // 隐藏节点与仅含 tspan 的父 text 不应把 minWidth 撑大
-    assert.ok(res.cases['case-hidden-and-wrapper'].minW <= 600, `hidden/wrapper minWidth should be <= 600, got ${res.cases['case-hidden-and-wrapper'].minW}`);
+    // defs 定义区与仅含 tspan 的父 text 不应把 minWidth 撑大
+    assert.ok(res.cases['case-defs-and-wrapper'].minW <= 600, `defs/wrapper minWidth should be <= 600, got ${res.cases['case-defs-and-wrapper'].minW}`);
+
+    // 初始 opacity="0"（如靠 <animate> 淡入）的小字应被计入 minWidth：Math.ceil(600 * 11 / 7) = 943
+    assert.equal(res.cases['case-opacity0-animate'].minW, 943, `opacity="0" animate text minWidth should be 943, got ${res.cases['case-opacity0-animate'].minW}`);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('enforceSvgMinWidth keeps svg.style.minWidth constant across step navigation when later steps have smaller text', { skip: !CHROME }, () => {
+  const qas = [
+    {
+      id: 'qa-step-stable',
+      at: '2026-01-01T00:00:00Z',
+      q: '分步图翻页宽度稳定性测试',
+      blocks: [
+        {
+          t: 'view',
+          kind: 'steps',
+          title: '分步字号稳定图',
+          alt: '三步分步图，后面页字更小',
+          steps: [
+            { md: '第 1 页：大字主框' },
+            { md: '第 2 页：中等说明文字' },
+            { md: '第 3 页：较小注释文字' },
+          ],
+          svg: '<svg viewBox="0 0 600 180">'
+            + '<rect x="10" y="10" width="580" height="160" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>'
+            + '<g data-step="1"><text x="300" y="55" text-anchor="middle" font-size="16">第一步标题</text></g>'
+            + '<g data-step="2"><text x="300" y="98" text-anchor="middle" font-size="13">第二步说明</text></g>'
+            + '<g data-step="3"><text x="300" y="140" text-anchor="middle" font-size="9">第三步较小注释</text></g>'
+            + '</svg>',
+        },
+      ],
+    },
+  ];
+
+  const { tmpRoot, topicDir } = makeTempTopic('vl-step-minw-', qas);
+  try {
+    const baseHtml = renderTopic(topicDir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
+    const probe = `<script>window.__VL_DATA = ${JSON.stringify({ qa: qas }).replace(/</g, '\\u003c')};</script>`;
+    const runner = `<script>
+setTimeout(() => {
+  const st = document.querySelector('#stream .st.layer');
+  const svg = st && st.querySelector('.st-pic .dw > svg');
+  const nextBtn = st && st.querySelector('[data-stmove="1"]');
+  const prevBtn = st && st.querySelector('[data-stmove="-1"]');
+  const curStep = () => [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on'));
+  const snapshots = [];
+  const record = (label) => snapshots.push({ label, step: curStep(), minWidth: svg ? svg.style.minWidth : '' });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  (async () => {
+    record('init-step-1');
+    nextBtn.click();
+    await wait(120);
+    record('forward-step-2');
+    nextBtn.click();
+    await wait(120);
+    record('forward-step-3');
+    prevBtn.click();
+    await wait(120);
+    record('back-step-2');
+    prevBtn.click();
+    await wait(120);
+    record('back-step-1');
+    const pre = document.createElement('pre');
+    pre.id = 'step-minw-result';
+    pre.textContent = JSON.stringify({ snapshots });
+    document.body.appendChild(pre);
+  })();
+}, 1500);
+</script>`;
+    const file = path.join(tmpRoot, 'index.html');
+    fs.writeFileSync(file, baseHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
+
+    const dom = execFileSync(
+      CHROME,
+      ['--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=390,844', '--virtual-time-budget=8000', '--dump-dom', pathToFileURL(file).href],
+      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    const m = dom.match(/<pre id="step-minw-result">([\s\S]*?)<\/pre>/);
+    assert.ok(m, 'step-minw-result should be rendered');
+    const res = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+
+    assert.deepEqual(
+      res.snapshots.map((s) => s.step),
+      [0, 1, 2, 1, 0],
+      `should navigate 1 -> 2 -> 3 -> 2 -> 1, got ${JSON.stringify(res.snapshots)}`,
+    );
+    // 第三步最小字号 9px：Math.ceil(600 * 11 / 9) = 734px，所有页都应保持 734px 不变
+    const expectedMinWidth = '734px';
+    for (const snap of res.snapshots) {
+      assert.equal(snap.minWidth, expectedMinWidth, `${snap.label} should keep minWidth=${expectedMinWidth}, got ${snap.minWidth}`);
+    }
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
@@ -255,7 +355,14 @@ test('check.mjs passes valid 0.85em text and ignores hidden tiny text nodes', { 
           kind: 'draw',
           title: '合法相对字号',
           alt: '0.85em 正常图',
-          svg: '<svg viewBox="0 0 600 160"><defs><text x="50" y="50" font-size="4">定义区极小</text></defs><rect x="10" y="10" width="580" height="140" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/><text x="300" y="64" text-anchor="middle" font-size="0.85em">相对单位正常文字</text><text x="300" y="106" text-anchor="middle" font-size="5"><tspan font-size="14">仅子元素可见文字</tspan></text><text x="300" y="130" text-anchor="middle" font-size="4" style="display:none">隐藏极小一</text><text x="300" y="130" text-anchor="middle" font-size="4" style="visibility:hidden">隐藏极小二</text><text x="300" y="130" text-anchor="middle" font-size="4" style="opacity:0">隐藏极小三</text></svg>',
+          svg: '<svg viewBox="0 0 600 160"><defs><text x="50" y="50" font-size="4">定义区极小</text></defs><rect x="10" y="10" width="580" height="140" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/><text x="300" y="64" text-anchor="middle" font-size="0.85em">相对单位正常文字</text><text x="300" y="106" text-anchor="middle" font-size="5"><tspan font-size="14">仅子元素可见文字</tspan></text></svg>',
+        },
+        {
+          t: 'view',
+          kind: 'draw',
+          title: '隐藏极小文字',
+          alt: '隐藏节点校验图',
+          svg: '<svg viewBox="0 0 300 160"><rect x="10" y="10" width="280" height="140" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/><text x="150" y="70" text-anchor="middle" font-size="14">正常可见文字</text><text x="150" y="110" text-anchor="middle" font-size="4" style="display:none">隐藏极小一</text><text x="150" y="110" text-anchor="middle" font-size="4" style="visibility:hidden">隐藏极小二</text><text x="150" y="110" text-anchor="middle" font-size="4" style="opacity:0">隐藏极小三</text></svg>',
         },
       ],
     },
