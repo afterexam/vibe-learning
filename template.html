@@ -1046,7 +1046,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     return '<figure class="view-fig v-' + esc(v.kind) + '" aria-label="' + esc(v.alt || KINDS[v.kind]) + '">' + (v.title ? '<figcaption class="vt">' + mathText(v.title) + '</figcaption>' : '') + inner + '</figure>';
   }
-  // 画进页面以后：经共享 vendor/vl-svg.js 完成 KaTeX 公式替换、ID 前缀重写、无障碍标签与自适应布局（学习页开启 enforceSvgMinWidth，多步图层 .st.layer 由 setStep 统一排布）
+  // 画进页面以后：经共享 vendor/vl-svg.js 完成 KaTeX 公式替换、ID 前缀重写、无障碍标签与自适应布局（学习页开启 enforceSvgMinWidth，分步图 .st 由 applySteps/setStep 统一排布）
   let idSeq = 0;
   function fixDrawings(root) {
     if (!VLS) return;
@@ -1064,7 +1064,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           idPrefix: 'd' + seq + '-',
           titleIdPrefix: 'd' + seq + '-title-',
           enforceMinWidth: true,
-          isStepLayer: !!svg.closest('.st.layer'),
+          isStepLayer: !!svg.closest('.st'),
         },
       });
     });
@@ -3381,10 +3381,25 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const parseStepRange = (v) => /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(String(v || ''));
   const syncDrawIn = (root, immediate) => (VLS && VLS.syncDrawIn ? VLS.syncDrawIn(root, immediate, { reduced: reducedMotion() }) : undefined);
   const prepMotionIn = (container) => (VLS && VLS.prepMotionIn ? VLS.prepMotionIn(container) : undefined);
+  function prepMotionBatch(sts) {
+    if (!sts || !sts.length) return;
+    const containers = [];
+    for (const st of sts) {
+      if (!st) continue;
+      if (st.classList.contains('layer')) {
+        const pic = st.querySelector('.st-pic');
+        if (pic) containers.push(pic);
+      } else {
+        st.querySelectorAll('.st-frame .dw').forEach((dw) => containers.push(dw));
+      }
+    }
+    if (!containers.length) return;
+    if (VLS && typeof VLS.prepMotionInBatch === 'function') VLS.prepMotionInBatch(containers);
+    else containers.forEach((c) => prepMotionIn(c));
+  }
   function prepMotion(st) {
     if (!st) return;
-    if (st.classList.contains('layer')) prepMotionIn(st.querySelector('.st-pic'));
-    else st.querySelectorAll('.st-frame .dw').forEach((dw) => prepMotionIn(dw));
+    prepMotionBatch([st]);
   }
   // 共享无障碍动效控制：由 VLA11y.initMotionControl 统一管理页面内暂停按钮与 prefers-reduced-motion 变更
   function syncSmilMotion(svg) {
@@ -3515,21 +3530,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!targets.length) return;
     if (VLS && VLS.replayMotion) VLS.replayMotion(targets, { reflowHost: st, reduced: false });
   }
-  // 画进页面以后：统一由 setStep 初始化单图分层与多图分步状态（含隐藏帧待机复位）；再初始化独立 draw 图动效与 SMIL 无障碍策略
-  function applySteps(root) {
-    root.querySelectorAll('.st').forEach((st) => {
-      prepMotion(st);
-      const k = st.dataset.key ? S.stepAt[st.dataset.key] : 0;
-      setStep(st, k || 0, true);
-    });
-    applyDrawMotion(root);
-  }
-  function setStep(st, k, quiet, opts) {
+  function applyStepState(st, k, quiet, opts) {
     if (!(opts && opts.keepPlay)) stopPlay(st);
-    const frames = st.querySelectorAll('.st-frame');
+    const frames = [...st.querySelectorAll('.st-frame')];
     k = Math.max(0, Math.min(frames.length - 1, k));
     if (quiet) st.classList.add('st-instant');
-    prepMotion(st);
     frames.forEach((f, i) => f.classList.toggle('on', i === k));
     st.querySelectorAll('.st-dot').forEach((d, i) => {
       d.classList.toggle('on', i === k);
@@ -3547,6 +3552,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       else if (nextOff && document.activeElement === nextBtn && prevBtn && !prevOff) prevBtn.focus({ preventScroll: true });
     }
     const isLayer = st.classList.contains('layer');
+    const reduced = reducedMotion();
     if (isLayer) {
       // 图里标着 data-step 的：「2」第 2 页起出来，「2-3」只在第 2 到 3 页
       st.querySelectorAll('.st-pic [data-step]').forEach((el) => {
@@ -3588,44 +3594,100 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       st.querySelectorAll('.st-pic [data-anim="pulse"], .st-pic [data-motion="pulse"]').forEach((el) => {
         const off = el.classList.contains('st-off');
         const sm = parseStepRange(el.getAttribute('data-step'));
-        const active = !reducedMotion() && !off && (!sm || k + 1 === +sm[1]);
+        const active = !reduced && !off && (!sm || k + 1 === +sm[1]);
         el.classList.toggle('st-pulse-on', active);
       });
     } else {
       // 多图分步：仅在当前激活帧 .st-frame.on 启用 pulse，隐藏帧关闭 pulse 并保持待机复位
       frames.forEach((f, i) => {
-        const active = !reducedMotion() && i === k;
+        const active = !reduced && i === k;
         f.querySelectorAll('.dw [data-anim="pulse"], .dw [data-motion="pulse"]').forEach((el) => {
           el.classList.toggle('st-pulse-on', active);
         });
       });
     }
     const stepSvgs = [...st.querySelectorAll('.st-pic .dw > svg, .st-frame.on .dw > svg')];
-    const settleStepSvgs = () => {
-      if (VLS && stepSvgs.length) {
-        if (typeof VLS.tightenMathFOsBatch === 'function') VLS.tightenMathFOsBatch(stepSvgs);
-        else stepSvgs.forEach((svg) => VLS.tightenMathFOs(svg));
-        if (typeof VLS.resetTextNudgesBatch === 'function') VLS.resetTextNudgesBatch(stepSvgs);
-        else stepSvgs.forEach((svg) => VLS.resetTextNudges(svg));
+    return { st, k, frames, isLayer, activeFrame: frames[k] || null, stepSvgs };
+  }
+  function settleStepSvgs(entries) {
+    if (!entries || !entries.length) return;
+    const allStepSvgs = [];
+    for (const e of entries) {
+      if (e.stepSvgs && e.stepSvgs.length) allStepSvgs.push(...e.stepSvgs);
+    }
+    if (VLS && allStepSvgs.length) {
+      if (typeof VLS.tightenMathFOsBatch === 'function') VLS.tightenMathFOsBatch(allStepSvgs);
+      else allStepSvgs.forEach((svg) => VLS.tightenMathFOs(svg));
+      if (typeof VLS.resetTextNudgesBatch === 'function') VLS.resetTextNudgesBatch(allStepSvgs);
+      else allStepSvgs.forEach((svg) => VLS.resetTextNudges(svg));
+    }
+    hideCoveredInStepsBatch(entries);
+    if (VLS && allStepSvgs.length) {
+      if (typeof VLS.resolveTextCollisionsBatch === 'function') {
+        VLS.resolveTextCollisionsBatch(allStepSvgs, { skipTighten: true });
+        VLS.fitSvgViewBoxBatch(allStepSvgs, { skipTighten: true });
+        VLS.enforceSvgMinWidthBatch(allStepSvgs);
+      } else {
+        allStepSvgs.forEach((svg) => {
+          VLS.resolveTextCollisions(svg);
+          VLS.fitSvgViewBox(svg);
+          VLS.enforceSvgMinWidth(svg);
+        });
       }
-      hideCoveredSteps(st, k);
-      hideCoveredSays(st, k);
-      if (VLS && stepSvgs.length) {
-        if (typeof VLS.resolveTextCollisionsBatch === 'function') {
-          VLS.resolveTextCollisionsBatch(stepSvgs, { skipTighten: true });
-          VLS.fitSvgViewBoxBatch(stepSvgs, { skipTighten: true });
-          VLS.enforceSvgMinWidthBatch(stepSvgs);
+    }
+  }
+  // 画进页面以后：跨图分阶段批处理所有分步图状态写入、几何排布、单次回流与共享下一帧复核；再批量初始化独立 draw 图动效与 SMIL 无障碍策略
+  function applySteps(root) {
+    const sts = [...root.querySelectorAll('.st')];
+    if (sts.length) {
+      // 阶段一：批量准备动效（每图仅一次）并统一完成纯 DOM 状态写入
+      prepMotionBatch(sts);
+      const entries = sts.map((st) => {
+        const k = st.dataset.key ? S.stepAt[st.dataset.key] : 0;
+        return applyStepState(st, k || 0, true);
+      });
+      // 阶段二：跨图批量几何排布（公式紧缩、nudges 复位、遮挡读后写、避让/扩框/最小宽）
+      settleStepSvgs(entries);
+      // 阶段三：统一同步 draw-in、单次回流清理 .st-instant、共享单帧 rAF 复核
+      for (const e of entries) {
+        if (e.isLayer) {
+          syncDrawIn(e.st.querySelector('.st-pic'), true);
         } else {
-          stepSvgs.forEach((svg) => {
-            VLS.resolveTextCollisions(svg);
-            VLS.fitSvgViewBox(svg);
-            VLS.enforceSvgMinWidth(svg);
+          e.frames.forEach((f, i) => {
+            if (i !== e.k) syncDrawIn(f, false);
           });
+          if (e.activeFrame) {
+            if (VLS && VLS.clearMotionReset) VLS.clearMotionReset(e.activeFrame);
+            syncDrawIn(e.activeFrame, true);
+          }
         }
+        if (e.st.dataset.key) S.stepAt[e.st.dataset.key] = e.k;
       }
-    };
-    settleStepSvgs();
-    const activeFrame = frames[k] || null;
+      void root.offsetWidth;
+      for (const e of entries) e.st.classList.remove('st-instant');
+      requestAnimationFrame(() => {
+        const live = entries.filter((e) => e.st.isConnected && stepOf(e.st) === e.k);
+        if (!live.length) return;
+        settleStepSvgs(live);
+        for (const e of live) {
+          if (e.isLayer) syncDrawIn(e.st.querySelector('.st-pic'), true);
+          else {
+            e.frames.forEach((f, i) => {
+              if (i !== e.k) syncDrawIn(f, false);
+            });
+            if (e.activeFrame) syncDrawIn(e.activeFrame, true);
+          }
+        }
+      }); // 刚画进页面时量不到位置，下一帧跨图统一再量一次
+    }
+    applyDrawMotion(root);
+  }
+  function setStep(st, k, quiet, opts) {
+    prepMotion(st);
+    const entry = applyStepState(st, k, quiet, opts);
+    k = entry.k;
+    const { frames, isLayer, activeFrame } = entry;
+    settleStepSvgs([entry]);
     if (isLayer) {
       syncDrawIn(st.querySelector('.st-pic'), !!quiet);
     } else {
@@ -3648,9 +3710,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     if (quiet) { void st.offsetWidth; st.classList.remove('st-instant'); }
     requestAnimationFrame(() => {
-      if (stepOf(st) !== k) return;
+      if (!st.isConnected || stepOf(st) !== k) return;
       prepMotion(st);
-      settleStepSvgs();
+      settleStepSvgs([entry]);
       if (isLayer) syncDrawIn(st.querySelector('.st-pic'), !!quiet);
       else {
         frames.forEach((f, i) => {
@@ -3663,18 +3725,16 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!quiet) scheduleLayout();
   }
   const stepOf = (st) => [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on'));
-  // 兜底：模型有时把「只想在这一页出现」的图写成 data-step="3"（没写结束页），后面几页的图又画在同一块，翻过去就叠成一团。
-  // 没写结束页的旧图，只要和后面某一页（不晚于当前页）新出来的框或字大面积重叠，就当它已被换掉，藏起来。
-  // 空心的框和圈（fill="none"，常用来圈重点）不算，它们本来就是套在旧东西上的
-  function hideCoveredSteps(st, k) {
+  // 兜底：跨图先读后写批量隐藏被后续步骤或话语大面积覆盖的旧图与旧话，避免循环内交替读写触发多次回流
+  function collectCoveredSteps(st, k, toHide) {
     const SHAPES = 'rect,circle,ellipse,text,polygon,foreignObject';
     const parse = (el) => /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(el.getAttribute('data-step') || '');
     const solid = (el) => (el.getAttribute('fill') || '').trim() !== 'none' && !/fill\s*:\s*none/.test(el.getAttribute('style') || '');
     // 半透明的底色（荧光笔那样标重点，opacity 小于 0.6）也不算：它是叠在旧式子上标出一段的，不是换掉它
     const faint = (x, top) => {
       for (let e = x; e; e = e === top ? null : e.parentElement) {
-        for (const k of ['opacity', 'fill-opacity']) {
-          const v = parseFloat(e.getAttribute(k) ?? (new RegExp('(?:^|;)\\s*' + k + '\\s*:\\s*([\\d.]+)').exec(e.getAttribute('style') || '') || [])[1]);
+        for (const attr of ['opacity', 'fill-opacity']) {
+          const v = parseFloat(e.getAttribute(attr) ?? (new RegExp('(?:^|;)\\s*' + attr + '\\s*:\\s*([\\d.]+)').exec(e.getAttribute('style') || '') || [])[1]);
           if (v < 0.6) return true;
         }
       }
@@ -3709,12 +3769,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const mine = R(old);
       if (!mine.length) continue;
       const hit = items.some((nw) => nw.start > old.start && R(nw).some((b) => mine.some((a) => over(a, b))));
-      if (hit) old.el.classList.add('st-off');
+      if (hit) toHide.push(old.el);
     }
   }
-  // 兜底：模型有时把几页的话画在同一个位置。翻过去的话和这一页的话叠在一起的，直接藏掉，不只是变淡
-  function hideCoveredSays(st, k) {
+  function collectCoveredSays(st, k, toHide) {
     const all = [...st.querySelectorAll('.st-pic [data-say]')];
+    if (!all.length) return;
     const box = (el) => { const r = shapeRect(el); return r.width > 0 && r.height > 0 ? r : null; };
     const cur = all.filter((el) => parseInt(el.getAttribute('data-say'), 10) === k + 1).map(box).filter(Boolean);
     // 从最新的往旧的排：和已经留下的话（这一页的，或更新的旧话）叠在一起就藏掉，同一位置只剩最新一句
@@ -3728,9 +3788,27 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         const h = Math.min(b.bottom, c.bottom) - Math.max(b.top, c.top);
         return w > 0 && h > Math.min(b.height, c.height) * 0.3;
       });
-      if (hit) el.classList.add('st-off');
+      if (hit) toHide.push(el);
       else kept.push(b);
     }
+  }
+  function hideCoveredInStepsBatch(entries) {
+    const toHide = [];
+    for (const e of entries) {
+      collectCoveredSteps(e.st, e.k, toHide);
+      collectCoveredSays(e.st, e.k, toHide);
+    }
+    for (const el of toHide) el.classList.add('st-off');
+  }
+  function hideCoveredSteps(st, k) {
+    const toHide = [];
+    collectCoveredSteps(st, k, toHide);
+    for (const el of toHide) el.classList.add('st-off');
+  }
+  function hideCoveredSays(st, k) {
+    const toHide = [];
+    collectCoveredSays(st, k, toHide);
+    for (const el of toHide) el.classList.add('st-off');
   }
 
   // 顶栏的「预习」「学」「复习」：跳到那一段；滚到哪一段，哪一个就亮
