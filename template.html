@@ -174,7 +174,7 @@ button.trail-i:hover { color: var(--accent); }
 .composer .grid { padding-top: 10px; padding-bottom: 12px; }
 /* 输入框：一个圆角的整体，右下角嵌一个圆按钮。没写字时按钮是灰的；正在回答时换成「停止」 */
 .ask-row { display: flex; gap: 8px; align-items: flex-end; border: 1px solid var(--rule-ui); border-radius: 16px; background: var(--paper); padding: 6px 6px 6px 14px; transition: border-color .15s, box-shadow .15s; }
-.ask-row:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--rule)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent); background: var(--sheet); }
+.ask-row:focus-within { background: var(--sheet); }
 #ask-input { flex: 1; min-width: 0; resize: none; border: 0; background: none; padding: 6px 0; line-height: 1.55; font-size: 15px; max-height: 160px; }
 #ask-input:focus { outline: none; }
 .send { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 50%; padding: 0; background: var(--accent); color: var(--accent-ink); cursor: pointer; transition: background .15s, transform .1s; }
@@ -349,9 +349,7 @@ tspan.cm.on { fill: var(--accent); }
 .cpick[data-tag]::before { border: 1px solid var(--te); background: var(--tc); }
 .cpick:hover { color: var(--accent); }
 .cpop { position: fixed; z-index: 70; display: grid; grid-template-columns: repeat(6, 24px); gap: 8px; padding: 10px; background: var(--sheet); border: 1px solid var(--rule); border-radius: 10px; box-shadow: var(--shadow); }
-.cpop .sw { width: 24px; height: 24px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--te) 45%, transparent); padding: 0; background: var(--tc); cursor: pointer; }
-.cpop .sw:hover { border-color: var(--te); }
-.cpop .sw.on { box-shadow: 0 0 0 2px var(--sheet), 0 0 0 4px var(--te); }
+.cpop .sw { width: 24px; height: 24px; border-radius: 50%; padding: 0; background: var(--tc); cursor: pointer; }
 .cpop .sw-none { grid-column: 1 / -1; justify-self: start; border: 0; background: none; color: var(--ink-3); font-size: 12px; cursor: pointer; padding: 2px 0; }
 .cpop .sw-none:hover { color: var(--accent); }
 .card[data-tag] { background: var(--tc); border-color: color-mix(in srgb, var(--te) 25%, var(--rule)); }
@@ -483,7 +481,6 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .in-code pre { margin: 0; background: var(--code-bg); border-radius: 8px; padding: 10px 0; overflow-x: auto; font: 12.5px/1.7 var(--f-mono); }
 .in-l { display: block; padding: 0 12px 0 0; white-space: pre; }
 .in-l i { display: inline-block; width: 34px; text-align: right; padding-right: 10px; color: var(--ink-3); font-style: normal; user-select: none; }
-.in-l.mk { background: color-mix(in srgb, var(--marker) 55%, transparent); }
 .in-l em { font-style: normal; display: inline-flex; width: 17px; height: 17px; margin-left: 8px; align-items: center; justify-content: center; border-radius: 50%; background: var(--accent); color: var(--accent-ink); font-size: 10.5px; vertical-align: 1px; }
 .in-notes { margin: 0; padding-left: 1.4em; font-size: 14px; }
 .in-rows { margin: 0; display: grid; gap: 0; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; }

@@ -8,6 +8,7 @@
   --ink-3: #606A78;
   --rule: #DCE1E7;
   --rule-ui: #7C8796;
+  --swatch-edge-mix: 85%;
   --accent: #2E44C6;
   --accent-ink: #FFFFFF;
   --accent-soft: #E8EBFB;
@@ -40,6 +41,7 @@
     --ink-3: #95A0AD;
     --rule: #27303B;
     --rule-ui: #687584;
+    --swatch-edge-mix: 100%;
     --accent: #8D9CFF;
     --accent-ink: #0F141A;
     --accent-soft: #222A4D;
