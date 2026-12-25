@@ -178,7 +178,7 @@ function scopeFor(scope, o = {}) {
   for (const [k, v] of Object.entries(o.contexts || {})) scope.setContext(k, v);
   if (Array.isArray(o.fingerprint)) scope.setFingerprint(o.fingerprint.map((x) => String(x ?? '-')));
 }
-// 同一类（同一个 fingerprint）每小时最多报 FP_MAX 条，多的只计数，下一条带上 suppressed_before（比如做梦失败每 10 分钟重试一次）
+// 同一类（同一个 fingerprint）每小时最多报 FP_MAX 条，多的只计数，下一条带上 suppressed_before（比如模型一直报错，每个问题都失败一次）
 const FP_MAX = 10;
 const FP_WIN = 3600000;
 const fpSeen = new Map();
