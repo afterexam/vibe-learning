@@ -874,6 +874,233 @@
     });
   }
 
+  // ---------- 共享声明式 SVG 动效引擎（data-anim / data-motion / data-from / data-delay / data-dur） ----------
+  const stDrawCleanup = new WeakMap();
+
+  function parseTimeMs(raw, minMs, maxMs) {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return null;
+    const m = /^(\d+(?:\.\d+)?)\s*(ms|s)?$/.exec(s);
+    if (!m) return null;
+    const n = parseFloat(m[1]);
+    const ms = m[2] === 'ms' ? n : m[2] === 's' ? n * 1000 : (n > 10 ? n : n * 1000);
+    return Math.max(minMs, Math.min(maxMs, Math.round(ms)));
+  }
+
+  function isReducedMotion(reduced) {
+    if (typeof reduced === 'boolean') return reduced;
+    if (document.documentElement && document.documentElement.classList.contains('vl-motion-paused')) return true;
+    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
+  function drawGeomsIn(root) {
+    if (!root) return [];
+    const out = [];
+    if (root.matches && root.matches('[data-st-len]')) out.push(root);
+    if (root.querySelectorAll) out.push(...root.querySelectorAll('[data-st-len]'));
+    return out;
+  }
+
+  function cancelDrawCleanup(g) {
+    const rec = stDrawCleanup.get(g);
+    if (!rec) return;
+    if (rec.timer != null) clearTimeout(rec.timer);
+    if (rec.onEnd) g.removeEventListener('transitionend', rec.onEnd);
+    stDrawCleanup.delete(g);
+  }
+
+  function isDrawHidden(g) {
+    return !!(g && g.closest && g.closest('.st-off, .st-replay-reset, .st-frame:not(.on)'));
+  }
+
+  function drawTimingMs(g) {
+    const delayEl = g.closest('[data-delay]');
+    const durEl = g.closest('[data-dur]');
+    const delayMs = (delayEl && parseTimeMs(delayEl.getAttribute('data-delay'), 0, 5000)) || 0;
+    const durMs = (durEl && parseTimeMs(durEl.getAttribute('data-dur'), 50, 5000)) || 550;
+    return delayMs + durMs;
+  }
+
+  // 按绘制生命周期管理 .st-draw：隐藏或重播复位时挂上 .st-draw，绘制完成后移除以恢复原始虚线 stroke-dasharray
+  function syncDrawGeom(g, immediate, opts) {
+    if (!g || !g.dataset || !g.dataset.stLen) return;
+    if (isDrawHidden(g)) {
+      cancelDrawCleanup(g);
+      g.classList.add('st-draw');
+      return;
+    }
+    const reduced = opts && typeof opts.reduced === 'boolean' ? opts.reduced : isReducedMotion();
+    if (immediate || reduced) {
+      cancelDrawCleanup(g);
+      g.classList.remove('st-draw');
+      return;
+    }
+    if (!g.classList.contains('st-draw')) {
+      cancelDrawCleanup(g);
+      return;
+    }
+    if (stDrawCleanup.has(g)) return;
+    const finish = () => {
+      cancelDrawCleanup(g);
+      if (g.isConnected && !isDrawHidden(g)) g.classList.remove('st-draw');
+    };
+    const onEnd = (e) => {
+      if (e.target !== g || e.propertyName !== 'stroke-dashoffset') return;
+      finish();
+    };
+    const timer = setTimeout(finish, drawTimingMs(g) + 80);
+    g.addEventListener('transitionend', onEnd);
+    stDrawCleanup.set(g, { timer, onEnd });
+  }
+
+  function syncDrawIn(root, immediate, opts) {
+    for (const g of drawGeomsIn(root)) syncDrawGeom(g, immediate, opts);
+  }
+
+  function onNextFrame(fn) {
+    let done = false;
+    let tid = null;
+    const run = () => {
+      if (done) return;
+      done = true;
+      if (tid != null) { clearTimeout(tid); tid = null; }
+      fn();
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    tid = setTimeout(run, 60);
+  }
+
+  function prepMotionIn(container) {
+    if (!container || !container.querySelectorAll) return;
+    container.querySelectorAll('[data-anim], [data-motion], [data-delay], [data-dur]').forEach((el) => {
+      const kind = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
+      if (!el.dataset.stPrep) {
+        const delayMs = parseTimeMs(el.getAttribute('data-delay'), 0, 5000);
+        if (delayMs != null) el.style.setProperty('--st-delay', delayMs + 'ms');
+        const durMs = parseTimeMs(el.getAttribute('data-dur'), 50, 5000);
+        if (durMs != null) el.style.setProperty('--st-dur', durMs + 'ms');
+        const from = (el.getAttribute('data-from') || '').trim().toLowerCase();
+        if (kind === 'slide') {
+          let dx = 0, dy = 18;
+          if (from === 'left') { dx = -24; dy = 0; }
+          else if (from === 'right') { dx = 24; dy = 0; }
+          else if (from === 'up' || from === 'top') { dx = 0; dy = -20; }
+          else if (from === 'down' || from === 'bottom') { dx = 0; dy = 20; }
+          else if (/^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/.test(from)) {
+            const p = from.split(',').map((v) => Math.max(-160, Math.min(160, parseFloat(v))));
+            dx = p[0]; dy = p[1];
+          }
+          el.style.setProperty('--st-dx', dx + 'px');
+          el.style.setProperty('--st-dy', dy + 'px');
+        } else if (kind === 'scale' && from) {
+          const sc = parseFloat(from);
+          if (Number.isFinite(sc)) el.style.setProperty('--st-scale', String(Math.max(0.1, Math.min(2, sc))));
+        } else if (kind === 'rotate' && from) {
+          const deg = parseFloat(from);
+          if (Number.isFinite(deg)) el.style.setProperty('--st-rot', Math.max(-360, Math.min(360, deg)) + 'deg');
+        }
+        el.dataset.stPrep = '1';
+      }
+      if (kind === 'draw') {
+        const geoms = typeof el.getTotalLength === 'function' ? [el] : [...el.querySelectorAll('path, line, polyline, polygon, circle, ellipse, rect')];
+        for (const g of geoms) {
+          if (g.dataset.stLen) continue;
+          try {
+            const len = Math.ceil(g.getTotalLength());
+            if (len > 0 && Number.isFinite(len)) {
+              g.dataset.stLen = String(len);
+              g.style.setProperty('--st-len', String(len));
+              g.classList.add('st-draw');
+            }
+          } catch { /* 非几何元素或尚未布局 */ }
+        }
+      }
+    });
+  }
+
+  function getMotionTargets(container, opts) {
+    if (!container || !container.querySelectorAll) return [];
+    const includePulse = !!(opts && opts.includePulse);
+    return [...container.querySelectorAll('[data-anim], [data-motion]')].filter((el) => {
+      const k = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
+      return k && (includePulse || k !== 'pulse');
+    });
+  }
+
+  function replayMotion(targets, opts) {
+    const list = Array.isArray(targets) ? targets.filter(Boolean) : (targets ? [targets] : []);
+    if (!list.length) return false;
+    const o = opts || {};
+    const reduced = isReducedMotion(o.reduced);
+    if (reduced) {
+      list.forEach((el) => {
+        el.classList.remove('st-replay-reset');
+        syncDrawIn(el, true, { reduced: true });
+      });
+      return false;
+    }
+    list.forEach((el) => el.classList.add('st-replay-reset'));
+    list.forEach((el) => syncDrawIn(el, false, { reduced: false }));
+    const host = o.reflowHost || list[0];
+    if (host) void host.offsetWidth;
+    onNextFrame(() => {
+      const nowReduced = isReducedMotion();
+      list.forEach((el) => el.classList.remove('st-replay-reset'));
+      list.forEach((el) => syncDrawIn(el, nowReduced, { reduced: nowReduced }));
+    });
+    return true;
+  }
+
+  function clearMotionReset(root) {
+    if (!root) return;
+    if (root.classList && root.classList.contains('st-replay-reset')) root.classList.remove('st-replay-reset');
+    if (root.querySelectorAll) {
+      root.querySelectorAll('.st-replay-reset').forEach((el) => el.classList.remove('st-replay-reset'));
+    }
+  }
+
+  function applyDrawMotion(root, opts) {
+    if (!root || !root.querySelectorAll) return;
+    const o = opts || {};
+    const skipSelector = o.skipSelector === undefined ? '.st' : o.skipSelector;
+    const reduced = isReducedMotion(o.reduced);
+    const syncSmil = typeof o.syncSmil === 'function' ? o.syncSmil : null;
+    root.querySelectorAll('.dw').forEach((dw) => {
+      const svg = dw.querySelector(':scope > svg');
+      if (svg && syncSmil) syncSmil(svg);
+      if (skipSelector && dw.closest(skipSelector)) return;
+      prepMotionIn(dw);
+      dw.querySelectorAll('[data-anim="pulse"], [data-motion="pulse"]').forEach((el) => {
+        el.classList.toggle('st-pulse-on', !reduced);
+      });
+      if (dw.dataset.dwMotionInit) return;
+      dw.dataset.dwMotionInit = '1';
+      if (reduced) {
+        syncDrawIn(dw, true, { reduced: true });
+        return;
+      }
+      const targets = getMotionTargets(dw, { includePulse: false });
+      if (!targets.length) return;
+      replayMotion(targets, { reflowHost: dw, reduced: false });
+    });
+  }
+
+  function maxMotionEndMs(container, opts) {
+    if (!container || !container.querySelectorAll) return 0;
+    const o = opts || {};
+    const selector = o.selector || '[data-anim], [data-motion], [data-delay], [data-dur]';
+    const filter = typeof o.filter === 'function' ? o.filter : null;
+    let maxEnd = 0;
+    container.querySelectorAll(selector).forEach((el) => {
+      if (filter && !filter(el)) return;
+      const d = parseTimeMs(el.getAttribute('data-delay'), 0, 5000) || 0;
+      const kind = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
+      const dur = parseTimeMs(el.getAttribute('data-dur'), 50, 5000) || (kind === 'draw' ? 550 : 380);
+      if (d + dur > maxEnd) maxEnd = d + dur;
+    });
+    return maxEnd;
+  }
+
   // 默认按内建策略初始化并注册 DOMPurify 钩子；页面加载后可用 VLSvg.init({ policy }) 注入服务端策略
   applyPolicy(DEFAULT_SVG_POLICY);
   registerPurifyHooks();
@@ -916,5 +1143,15 @@
     rewriteSvgIds,
     enhanceDrawing,
     retightenAllMathFOs,
+    parseTimeMs,
+    isReducedMotion,
+    prepMotionIn,
+    syncDrawIn,
+    onNextFrame,
+    getMotionTargets,
+    replayMotion,
+    clearMotionReset,
+    applyDrawMotion,
+    maxMotionEndMs,
   };
 })();
