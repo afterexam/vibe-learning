@@ -722,8 +722,8 @@ test('Browser E2E: home.html and template.html upload 10 images with K=4 pool, o
       // Wait for connectLocal() to finish initializing S.sample
       const connDeadline = Date.now() + 5000;
       while (Date.now() < connDeadline) {
-        const note = document.getElementById('ask-note');
-        if (!note || !note.textContent.includes('正在连接本机服务')) break;
+        // 连上以后输入框才能用。没等到就选图，页面只会提示稍等，一张也不收
+        if (!document.getElementById('ask-input').disabled) break;
         await new Promise((r) => setTimeout(r, 30));
       }
       const origFetch = window.fetch.bind(window);
