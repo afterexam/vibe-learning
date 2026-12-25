@@ -1033,21 +1033,31 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   let idSeq = 0;
   function fixDrawings(root) {
     if (!VLS) return;
+    const items = [];
     root.querySelectorAll('.dw > svg').forEach((svg) => {
       if (svg.dataset.fixed) return;
       const fig = svg.closest('.view-fig');
       const cap = fig && fig.querySelector('.vt');
       const label = (fig && fig.getAttribute('aria-label')) || (cap && cap.textContent) || '示意图';
       const seq = ++idSeq;
-      VLS.enhanceDrawing(svg, {
-        label,
-        idPrefix: 'd' + seq + '-',
-        titleIdPrefix: 'd' + seq + '-title-',
-        enforceMinWidth: true,
-        isStepLayer: !!svg.closest('.st.layer'),
+      items.push({
+        svg,
+        options: {
+          label,
+          idPrefix: 'd' + seq + '-',
+          titleIdPrefix: 'd' + seq + '-title-',
+          enforceMinWidth: true,
+          isStepLayer: !!svg.closest('.st.layer'),
+        },
       });
-      syncSmilMotion(svg);
     });
+    if (!items.length) return;
+    if (typeof VLS.enhanceDrawingsBatch === 'function') {
+      VLS.enhanceDrawingsBatch(items);
+    } else {
+      for (const it of items) VLS.enhanceDrawing(it.svg, it.options);
+    }
+    for (const it of items) syncSmilMotion(it.svg);
   }
   // 课程的截图在项目的 media/ 里，只认这个目录里的相对地址
   const mediaSrc = (src) => (/^media\/[^/]+$/.test(String(src)) ? 'media/' + encodeURIComponent(String(src).slice(6)) : '');
@@ -3566,18 +3576,26 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     });
     const stepSvgs = [...st.querySelectorAll('.st-pic .dw > svg, .st-frame.on .dw > svg')];
     const settleStepSvgs = () => {
-      if (VLS) {
-        stepSvgs.forEach((svg) => VLS.tightenMathFOs(svg));
-        stepSvgs.forEach((svg) => VLS.resetTextNudges(svg));
+      if (VLS && stepSvgs.length) {
+        if (typeof VLS.tightenMathFOsBatch === 'function') VLS.tightenMathFOsBatch(stepSvgs);
+        else stepSvgs.forEach((svg) => VLS.tightenMathFOs(svg));
+        if (typeof VLS.resetTextNudgesBatch === 'function') VLS.resetTextNudgesBatch(stepSvgs);
+        else stepSvgs.forEach((svg) => VLS.resetTextNudges(svg));
       }
       hideCoveredSteps(st, k);
       hideCoveredSays(st, k);
-      if (VLS) {
-        stepSvgs.forEach((svg) => {
-          VLS.resolveTextCollisions(svg);
-          VLS.fitSvgViewBox(svg);
-          VLS.enforceSvgMinWidth(svg);
-        });
+      if (VLS && stepSvgs.length) {
+        if (typeof VLS.resolveTextCollisionsBatch === 'function') {
+          VLS.resolveTextCollisionsBatch(stepSvgs, { skipTighten: true });
+          VLS.fitSvgViewBoxBatch(stepSvgs, { skipTighten: true });
+          VLS.enforceSvgMinWidthBatch(stepSvgs);
+        } else {
+          stepSvgs.forEach((svg) => {
+            VLS.resolveTextCollisions(svg);
+            VLS.fitSvgViewBox(svg);
+            VLS.enforceSvgMinWidth(svg);
+          });
+        }
       }
     };
     settleStepSvgs();
