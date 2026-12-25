@@ -100,6 +100,19 @@ export const QUALITY_GATES = Object.freeze([
   'svg_highlight_contrast',
 ]);
 
+export const QUALITY_GATE_HINTS = Object.freeze({
+  json_format: '确保至少包含有效的 text 或 view JSON 对象。',
+  view_required: '补充至少一个合法的 view 块（如 kind: "draw" 或 "steps"），不要退回纯文字回答。',
+  view_schema: '检查 view 块的 kind 与对应必填字段（仅 draw/steps 支持 svg 字段）。',
+  svg_root_and_viewbox: '补齐完整的 <svg viewBox="0 0 W H">…</svg>（width 与 height 须大于 0）。',
+  svg_size_limit: '精简 SVG 体积至 30KB 以内。',
+  svg_balanced_tags: '补齐所有未闭合或错配的 SVG 标签（例如 <g>…</g>）。',
+  svg_forbidden_tags: '移除禁用标签（如 <style>/<script>/<foreignObject>/<image>/<a>/<iframe>/<use>）、外部引用与 on* 事件属性。',
+  svg_step_parity: '确保 steps 至少有 2 步，且每步的 svg 或 data-step/data-say 页码与 steps 长度一致。',
+  svg_text_density: '精简图内 <text> 标签字数，避免纯文字矩形卡片网格，并补充连线/箭头或非矩形图元等结构编码。',
+  svg_highlight_contrast: '高亮底色与文字前景色必须严格配对：在 fill:var(--marker) 图形内写文字必须显式声明 style="fill:var(--marker-ink)"，在 fill:var(--accent) 图形内写文字必须显式声明 style="fill:var(--accent-ink)"，不要省略 fill、使用硬编码颜色或其他语义令牌。',
+});
+
 const SVG_QUALITY_GATES = Object.freeze(
   QUALITY_GATES.filter((g) => g.startsWith('svg_')),
 );
@@ -446,6 +459,388 @@ function parsePolygonGeometry(attrs, offset) {
   return { points, minX, minY, maxX, maxY };
 }
 
+const PATH_CURVE_SEGMENTS = 8;
+const MAX_PATH_POINTS = 512;
+const MAX_PATH_COMMANDS = 2048;
+
+function sampleCubicBezier(x0, y0, x1, y1, x2, y2, x3, y3, steps, emit) {
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const mt = 1 - t;
+    const x = mt * mt * mt * x0 + 3 * mt * mt * t * x1 + 3 * mt * t * t * x2 + t * t * t * x3;
+    const y = mt * mt * mt * y0 + 3 * mt * mt * t * y1 + 3 * mt * t * t * y2 + t * t * t * y3;
+    emit(x, y);
+  }
+}
+
+function sampleQuadBezier(x0, y0, x1, y1, x2, y2, steps, emit) {
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const mt = 1 - t;
+    const x = mt * mt * x0 + 2 * mt * t * x1 + t * t * x2;
+    const y = mt * mt * y0 + 2 * mt * t * y1 + t * t * y2;
+    emit(x, y);
+  }
+}
+
+function sampleEllipticalArc(x1, y1, rxIn, ryIn, phiDeg, largeArc, sweep, x2, y2, steps, emit) {
+  let rx = Math.abs(rxIn);
+  let ry = Math.abs(ryIn);
+  if (rx < 1e-9 || ry < 1e-9 || (Math.abs(x1 - x2) < 1e-9 && Math.abs(y1 - y2) < 1e-9)) {
+    emit(x2, y2);
+    return;
+  }
+  const phi = (phiDeg * Math.PI) / 180;
+  const cosPhi = Math.cos(phi);
+  const sinPhi = Math.sin(phi);
+  const dx2 = (x1 - x2) / 2;
+  const dy2 = (y1 - y2) / 2;
+  const x1p = cosPhi * dx2 + sinPhi * dy2;
+  const y1p = -sinPhi * dx2 + cosPhi * dy2;
+
+  const lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+  if (lambda > 1) {
+    const scale = Math.sqrt(lambda);
+    rx *= scale;
+    ry *= scale;
+  }
+
+  const rx2 = rx * rx;
+  const ry2 = ry * ry;
+  const x1p2 = x1p * x1p;
+  const y1p2 = y1p * y1p;
+  const num = Math.max(0, rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2);
+  const den = rx2 * y1p2 + ry2 * x1p2;
+  const coef = (largeArc === sweep ? -1 : 1) * (den > 0 ? Math.sqrt(num / den) : 0);
+  const cxp = coef * ((rx * y1p) / ry);
+  const cyp = coef * (-(ry * x1p) / rx);
+
+  const cx = cosPhi * cxp - sinPhi * cyp + (x1 + x2) / 2;
+  const cy = sinPhi * cxp + cosPhi * cyp + (y1 + y2) / 2;
+
+  const angleBetween = (ux, uy, vx, vy) => {
+    const dot = ux * vx + uy * vy;
+    const len = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+    if (len === 0) return 0;
+    const cos = Math.min(1, Math.max(-1, dot / len));
+    const sign = ux * vy - uy * vx < 0 ? -1 : 1;
+    return sign * Math.acos(cos);
+  };
+
+  const vx1 = (x1p - cxp) / rx;
+  const vy1 = (y1p - cyp) / ry;
+  const vx2 = (-x1p - cxp) / rx;
+  const vy2 = (-y1p - cyp) / ry;
+
+  const theta1 = angleBetween(1, 0, vx1, vy1);
+  let dTheta = angleBetween(vx1, vy1, vx2, vy2);
+  if (!sweep && dTheta > 0) dTheta -= 2 * Math.PI;
+  else if (sweep && dTheta < 0) dTheta += 2 * Math.PI;
+
+  for (let i = 1; i <= steps; i++) {
+    const angle = theta1 + (dTheta * i) / steps;
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    const x = cosPhi * (rx * cosA) - sinPhi * (ry * sinA) + cx;
+    const y = sinPhi * (rx * cosA) + cosPhi * (ry * sinA) + cy;
+    emit(x, y);
+  }
+}
+
+// 解析闭合 <path> 的 d 属性为多边形子路径轮廓与包围盒（曲线采样式、受点数上限保护）
+function parsePathGeometry(attrs, offset) {
+  const m = /\bd\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+  if (!m) return null;
+  const d = m[1] ?? m[2] ?? '';
+  if (!d.trim()) return null;
+
+  const own = parseTranslateOffset(attrs);
+  const dx = offset.dx + own.dx;
+  const dy = offset.dy + own.dy;
+
+  const len = d.length;
+  let pos = 0;
+  const skipSep = () => {
+    while (pos < len) {
+      const ch = d[pos];
+      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === ',') pos++;
+      else break;
+    }
+  };
+  const readNumber = () => {
+    skipSep();
+    if (pos >= len) return null;
+    const start = pos;
+    if (d[pos] === '+' || d[pos] === '-') pos++;
+    let hasDigits = false;
+    while (pos < len && d[pos] >= '0' && d[pos] <= '9') { hasDigits = true; pos++; }
+    if (pos < len && d[pos] === '.') {
+      pos++;
+      while (pos < len && d[pos] >= '0' && d[pos] <= '9') { hasDigits = true; pos++; }
+    }
+    if (!hasDigits) { pos = start; return null; }
+    if (pos < len && (d[pos] === 'e' || d[pos] === 'E')) {
+      const expStart = pos;
+      pos++;
+      if (pos < len && (d[pos] === '+' || d[pos] === '-')) pos++;
+      let hasExp = false;
+      while (pos < len && d[pos] >= '0' && d[pos] <= '9') { hasExp = true; pos++; }
+      if (!hasExp) pos = expStart;
+    }
+    const val = Number(d.slice(start, pos));
+    return Number.isFinite(val) ? val : null;
+  };
+  const readFlag = () => {
+    skipSep();
+    if (pos >= len) return null;
+    const ch = d[pos];
+    if (ch === '0' || ch === '1') { pos++; return ch === '1' ? 1 : 0; }
+    return null;
+  };
+
+  const subpaths = [];
+  let totalPoints = 0;
+  let curPts = [];
+  let inSubpath = false;
+  let curX = 0;
+  let curY = 0;
+  let startX = 0;
+  let startY = 0;
+  let lastCtrlX = 0;
+  let lastCtrlY = 0;
+  let lastCmd = '';
+  let cmdCount = 0;
+
+  const pushPoint = (px, py) => {
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return;
+    if (totalPoints >= MAX_PATH_POINTS) return;
+    const tx = px + dx;
+    const ty = py + dy;
+    const prev = curPts[curPts.length - 1];
+    if (prev && Math.abs(prev.x - tx) < 1e-6 && Math.abs(prev.y - ty) < 1e-6) return;
+    curPts.push({ x: tx, y: ty });
+    totalPoints++;
+  };
+
+  const finalizeSubpath = (explicitClose) => {
+    if (!inSubpath) return;
+    inSubpath = false;
+    const implicitlyClosed = curPts.length >= 3 && Math.hypot(curX - startX, curY - startY) <= 1e-3;
+    if (!explicitClose && !implicitlyClosed) {
+      curPts = [];
+      return;
+    }
+    const pts = curPts;
+    curPts = [];
+    if (pts.length >= 2) {
+      const first = pts[0];
+      const last = pts[pts.length - 1];
+      if (Math.abs(first.x - last.x) < 1e-6 && Math.abs(first.y - last.y) < 1e-6) {
+        pts.pop();
+      }
+    }
+    if (pts.length < 3) return;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let area2 = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      if (a.x < minX) minX = a.x;
+      if (a.y < minY) minY = a.y;
+      if (a.x > maxX) maxX = a.x;
+      if (a.y > maxY) maxY = a.y;
+      area2 += a.x * b.y - b.x * a.y;
+    }
+    if (Math.abs(area2) <= 1e-3) return;
+    subpaths.push({ points: pts, minX, minY, maxX, maxY });
+  };
+
+  const ensureSubpath = () => {
+    if (!inSubpath) {
+      inSubpath = true;
+      startX = curX;
+      startY = curY;
+      curPts = [];
+      pushPoint(curX, curY);
+    }
+  };
+
+  const curveSteps = () => (totalPoints + PATH_CURVE_SEGMENTS <= MAX_PATH_POINTS ? PATH_CURVE_SEGMENTS : 1);
+
+  let activeCmd = '';
+  while (pos < len && cmdCount < MAX_PATH_COMMANDS) {
+    skipSep();
+    if (pos >= len) break;
+    const ch = d[pos];
+    if (/[A-Za-z]/.test(ch)) {
+      activeCmd = ch;
+      pos++;
+    } else if (!activeCmd) {
+      break;
+    }
+    cmdCount++;
+
+    const upper = activeCmd.toUpperCase();
+    const rel = activeCmd !== upper;
+
+    if (upper === 'Z') {
+      if (inSubpath) {
+        curX = startX;
+        curY = startY;
+        finalizeSubpath(true);
+      }
+      lastCmd = activeCmd;
+      activeCmd = '';
+      continue;
+    }
+
+    if (upper === 'M') {
+      const x = readNumber();
+      const y = readNumber();
+      if (x == null || y == null) break;
+      finalizeSubpath(false);
+      curX = rel ? curX + x : x;
+      curY = rel ? curY + y : y;
+      startX = curX;
+      startY = curY;
+      inSubpath = true;
+      curPts = [];
+      pushPoint(curX, curY);
+      lastCmd = activeCmd;
+      activeCmd = rel ? 'l' : 'L';
+      continue;
+    }
+
+    ensureSubpath();
+
+    if (upper === 'L') {
+      const x = readNumber();
+      const y = readNumber();
+      if (x == null || y == null) break;
+      curX = rel ? curX + x : x;
+      curY = rel ? curY + y : y;
+      pushPoint(curX, curY);
+      lastCmd = activeCmd;
+    } else if (upper === 'H') {
+      const x = readNumber();
+      if (x == null) break;
+      curX = rel ? curX + x : x;
+      pushPoint(curX, curY);
+      lastCmd = activeCmd;
+    } else if (upper === 'V') {
+      const y = readNumber();
+      if (y == null) break;
+      curY = rel ? curY + y : y;
+      pushPoint(curX, curY);
+      lastCmd = activeCmd;
+    } else if (upper === 'C') {
+      const x1 = readNumber();
+      const y1 = readNumber();
+      const x2 = readNumber();
+      const y2 = readNumber();
+      const x = readNumber();
+      const y = readNumber();
+      if (x1 == null || y1 == null || x2 == null || y2 == null || x == null || y == null) break;
+      const ax1 = rel ? curX + x1 : x1;
+      const ay1 = rel ? curY + y1 : y1;
+      const ax2 = rel ? curX + x2 : x2;
+      const ay2 = rel ? curY + y2 : y2;
+      const ax = rel ? curX + x : x;
+      const ay = rel ? curY + y : y;
+      sampleCubicBezier(curX, curY, ax1, ay1, ax2, ay2, ax, ay, curveSteps(), pushPoint);
+      lastCtrlX = ax2;
+      lastCtrlY = ay2;
+      curX = ax;
+      curY = ay;
+      lastCmd = activeCmd;
+    } else if (upper === 'S') {
+      const x2 = readNumber();
+      const y2 = readNumber();
+      const x = readNumber();
+      const y = readNumber();
+      if (x2 == null || y2 == null || x == null || y == null) break;
+      const prevUpper = lastCmd.toUpperCase();
+      const ax1 = (prevUpper === 'C' || prevUpper === 'S') ? 2 * curX - lastCtrlX : curX;
+      const ay1 = (prevUpper === 'C' || prevUpper === 'S') ? 2 * curY - lastCtrlY : curY;
+      const ax2 = rel ? curX + x2 : x2;
+      const ay2 = rel ? curY + y2 : y2;
+      const ax = rel ? curX + x : x;
+      const ay = rel ? curY + y : y;
+      sampleCubicBezier(curX, curY, ax1, ay1, ax2, ay2, ax, ay, curveSteps(), pushPoint);
+      lastCtrlX = ax2;
+      lastCtrlY = ay2;
+      curX = ax;
+      curY = ay;
+      lastCmd = activeCmd;
+    } else if (upper === 'Q') {
+      const x1 = readNumber();
+      const y1 = readNumber();
+      const x = readNumber();
+      const y = readNumber();
+      if (x1 == null || y1 == null || x == null || y == null) break;
+      const ax1 = rel ? curX + x1 : x1;
+      const ay1 = rel ? curY + y1 : y1;
+      const ax = rel ? curX + x : x;
+      const ay = rel ? curY + y : y;
+      sampleQuadBezier(curX, curY, ax1, ay1, ax, ay, curveSteps(), pushPoint);
+      lastCtrlX = ax1;
+      lastCtrlY = ay1;
+      curX = ax;
+      curY = ay;
+      lastCmd = activeCmd;
+    } else if (upper === 'T') {
+      const x = readNumber();
+      const y = readNumber();
+      if (x == null || y == null) break;
+      const prevUpper = lastCmd.toUpperCase();
+      const ax1 = (prevUpper === 'Q' || prevUpper === 'T') ? 2 * curX - lastCtrlX : curX;
+      const ay1 = (prevUpper === 'Q' || prevUpper === 'T') ? 2 * curY - lastCtrlY : curY;
+      const ax = rel ? curX + x : x;
+      const ay = rel ? curY + y : y;
+      sampleQuadBezier(curX, curY, ax1, ay1, ax, ay, curveSteps(), pushPoint);
+      lastCtrlX = ax1;
+      lastCtrlY = ay1;
+      curX = ax;
+      curY = ay;
+      lastCmd = activeCmd;
+    } else if (upper === 'A') {
+      const rx = readNumber();
+      const ry = readNumber();
+      const rot = readNumber();
+      const largeArc = readFlag();
+      const sweep = readFlag();
+      const x = readNumber();
+      const y = readNumber();
+      if (rx == null || ry == null || rot == null || largeArc == null || sweep == null || x == null || y == null) break;
+      const ax = rel ? curX + x : x;
+      const ay = rel ? curY + y : y;
+      sampleEllipticalArc(curX, curY, rx, ry, rot, largeArc, sweep, ax, ay, curveSteps(), pushPoint);
+      curX = ax;
+      curY = ay;
+      lastCmd = activeCmd;
+    } else {
+      break;
+    }
+  }
+  finalizeSubpath(false);
+
+  if (!subpaths.length) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const sp of subpaths) {
+    if (sp.minX < minX) minX = sp.minX;
+    if (sp.minY < minY) minY = sp.minY;
+    if (sp.maxX > maxX) maxX = sp.maxX;
+    if (sp.maxY > maxY) maxY = sp.maxY;
+  }
+  return { subpaths, minX, minY, maxX, maxY };
+}
+
 function isPointOnSegment(x, y, x1, y1, x2, y2, eps = 1e-6) {
   const cross = (x - x1) * (y2 - y1) - (y - y1) * (x2 - x1);
   if (Math.abs(cross) > eps * Math.max(1, Math.hypot(x2 - x1, y2 - y1))) return false;
@@ -457,7 +852,38 @@ function isPointOnSegment(x, y, x1, y1, x2, y2, eps = 1e-6) {
   );
 }
 
-// 统一几何图形命中测试：支持 rect / circle / ellipse / polygon（射线法）
+function isPointInPolygons(x, y, polygons, fillRule = 'nonzero') {
+  const isEvenOdd = fillRule === 'evenodd';
+  let crossings = 0;
+  let winding = 0;
+  for (const poly of polygons) {
+    if (x < poly.minX || x > poly.maxX || y < poly.minY || y > poly.maxY) continue;
+    const pts = poly.points;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const x1 = pts[j].x;
+      const y1 = pts[j].y;
+      const x2 = pts[i].x;
+      const y2 = pts[i].y;
+      if (isPointOnSegment(x, y, x1, y1, x2, y2)) return true;
+      if (isEvenOdd) {
+        if ((y1 > y) !== (y2 > y) && x < ((x2 - x1) * (y - y1)) / (y2 - y1) + x1) {
+          crossings++;
+        }
+      } else {
+        if (y1 <= y) {
+          if (y2 > y && (x2 - x1) * (y - y1) - (x - x1) * (y2 - y1) > 0) {
+            winding++;
+          }
+        } else if (y2 <= y && (x2 - x1) * (y - y1) - (x - x1) * (y2 - y1) < 0) {
+          winding--;
+        }
+      }
+    }
+  }
+  return isEvenOdd ? (crossings & 1) === 1 : winding !== 0;
+}
+
+// 统一几何图形命中测试：支持 rect / circle / ellipse / polygon / 闭合 path（按 fill-rule 计算 evenodd / nonzero）
 function isPointInShape(x, y, shape) {
   if (shape.type === 'rect') {
     return x >= shape.x && x <= shape.x + shape.width && y >= shape.y && y <= shape.y + shape.height;
@@ -473,19 +899,11 @@ function isPointInShape(x, y, shape) {
     return nx * nx + ny * ny <= 1;
   }
   if (shape.type === 'polygon') {
+    return isPointInPolygons(x, y, [shape], shape.fillRule);
+  }
+  if (shape.type === 'path') {
     if (x < shape.minX || x > shape.maxX || y < shape.minY || y > shape.maxY) return false;
-    const pts = shape.points;
-    let inside = false;
-    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-      const xi = pts[i].x;
-      const yi = pts[i].y;
-      const xj = pts[j].x;
-      const yj = pts[j].y;
-      if (isPointOnSegment(x, y, xi, yi, xj, yj)) return true;
-      const intersect = (yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi;
-      if (intersect) inside = !inside;
-    }
-    return inside;
+    return isPointInPolygons(x, y, shape.subpaths, shape.fillRule);
   }
   return false;
 }
@@ -495,6 +913,7 @@ const SHAPE_TYPE_LABELS = Object.freeze({
   circle: '圆形',
   ellipse: '椭圆',
   polygon: '多边形',
+  path: '路径',
 });
 
 // 整幅画布背景框（覆盖 >= 95% viewBox 宽高）不视作语义层级容器，避免“全画布底框 + 平铺卡片”被误判为嵌套结构
@@ -579,7 +998,6 @@ const HIGHLIGHT_BG_TO_INK = Object.freeze({
   '--marker': '--marker-ink',
   '--accent': '--accent-ink',
 });
-const LOW_CONTRAST_HIGHLIGHT_TEXT_FILLS = new Set(['--ink', '--ink-2', '--ink-3']);
 const MIN_SOLID_FILL_OPACITY = 0.5;
 
 function parseOpacityValue(raw) {
@@ -661,6 +1079,35 @@ function parseFillToken(attrs) {
     }
   }
   return styleFill ?? attrFill;
+}
+
+function normalizeFillRule(raw) {
+  const s = String(raw ?? '').replace(/\s*!important\s*$/i, '').trim().toLowerCase();
+  if (s === 'evenodd' || s === 'nonzero') return s;
+  return null;
+}
+
+// 从标签属性解析 fill-rule（内联 style 优先于 fill-rule 属性）
+function parseFillRule(attrs) {
+  let styleRule = null;
+  let attrRule = null;
+  for (const a of attrs) {
+    if (a.lower === 'style') {
+      for (const decl of String(a.value || '').split(';')) {
+        const colon = decl.indexOf(':');
+        if (colon === -1) continue;
+        const prop = decl.slice(0, colon).trim().toLowerCase();
+        if (prop === 'fill-rule') {
+          const norm = normalizeFillRule(decl.slice(colon + 1));
+          if (norm !== null) styleRule = norm;
+        }
+      }
+    } else if (a.lower === 'fill-rule') {
+      const norm = normalizeFillRule(a.value);
+      if (norm !== null) attrRule = norm;
+    }
+  }
+  return styleRule ?? attrRule;
 }
 
 function parseStepRange(attrs) {
@@ -784,6 +1231,7 @@ export function validateSvgMarkup(svg, opts = {}) {
     const curSayId = parentFrame ? parentFrame.sayId : 0;
     const curOffset = parentFrame ? { dx: parentFrame.dx, dy: parentFrame.dy } : { dx: 0, dy: 0 };
     const curFill = parentFrame ? parentFrame.fill : null;
+    const curFillRule = parentFrame ? parentFrame.fillRule : 'nonzero';
     const curOpacity = parentFrame ? parentFrame.opacity : 1;
     const curFillOpacity = parentFrame ? parentFrame.fillOpacity : 1;
     const curStepStart = parentFrame ? parentFrame.stepStart : 1;
@@ -798,6 +1246,8 @@ export function validateSvgMarkup(svg, opts = {}) {
       const attrs = parseSvgAttributes(tok.attrs);
       const ownFill = parseFillToken(attrs);
       const effectiveFill = ownFill ?? curFill;
+      const ownFillRule = parseFillRule(attrs);
+      const effectiveFillRule = ownFillRule ?? curFillRule;
       const ownOpacity = parseOpacityProps(attrs);
       const effectiveOpacity = curOpacity * (ownOpacity.opacity ?? 1);
       const effectiveFillOpacity = ownOpacity.fillOpacity ?? curFillOpacity;
@@ -872,6 +1322,20 @@ export function validateSvgMarkup(svg, opts = {}) {
         if (CONNECTOR_PRIMITIVE_TAGS.has(tok.lower)) {
           metrics.connectorCount++;
           metrics.primitiveCount++;
+          if (tok.lower === 'path' && isSolidFill) {
+            const geom = parsePathGeometry(tok.attrs, curOffset);
+            if (geom) {
+              solidShapes.push({
+                type: 'path',
+                ...geom,
+                fill: effectiveFill,
+                fillRule: effectiveFillRule,
+                order: ++paintOrder,
+                stepStart: effectiveStepStart,
+                stepEnd: effectiveStepEnd,
+              });
+            }
+          }
         } else if (NON_RECT_SHAPE_TAGS.has(tok.lower)) {
           metrics.nonRectShapeCount++;
           metrics.primitiveCount++;
@@ -884,6 +1348,7 @@ export function validateSvgMarkup(svg, opts = {}) {
               type: tok.lower,
               ...geom,
               fill: effectiveFill,
+              fillRule: effectiveFillRule,
               order: ++paintOrder,
               stepStart: effectiveStepStart,
               stepEnd: effectiveStepEnd,
@@ -941,6 +1406,7 @@ export function validateSvgMarkup(svg, opts = {}) {
           dx: curOffset.dx + ownShift.dx,
           dy: curOffset.dy + ownShift.dy,
           fill: effectiveFill,
+          fillRule: effectiveFillRule,
           opacity: effectiveOpacity,
           fillOpacity: effectiveFillOpacity,
           stepStart: effectiveStepStart,
@@ -1293,13 +1759,17 @@ export function validateSvgMarkup(svg, opts = {}) {
         if (!topShape) continue;
         const expectedInk = HIGHLIGHT_BG_TO_INK[topShape.fill];
         if (!expectedInk) continue;
-        if (seg.fill == null || LOW_CONTRAST_HIGHLIGHT_TEXT_FILLS.has(seg.fill)) {
+        if (seg.fill !== expectedInk) {
           metrics.highlightInkMismatches++;
           const preview = seg.text.slice(0, 20);
-          const actualDesc = seg.fill ? `var(${seg.fill})` : '未指定（默认继承 var(--ink)）';
+          const actualDesc = !seg.fill
+            ? '未指定（默认继承 var(--ink)）'
+            : seg.fill.startsWith('--')
+              ? `var(${seg.fill})`
+              : seg.fill;
           const shapeLabel = SHAPE_TYPE_LABELS[topShape.type] || '图形';
           highlightViolations.push(
-            `${prefix}高亮配色不匹配：文字「${preview}」落在 fill:var(${topShape.fill}) ${shapeLabel}内，但文字颜色为 ${actualDesc}（深色模式下对比度不足），请改用 style="fill:var(${expectedInk})"`,
+            `${prefix}高亮配色不匹配：文字「${preview}」落在 fill:var(${topShape.fill}) ${shapeLabel}内，但文字颜色为 ${actualDesc}（浅色或深色模式下对比度不足），请改用 style="fill:var(${expectedInk})"`,
           );
         }
       }

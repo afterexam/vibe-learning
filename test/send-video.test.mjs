@@ -281,3 +281,91 @@ test('sendVideo supports explicitly allowlisted videoDirs in settings.json and V
   assert.equal(resEnv.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(await resEnv.text(), 'ENV_ALLOWLIST_WEBM');
 });
+
+test('sendCaptions serves explicit and auto-detected .vtt captions, exposes hasCaptions/captionsLang, and rejects unsafe paths with 404', async (t) => {
+  const h = await startHarness(t);
+  const slug = 'captions-course';
+  const projectDir = path.join(h.vlHome, slug);
+  fs.mkdirSync(projectDir, { recursive: true });
+
+  const mp4File = path.join(projectDir, 'lesson1.mp4');
+  fs.writeFileSync(mp4File, 'MP4_DUMMY_BYTES');
+  const vttBody = 'WEBVTT\n\n00:00:00.000 --> 00:00:03.000\n你好，欢迎来到本节课程。\n';
+
+  function writeTopic(extraCourse = {}) {
+    const topic = {
+      schema: 2,
+      slug,
+      title: 'Captions Course',
+      scope: 'test',
+      learner: 'tester',
+      brief: 'test',
+      starters: ['q'],
+      createdAt: '2026-01-01T00:00:00.000Z',
+      course: {
+        id: 'captions-course',
+        name: 'Captions Course',
+        no: 1,
+        total: 1,
+        teacher: 'Tester',
+        duration: '0:03',
+        video: mp4File,
+        ...extraCourse,
+      },
+    };
+    fs.writeFileSync(path.join(projectDir, 'topic.json'), JSON.stringify(topic, null, 2));
+  }
+
+  // 1. No .vtt present -> hasCaptions: false, /captions returns 404
+  writeTopic();
+  const topicNoCap = await (await fetch(`${h.base}/${slug}/api/topic`)).json();
+  assert.equal(topicNoCap.topic.course.hasCaptions, false);
+  assert.equal(topicNoCap.topic.course.captionsLang, 'zh');
+  assert.equal((await fetch(`${h.base}/${slug}/captions`)).status, 404);
+
+  // 2. Auto-detect same-basename .zh.vtt -> hasCaptions: true, 200 text/vtt
+  const zhVtt = path.join(projectDir, 'lesson1.zh.vtt');
+  fs.writeFileSync(zhVtt, vttBody);
+  const topicAutoZh = await (await fetch(`${h.base}/${slug}/api/topic`)).json();
+  assert.equal(topicAutoZh.topic.course.hasCaptions, true);
+  assert.equal(topicAutoZh.topic.course.captionsLang, 'zh');
+  const resAutoZh = await fetch(`${h.base}/${slug}/captions`);
+  assert.equal(resAutoZh.status, 200);
+  assert.equal(resAutoZh.headers.get('content-type'), 'text/vtt; charset=utf-8');
+  assert.equal(resAutoZh.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(await resAutoZh.text(), vttBody);
+
+  // 3. Explicit relative course.captions with custom captionsLang
+  const customVtt = path.join(projectDir, 'subtitles', 'custom.vtt');
+  fs.mkdirSync(path.dirname(customVtt), { recursive: true });
+  const enVttBody = 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nHello world.\n';
+  fs.writeFileSync(customVtt, enVttBody);
+  writeTopic({ captions: path.join('subtitles', 'custom.vtt'), captionsLang: 'en' });
+  const topicExplicit = await (await fetch(`${h.base}/${slug}/api/topic`)).json();
+  assert.equal(topicExplicit.topic.course.hasCaptions, true);
+  assert.equal(topicExplicit.topic.course.captionsLang, 'en');
+  const resExplicit = await fetch(`${h.base}/${slug}/captions`);
+  assert.equal(resExplicit.status, 200);
+  assert.equal(await resExplicit.text(), enVttBody);
+
+  // 4. Security: path traversal outside project dir -> 404 & hasCaptions: false
+  const outsideDir = path.join(h.tmp, 'outside-cap');
+  fs.mkdirSync(outsideDir, { recursive: true });
+  const outsideVtt = path.join(outsideDir, 'secret.vtt');
+  fs.writeFileSync(outsideVtt, 'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nSECRET\n');
+  writeTopic({ captions: outsideVtt });
+  assert.equal((await (await fetch(`${h.base}/${slug}/api/topic`)).json()).topic.course.hasCaptions, false);
+  assert.equal((await fetch(`${h.base}/${slug}/captions`)).status, 404);
+
+  // 5. Security: non-.vtt file inside project dir -> 404
+  const inProjTxt = path.join(projectDir, 'notes.txt');
+  fs.writeFileSync(inProjTxt, 'NOT_VTT');
+  writeTopic({ captions: inProjTxt });
+  assert.equal((await fetch(`${h.base}/${slug}/captions`)).status, 404);
+
+  // 6. Security: symlink escaping outside project dir -> 404
+  const escapeVttLink = path.join(projectDir, 'escape.vtt');
+  fs.symlinkSync(outsideVtt, escapeVttLink);
+  writeTopic({ captions: escapeVttLink });
+  assert.equal((await fetch(`${h.base}/${slug}/captions`)).status, 404);
+});

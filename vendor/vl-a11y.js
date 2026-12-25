@@ -535,6 +535,107 @@
     });
   }
 
+  // ---------- 共享焦点保持工具（WCAG 2.2 SC 2.4.3） ----------
+  const FOCUSABLE_SEL = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+  function escapeCssIdent(val) {
+    const s = String(val);
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+      try { return CSS.escape(s); } catch { /* fallback below */ }
+    }
+    return s.replace(/([^\w-])/g, '\\$1');
+  }
+
+  function escapeAttrVal(val) {
+    return String(val)
+      .replace(/\\/g, '\\\\')
+      .replace(/"/g, '\\"')
+      .replace(/\n/g, '\\a ')
+      .replace(/\r/g, '\\d ');
+  }
+
+  function defaultFocusKey(el) {
+    if (!el || el.nodeType !== 1 || !el.getAttribute) return null;
+    if (el.id) return '#' + escapeCssIdent(el.id);
+    const attrs = ['data-chap', 'data-tidy', 'data-go', 'data-del', 'data-probe'];
+    for (const attr of attrs) {
+      if (el.hasAttribute(attr)) {
+        return '[' + attr + '="' + escapeAttrVal(el.getAttribute(attr)) + '"]';
+      }
+    }
+    if (el.hasAttribute('href')) {
+      const tag = el.tagName ? el.tagName.toLowerCase() : '';
+      return (tag === 'a' ? 'a' : '') + '[href="' + escapeAttrVal(el.getAttribute('href')) + '"]';
+    }
+    return null;
+  }
+
+  function safeQuery(root, sel) {
+    if (!root || !sel || typeof root.querySelector !== 'function') return null;
+    try { return root.querySelector(sel); } catch { return null; }
+  }
+
+  function safeFocus(el, preventScroll) {
+    if (!el || typeof el.focus !== 'function') return false;
+    try {
+      el.focus({ preventScroll: preventScroll !== false });
+      return true;
+    } catch {
+      try {
+        el.focus();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+
+  function preserveFocus(container, fn, keySelector, options) {
+    if (typeof fn !== 'function') return undefined;
+    if (!container || container.nodeType !== 1) return fn();
+    const active = document.activeElement;
+    if (!active || !container.contains(active)) return fn();
+
+    const opts = typeof options === 'string' || typeof options === 'function'
+      ? { fallback: options }
+      : (options || {});
+
+    let key = null;
+    if (typeof keySelector === 'function') {
+      try { key = keySelector(active); } catch { key = null; }
+    }
+    if (!key) key = defaultFocusKey(active);
+
+    let prevIndex = -1;
+    try {
+      const list = [...container.querySelectorAll(FOCUSABLE_SEL)];
+      prevIndex = list.indexOf(active);
+    } catch { /* ignore */ }
+
+    const result = fn();
+
+    let target = key ? safeQuery(container, key) : null;
+    if (!target && opts.fallback) {
+      if (typeof opts.fallback === 'function') {
+        try { target = opts.fallback(container); } catch { target = null; }
+      } else if (typeof opts.fallback === 'string') {
+        target = safeQuery(container, opts.fallback);
+      }
+    }
+    if (!target && prevIndex >= 0) {
+      try {
+        const nextList = [...container.querySelectorAll(FOCUSABLE_SEL)];
+        if (nextList.length) target = nextList[Math.min(prevIndex, nextList.length - 1)];
+      } catch { /* ignore */ }
+    }
+    if (!target && container.isConnected && opts.fallbackToContainer !== false) {
+      if (!container.hasAttribute('tabindex')) container.setAttribute('tabindex', '-1');
+      target = container;
+    }
+    if (target) safeFocus(target, opts.preventScroll !== false);
+    return result;
+  }
+
   window.VLA11y = {
     announce,
     resetAnnounce,
@@ -545,5 +646,6 @@
     bindSkipLinks,
     initMotionControl,
     bindTooltips,
+    preserveFocus,
   };
 })();

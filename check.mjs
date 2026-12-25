@@ -582,13 +582,21 @@ const runner = `<script>
       if (tip && !tip.hidden) out.push({ where: '悬浮提示', kind: '触发图标被移除后提示框还留在屏幕上', detail: tip.textContent || '' });
     },
     () => {
-      // 一步步的图：「下一步」翻到第二张，「上一步」在第一张时藏着
+      // 一步步的图：「下一步」翻到第二张，首尾页用 aria-disabled="true" 且不丢焦点
       const st = sample().querySelector('.st');
       if (!st) { out.push({ where: '一步步的图', kind: '没画出来', detail: '' }); return; }
-      if (!st.querySelector('[data-stmove="-1"]').disabled) out.push({ where: '一步步的图', kind: '在第一步时「上一步」还能点', detail: '' });
-      st.querySelector('[data-stmove="1"]').click();
+      const prevBtn = st.querySelector('[data-stmove="-1"]');
+      const nextBtn = st.querySelector('[data-stmove="1"]');
+      if (prevBtn.getAttribute('aria-disabled') !== 'true') out.push({ where: '一步步的图', kind: '在第一步时「上一步」还能点', detail: '' });
+      prevBtn.focus({ preventScroll: true });
+      prevBtn.click();
+      if ([...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on')) !== 0) out.push({ where: '一步步的图', kind: '在第一步点「上一步」仍触发了翻页', detail: '' });
+      nextBtn.focus({ preventScroll: true });
+      nextBtn.click();
       const on = [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on'));
       if (on !== 1) out.push({ where: '一步步的图', kind: '点「下一步」没翻到第二张', detail: String(on) });
+      if (nextBtn.getAttribute('aria-disabled') !== 'true') out.push({ where: '一步步的图', kind: '在末步时「下一步」未标为不可用', detail: '' });
+      if (!st.contains(document.activeElement)) out.push({ where: '一步步的图', kind: '翻到末步后焦点掉出了步骤条', detail: document.activeElement ? document.activeElement.tagName : 'null' });
       if (!course()) { if (window.__VL_COURSE) out.push({ where: '课程', kind: '这是课程项目，开头那一页却没画成这一集的笔记', detail: '' }); return; }
       // 笔记里有几段（预习、复习，以前做的还有学），页面上就分几段；顶栏只列这几段
       const want = [...new Set((window.__VL_PARTS || []))];

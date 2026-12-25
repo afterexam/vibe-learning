@@ -1,11 +1,12 @@
 # CI 和真模型出图评测
 
-三条 GitHub Actions：
+四条 GitHub Actions：
 
 | 工作流 | 文件 | 什么时候跑 | 要不要密钥 |
 |---|---|---|---|
 | 离线 CI | `.github/workflows/ci.yml` | 每个 PR、合入 main、手动、被发布工作流复用（`workflow_call`） | 不要 |
 | 版本发布 | `.github/workflows/release.yml` | 推送 `v*` 版本标签 | 不要（仅用内置 `GITHUB_TOKEN` 与 OIDC） |
+| 自动合并 Stitch 的 PR | `.github/workflows/stitch-auto-merge.yml` | `ci` 或 `eval-live-visual` 跑完时、每半小时一次、手动（默认只看不合） | 不要 |
 | 真模型出图评测 | `.github/workflows/eval-live-visual.yml` | 手动、每天北京时间 02:30（main）、PR 带 `live-eval` 标签时（加标签和之后每次推送） | 要，放在 environment `live-eval` |
 
 ## 离线 CI 做什么
@@ -105,3 +106,20 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 - PR 评论：找正文带 `<!-- live-visual-eval -->` 的那一条（由 github-actions 机器人发，每次更新同一条）。
 - 运行 Summary：同一份 Markdown 表格。
 - artifact `live-visual-eval`：`eval-out/results.json`（每题的分数、图的种类、视觉门禁结果、实际渲染 SVG 与几何图元数、SVG 解析错误、字重叠/出界与回退提示数、`check.mjs` 运行状态与新问题、页面报错）和截图。
+
+## 自动合并 Stitch 的 PR
+
+`stitch-auto-merge.yml` 会合并同时满足这些条件的 PR，没有人先看：
+
+- 是 Stitch 的应用账号开的（认账号编号，不认标题和分支名），分支在本仓库，要合进 `main`，不是草稿。
+- `test` 和 `eval` 都通过，别的检查也没有失败或没跑完的，和 `main` 没有冲突。`eval` 分数低也算通过，它只拦跑不起来的情况。
+- 没碰工作流、依赖、安装脚本、第三方库、给 AI 的说明，也没碰 `serve.mjs`、`mcp-server.mjs`（登录、文件权限都在里面）。完整名单在工作流的 `SENSITIVE` 里。
+- 没有 `hold` 标签。
+
+一次只合一个，合完在 `main` 上启动 `ci`，过了再合下一个；`main` 的 CI 红了就停下，等人修。工作流自带的 token 合并时不会自己触发 `main` 的 CI，所以要由它启动。
+
+它不检出、不运行 PR 里的代码，只读 GitHub 接口；运行的总是 `main` 上的那份工作流。
+
+- **拦住一个 PR**：贴 `hold` 标签（没有就先建一个）。
+- **整个关掉**：Actions → stitch-auto-merge → 右上角 `…` → Disable workflow。
+- **先看看会合哪些**：Actions → stitch-auto-merge → Run workflow，保持 `dry_run` 勾着。

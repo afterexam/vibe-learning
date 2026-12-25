@@ -288,3 +288,21 @@ main[tabindex="-1"]:focus {
   opacity: 1 !important;
 }
 
+/* ---------- WCAG 2.2 SC 2.4.3 / SC 4.1.2 步骤条边界按钮 aria-disabled 视觉态 ---------- */
+.st-bar [data-stmove][aria-disabled="true"] {
+  opacity: .42;
+  color: var(--ink-3, #667586);
+  border-color: var(--rule, #D5DCE4);
+  background: transparent;
+  cursor: default;
+}
+.st-bar [data-stmove][aria-disabled="true"]:hover {
+  color: var(--ink-3, #667586);
+  border-color: var(--rule, #D5DCE4);
+}
+.st-bar [data-stmove][aria-disabled="true"]:focus-visible {
+  opacity: .88;
+  outline: 2px solid var(--accent, #2E44C6);
+  outline-offset: 2px;
+}
+

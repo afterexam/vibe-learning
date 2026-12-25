@@ -44,10 +44,17 @@
     "id": "python",                   // 课的 id：同一门课的几集写一样的，首页按它收成一张卡片，这门课的页在 /_course/<id>/
     "name": "某门课", "no": 1, "total": 9, "teacher": "谁讲的",
     "duration": "2:02:28",            // 视频多长
-    "video": "/Users/me/Movies/…/01.mp4"  // 视频文件；页面从 <slug>/video 播放，能拖进度条
+    "video": "/Users/me/Movies/…/01.mp4", // 视频文件；页面从 <slug>/video 播放，能拖进度条
+    "captions": "/Users/me/Movies/…/01.vtt", // 可选：WebVTT 字幕文件（.vtt）；不写时自动探测与 video 同目录同基名的 .vtt / .zh.vtt / .zh-CN.vtt / .en.vtt
+    "captionsLang": "zh"              // 可选：字幕语言代码，默认 "zh"；页面从 <slug>/captions 挂载 <track kind="captions">
   }
 }
 ```
+
+课程视频字幕规范（满足 WCAG 2.2 SC 1.2.2）：
+
+- 推荐在视频同目录放置同基名 WebVTT 文件（如 `01.mp4` 对应 `01.vtt` 或 `01.zh.vtt`），或在 `topic.json` 中显式设置 `course.captions`（仅允许项目目录或 `videoDirs` / `VIBE_LEARNING_VIDEO_DIRS` 白名单内的 `.vtt` 文件）。
+- 存量课程若仅有 `.srt` 字幕或尚未生成字幕，可用 `ffmpeg -i 01.srt 01.vtt` 转换，或用 Whisper 等离线转写工具导出 WebVTT（`whisper 01.mp4 --output_format vtt --language zh`）后放入同目录，刷新学习页即可自动挂载；缺失 `.vtt` 文件时播放器不会发起字幕请求，避免 404。
 
 `sources` 里有敏感文件（密钥、密码）时，在 `note` 里写明「只看结构，不写出来」。
 
