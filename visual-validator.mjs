@@ -1114,15 +1114,47 @@ function parseFillRule(attrs) {
 }
 
 function parseStepRange(attrs) {
+  let stepRange = null;
+  let sayStart = null;
   for (const a of attrs) {
-    if (a.lower !== 'data-step') continue;
-    const m = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(String(a.value || ''));
-    if (!m) return null;
-    const start = Number(m[1]);
-    const end = m[2] != null ? Number(m[2]) : Infinity;
-    return [start, end];
+    if (a.lower === 'data-step') {
+      const m = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(String(a.value || ''));
+      if (m) {
+        const start = Number(m[1]);
+        const end = m[2] != null ? Number(m[2]) : Infinity;
+        stepRange = [start, end];
+      }
+    } else if (a.lower === 'data-say') {
+      const m = /^\s*(\d+)\s*$/.exec(String(a.value || ''));
+      if (m) {
+        const n = Number(m[1]);
+        if (n >= 1) sayStart = n;
+      }
+    }
   }
+  if (stepRange && sayStart != null) {
+    return [Math.max(stepRange[0], sayStart), stepRange[1]];
+  }
+  if (stepRange) return stepRange;
+  if (sayStart != null) return [sayStart, Infinity];
   return null;
+}
+
+function subtractStepRange(intervals, cutStart, cutEnd) {
+  const next = [];
+  for (const [start, end] of intervals) {
+    if (cutEnd < start || cutStart > end) {
+      next.push([start, end]);
+      continue;
+    }
+    if (cutStart > start) {
+      next.push([start, cutStart - 1]);
+    }
+    if (cutEnd < end) {
+      next.push([cutEnd + 1, end]);
+    }
+  }
+  return next;
 }
 
 // 校验单张 SVG 的结构、大小、标签平衡、禁用标签、步骤一致性和文字密度
@@ -1219,10 +1251,11 @@ export function validateSvgMarkup(svg, opts = {}) {
     const plain = rawSlice.replace(/\s+/g, ' ').trim();
     if (!plain) return;
     const spanFrame = activeText.spanStack[activeText.spanStack.length - 1];
+    const inTextPath = activeText.textPathDepth > 0;
     activeText.segments.push({
       text: plain,
-      x: activeText.curX,
-      y: activeText.curY,
+      x: inTextPath ? null : activeText.curX,
+      y: inTextPath ? null : activeText.curY,
       fill: spanFrame ? spanFrame.fill : activeText.fill,
       stepStart: spanFrame ? spanFrame.stepStart : activeText.stepStart,
       stepEnd: spanFrame ? spanFrame.stepEnd : activeText.stepEnd,
@@ -1424,16 +1457,14 @@ export function validateSvgMarkup(svg, opts = {}) {
         });
         if (curDefsDepth === 0 && tok.lower === 'text' && !activeText) {
           const textFontSize = parseFontSize(tok.attrs, 14);
-          const rawX = parseSvgNumberAttr(tok.attrs, 'x', null, metrics.viewBox?.width, textFontSize);
-          const rawY = parseSvgNumberAttr(tok.attrs, 'y', null, metrics.viewBox?.height, textFontSize);
+          const rawX = parseSvgNumberAttr(tok.attrs, 'x', 0, metrics.viewBox?.width, textFontSize);
+          const rawY = parseSvgNumberAttr(tok.attrs, 'y', 0, metrics.viewBox?.height, textFontSize);
           const rawDx = parseSvgNumberAttr(tok.attrs, 'dx', null, metrics.viewBox?.width, textFontSize);
           const rawDy = parseSvgNumberAttr(tok.attrs, 'dy', null, metrics.viewBox?.height, textFontSize);
           const offsetDx = curOffset.dx + ownShift.dx;
           const offsetDy = curOffset.dy + ownShift.dy;
-          let initX = rawX != null ? rawX + offsetDx : null;
-          let initY = rawY != null ? rawY + offsetDy : null;
-          if (rawDx != null && initX != null) initX += rawDx;
-          if (rawDy != null && initY != null) initY += rawDy;
+          const initX = rawX + offsetDx + (rawDx ?? 0);
+          const initY = rawY + offsetDy + (rawDy ?? 0);
           activeText = {
             contentStart: tok.end,
             cursorPos: tok.end,
@@ -1450,6 +1481,7 @@ export function validateSvgMarkup(svg, opts = {}) {
             stepStart: effectiveStepStart,
             stepEnd: effectiveStepEnd,
             ignoredDepth: 0,
+            textPathDepth: 0,
             spanStack: [{
               fill: effectiveFill,
               stepStart: effectiveStepStart,
@@ -1479,6 +1511,8 @@ export function validateSvgMarkup(svg, opts = {}) {
               stepEnd: effectiveStepEnd,
               fontSize: spanFontSize,
             });
+          } else if (tok.lower === 'textpath') {
+            activeText.textPathDepth++;
           } else if (TEXT_NON_RENDER_TAGS.has(tok.lower)) {
             activeText.ignoredDepth++;
           }
@@ -1505,6 +1539,8 @@ export function validateSvgMarkup(svg, opts = {}) {
         flushActiveTextSegment(tok.start);
         if (tok.lower === 'tspan' && activeText.spanStack.length > 1) {
           activeText.spanStack.pop();
+        } else if (tok.lower === 'textpath' && activeText.textPathDepth > 0) {
+          activeText.textPathDepth--;
         } else if (TEXT_NON_RENDER_TAGS.has(tok.lower) && activeText.ignoredDepth > 0) {
           activeText.ignoredDepth--;
         }
@@ -1754,33 +1790,31 @@ export function validateSvgMarkup(svg, opts = {}) {
             stepEnd: entry.stepEnd,
           }];
       for (const seg of segments) {
-        if (seg.x == null || seg.y == null || !seg.text) continue;
-        // 找文字下方最近一层（绘制顺序最靠后）的实心图形，避免无填充描边框或嵌套普通子图形误报
-        let topShape = null;
-        for (let i = solidShapes.length - 1; i >= 0; i--) {
+        if (seg.x == null || seg.y == null || !seg.text || seg.stepStart > seg.stepEnd) continue;
+        // 按绘制逆序逐段扣除已覆盖步序区间，精确判定文字在各可见步骤下方的顶层实心图形
+        let uncovered = [[seg.stepStart, seg.stepEnd]];
+        for (let i = solidShapes.length - 1; i >= 0 && uncovered.length > 0; i--) {
           const shape = solidShapes[i];
           if (shape.order >= entry.order) continue;
-          if (shape.stepStart > seg.stepEnd || seg.stepStart > shape.stepEnd) continue;
-          if (isPointInShape(seg.x, seg.y, shape)) {
-            topShape = shape;
+          if (shape.stepStart > shape.stepEnd) continue;
+          if (!uncovered.some(([uStart, uEnd]) => shape.stepStart <= uEnd && uStart <= shape.stepEnd)) continue;
+          if (!isPointInShape(seg.x, seg.y, shape)) continue;
+          const expectedInk = HIGHLIGHT_BG_TO_INK[shape.fill];
+          if (expectedInk && seg.fill !== expectedInk) {
+            metrics.highlightInkMismatches++;
+            const preview = seg.text.slice(0, 20);
+            const actualDesc = !seg.fill
+              ? '未指定（默认继承 var(--ink)）'
+              : seg.fill.startsWith('--')
+                ? `var(${seg.fill})`
+                : seg.fill;
+            const shapeLabel = SHAPE_TYPE_LABELS[shape.type] || '图形';
+            highlightViolations.push(
+              `${prefix}高亮配色不匹配：文字「${preview}」落在 fill:var(${shape.fill}) ${shapeLabel}内，但文字颜色为 ${actualDesc}（浅色或深色模式下对比度不足），请改用 style="fill:var(${expectedInk})"`,
+            );
             break;
           }
-        }
-        if (!topShape) continue;
-        const expectedInk = HIGHLIGHT_BG_TO_INK[topShape.fill];
-        if (!expectedInk) continue;
-        if (seg.fill !== expectedInk) {
-          metrics.highlightInkMismatches++;
-          const preview = seg.text.slice(0, 20);
-          const actualDesc = !seg.fill
-            ? '未指定（默认继承 var(--ink)）'
-            : seg.fill.startsWith('--')
-              ? `var(${seg.fill})`
-              : seg.fill;
-          const shapeLabel = SHAPE_TYPE_LABELS[topShape.type] || '图形';
-          highlightViolations.push(
-            `${prefix}高亮配色不匹配：文字「${preview}」落在 fill:var(${topShape.fill}) ${shapeLabel}内，但文字颜色为 ${actualDesc}（浅色或深色模式下对比度不足），请改用 style="fill:var(${expectedInk})"`,
-          );
+          uncovered = subtractStepRange(uncovered, shape.stepStart, shape.stepEnd);
         }
       }
     }
