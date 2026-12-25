@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 import { repairAnswer, scanAnswer, buildBlockRepairPrompt, buildMissingViewPrompt, inferExpectedBlockType } from '../answer-repair.mjs';
 import { validateAnswer, telemetryFilePath } from '../visual-validator.mjs';
+import { resolveThreadRepairContext } from '../serve.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVE = path.join(REPO, 'serve.mjs');
@@ -455,4 +456,191 @@ test('api/ask: truncated view block cannot silently downgrade to text or unknown
   assert.equal(tel[0].ok, false);
   assert.equal(tel[0].repairedBlocks, 0);
   assert.equal(tel[0].droppedBlocks, 1);
+});
+
+test('repairAnswer (card: true): repairs steps/oversized draw, warns without repair on 300x210, and keeps renderable diagrams (dropped=0) when repair always fails', async () => {
+  const cardDrawSvg =
+    "<svg viewBox='0 0 300 180'>" +
+    "<rect x='16' y='45' width='90' height='60' rx='8' style='fill:var(--accent-soft);stroke:var(--accent)'/>" +
+    "<text x='61' y='80' text-anchor='middle' font-size='14'>cwnd</text>" +
+    "<line x1='106' y1='75' x2='184' y2='75' style='stroke:var(--accent);stroke-width:2'/>" +
+    "<circle cx='220' cy='75' r='26' style='fill:var(--sheet);stroke:var(--ink-3)'/>" +
+    "<text x='220' y='80' text-anchor='middle' font-size='14'>发送</text>" +
+    '</svg>';
+  const cardDrawView = { t: 'view', kind: 'draw', title: 'cwnd 窄卡图', alt: '300x180 小图', svg: cardDrawSvg };
+  const softTallView = { t: 'view', kind: 'draw', title: '稍高窄卡图', alt: '300x210', svg: cardDrawSvg.replace('0 0 300 180', '0 0 300 210') };
+  const oversizedDrawView = { t: 'view', kind: 'draw', title: '超宽图', alt: '360x220', svg: cardDrawSvg.replace('0 0 300 180', '0 0 360 220') };
+  const wideDrawView = { t: 'view', kind: 'draw', title: '宽页图', alt: '720x240', svg: cardDrawSvg.replace('0 0 300 180', '0 0 720 240') };
+  const wideStepsView = {
+    t: 'view',
+    kind: 'steps',
+    title: '宽页翻页图',
+    alt: '两步翻页图',
+    steps: [{ md: '第一步' }, { md: '第二步' }],
+    svg: "<svg viewBox='0 0 720 340'><rect x='30' y='60' width='200' height='80'/><text x='130' y='106'>A</text><line data-step='2' x1='230' y1='100' x2='460' y2='100'/><circle data-step='2' cx='500' cy='100' r='30'/><text data-step='2' x='500' y='106'>B</text></svg>",
+  };
+
+  // 1. 初始 steps 图在 card: true 下触发修图；第 1 次返回超宽 draw 被拒，第 2 次返回 300x180 draw 修好
+  const prompts = [];
+  const rOk = await repairAnswer({
+    text: L(TEXT1, wideStepsView),
+    question: 'cwnd 是什么？',
+    context: { card: true },
+    run: async (p) => {
+      prompts.push(p);
+      return { text: JSON.stringify(prompts.length === 1 ? oversizedDrawView : cardDrawView) };
+    },
+  });
+  assert.equal(rOk.calls, 2);
+  assert.equal(rOk.repaired, 1);
+  assert.equal(rOk.dropped, 0);
+  assert.equal(rOk.bestEffort, 0);
+  assert.equal(rOk.validation.ok, true, rOk.validation.errors.join('; '));
+  assert.ok(prompts[0].includes('steps'), 'first prompt reports steps rejection');
+  assert.ok(prompts[1].includes('360×220'), 'second prompt reports oversized viewBox rejection');
+  assert.deepEqual(scanAnswer(rOk.text).slots.map((s) => s.obj), [TEXT1, cardDrawView]);
+
+  // 2. card: true 且修图一直失败时：300x210（仅 warning 不调模型）、720x240 和 steps 三种图都保留，dropped 为 0
+  const rSoft = await repairAnswer({
+    text: L(TEXT1, softTallView),
+    question: 'cwnd 是什么？',
+    context: { card: true },
+    run: async () => ({ error: 'upstream_error', text: '' }),
+  });
+  assert.equal(rSoft.calls, 0, '300x210 should not trigger repair calls');
+  assert.equal(rSoft.dropped, 0, '300x210 must not be dropped');
+  assert.equal(rSoft.bestEffort, 0);
+  assert.equal(rSoft.validation.ok, true);
+  assert.ok(rSoft.validation.warnings.some((w) => w.includes('300×210')), rSoft.validation.warnings.join('; '));
+  assert.deepEqual(scanAnswer(rSoft.text).slots.map((s) => s.obj), [TEXT1, softTallView]);
+
+  for (const view of [wideDrawView, wideStepsView]) {
+    const rKeep = await repairAnswer({
+      text: L(TEXT1, view),
+      question: 'cwnd 是什么？',
+      context: { card: true },
+      run: async () => ({ text: '对不起，修不好' }),
+    });
+    assert.equal(rKeep.calls, 2, `${view.title} should attempt repair twice`);
+    assert.equal(rKeep.repaired, 0);
+    assert.equal(rKeep.bestEffort, 1, `${view.title} should be kept as bestEffort when repair fails`);
+    assert.equal(rKeep.dropped, 0, `${view.title} must not be dropped when repair fails`);
+    assert.equal(rKeep.validation.ok, false);
+    assert.deepEqual(scanAnswer(rKeep.text).slots.map((s) => s.obj), [TEXT1, view]);
+  }
+
+  // 3. 真正画不出来的坏图（缺 viewBox / 标签未闭合）在 card: true 下仍会被丢弃
+  const rBroken = await repairAnswer({
+    text: L(TEXT1, BROKEN_VIEW),
+    question: 'cwnd 是什么？',
+    context: { card: true },
+    run: async () => ({ text: JSON.stringify(BROKEN_VIEW) }),
+  });
+  assert.equal(rBroken.calls, 2);
+  assert.equal(rBroken.dropped, 1);
+  assert.equal(rBroken.bestEffort, 0);
+  assert.deepEqual(scanAnswer(rBroken.text).slots.map((s) => s.obj), [TEXT1]);
+});
+
+test('resolveThreadRepairContext recovers earliest thread anchor/retell and skips corrupt JSON safely', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-thread-ctx-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const qaDir = path.join(tmp, 'data', 'qa');
+  fs.mkdirSync(qaDir, { recursive: true });
+  fs.writeFileSync(path.join(qaDir, 'corrupt.json'), '{bad json');
+  fs.writeFileSync(path.join(qaDir, 'q-other.json'), JSON.stringify({ id: 'q-other', thread: 'th-other', at: '2026-01-01T01:00:00Z', anchor: { qa: 'q0', start: 0, end: 3, text: '无关锚点' } }));
+  fs.writeFileSync(path.join(qaDir, 'q-later.json'), JSON.stringify({ id: 'q-later', thread: 'th-1', at: '2026-01-01T02:00:00Z', anchor: { qa: 'q0', start: 0, end: 4, text: '较晚锚点' } }));
+  fs.writeFileSync(path.join(qaDir, 'q-first.json'), JSON.stringify({ id: 'q-first', thread: 'th-1', at: '2026-01-01T01:00:00Z', anchor: { qa: 'q0', start: 0, end: 4, text: '首条划词锚点' }, retell: { qa: 'q0' } }));
+
+  const ctx = await resolveThreadRepairContext(tmp, { id: 'q-round2', thread: 'th-1', card: true });
+  assert.deepEqual(ctx.anchor, { qa: 'q0', start: 0, end: 4, text: '首条划词锚点' });
+  assert.deepEqual(ctx.retell, { qa: 'q0' });
+
+  // 已有字段优先保留，不覆盖
+  const partial = await resolveThreadRepairContext(tmp, { id: 'q-round2', thread: 'th-1', anchor: { qa: 'q0', start: 1, end: 2, text: '本次锚点' } });
+  assert.equal(partial.anchor.text, '本次锚点');
+  assert.deepEqual(partial.retell, { qa: 'q0' });
+
+  // 无 thread 时返回空
+  const none = await resolveThreadRepairContext(tmp, { id: 'q-no-thread' });
+  assert.deepEqual(none, { anchor: null, retell: null });
+});
+
+test('api/ask: round-2 note card follow-up intercepts 720x340 steps, recovers thread anchor into repair prompt, and does not write anchor onto round-2 QA', async (t) => {
+  const wideStepsView = {
+    t: 'view',
+    kind: 'steps',
+    title: '慢启动翻页图',
+    alt: '两步翻页图',
+    steps: [{ md: '第一步' }, { md: '第二步' }],
+    svg: "<svg viewBox='0 0 720 340'><rect x='30' y='60' width='200' height='80' style='fill:var(--accent-soft);stroke:var(--accent)'/><text x='130' y='106' text-anchor='middle' font-size='16'>发送端</text><line data-step='2' x1='230' y1='100' x2='460' y2='100' style='stroke:var(--accent);stroke-width:2'/><circle data-step='2' cx='500' cy='100' r='30' style='fill:var(--sheet);stroke:var(--ink-3)'/><text data-step='2' x='500' y='106' text-anchor='middle' font-size='16'>接收端</text></svg>",
+  };
+  const validCardView = {
+    t: 'view',
+    kind: 'draw',
+    title: 'cwnd 窄卡图',
+    alt: '300x180 小图',
+    svg: "<svg viewBox='0 0 300 180'><rect x='16' y='45' width='90' height='60' rx='8' style='fill:var(--accent-soft);stroke:var(--accent)'/><text x='61' y='80' text-anchor='middle' font-size='14'>cwnd</text><line x1='106' y1='75' x2='184' y2='75' style='stroke:var(--accent);stroke-width:2'/><circle cx='220' cy='75' r='26' style='fill:var(--sheet);stroke:var(--ink-3)'/><text x='220' y='80' text-anchor='middle' font-size='14'>发送</text></svg>",
+  };
+  const first = L(TEXT1, wideStepsView);
+  const h = await startServer(t, [first, JSON.stringify(validCardView)], { brief: '画面约定：用水管流量比喻 cwnd' });
+
+  // 模拟该备注线程第 1 轮问答已落盘（带 anchor），同时放入一个损坏的 JSON 文件验证容错
+  fs.writeFileSync(path.join(h.topicDir, 'data', 'qa', 'qa-card-r1.json'), JSON.stringify({
+    id: 'qa-card-r1',
+    q: 'cwnd 是什么？',
+    at: 'Thu 2026-01-01 8:00 AM CST (UTC+08:00)',
+    thread: 'th-note-1',
+    card: true,
+    anchor: { qa: 'q0', start: 10, end: 22, text: '拥塞窗口 cwnd' },
+    blocks: [TEXT1, validCardView],
+  }));
+  fs.writeFileSync(path.join(h.topicDir, 'data', 'qa', 'broken-concurrent.json'), '{"id":"partial"');
+
+  // 第 2 轮备注追问：前端清空 S.draft 后不再传 anchor 与 retell
+  const lines = await ask(h, 'qa-card-r2', '那丢包之后会怎样？', {
+    card: true,
+    thread: 'th-note-1',
+  });
+  const end = lines[lines.length - 1];
+  assert.equal(end.done, true);
+  assert.equal(end.repairedBlocks, 1);
+  assert.equal(end.droppedBlocks, 0);
+  assert.equal(validateAnswer(end.text, { card: true }).ok, true);
+
+  const st = h.state();
+  assert.equal(st.calls, 2, '720x340 steps in card mode must trigger repair');
+  const repairPrompt = st.prompts[1];
+  assert.ok(repairPrompt.includes('steps') && repairPrompt.includes('窄卡'), 'repair prompt explains narrow-card steps rejection');
+  assert.ok(repairPrompt.includes('拥塞窗口 cwnd'), 'repair prompt recovers thread anchor from round 1');
+  assert.ok(repairPrompt.includes("viewBox='0 0 300 180'"), 'repair prompt keeps 300x180 card guidance');
+  assert.equal(fs.existsSync(path.join(h.topicDir, 'data', 'qa', 'qa-card-r2.json')), false, 'online ask does not mutate/persist round-2 anchor');
+});
+
+test('api/ask: round-2 retell follow-up recovers thread retell guidance into repair prompt', async (t) => {
+  const first = L(TEXT1, STYLE_VIEW);
+  const h = await startServer(t, [first, JSON.stringify(GOOD_VIEW)]);
+
+  // 模拟复述页第 1 轮已落盘（带 retell）
+  fs.writeFileSync(path.join(h.topicDir, 'data', 'qa', 'qa-retell-r1.json'), JSON.stringify({
+    id: 'qa-retell-r1',
+    q: '我理解的是浏览器发请求后等服务器回包',
+    at: 'Thu 2026-01-01 8:00 AM CST (UTC+08:00)',
+    thread: 'th-retell-1',
+    retell: { qa: 'q0' },
+    blocks: [TEXT1, GOOD_VIEW],
+  }));
+
+  // 第 2 轮二次复述：请求中不再带 retell
+  const lines = await ask(h, 'qa-retell-r2', '我再讲一遍：先 DNS 解析，再建 TCP 连接', {
+    thread: 'th-retell-1',
+  });
+  const end = lines[lines.length - 1];
+  assert.equal(end.done, true);
+  assert.equal(end.repairedBlocks, 1);
+  assert.equal(validateAnswer(end.text).ok, true);
+
+  const st = h.state();
+  assert.equal(st.calls, 2);
+  assert.ok(st.prompts[1].includes('双图模型对比'), 'repair prompt recovers retell guidance from round 1');
 });

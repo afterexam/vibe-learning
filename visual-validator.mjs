@@ -7,6 +7,9 @@ import { VIEW_KINDS, SVG_VIEW_KINDS, WEB_RELATIONS, validateStructuredView } fro
 export { VIEW_KINDS, SVG_VIEW_KINDS, WEB_RELATIONS, validateStructuredView };
 
 export const MAX_SVG_BYTES = 30000;
+export const CARD_MAX_VIEWBOX_WIDTH = 300;
+export const CARD_SOFT_VIEWBOX_HEIGHT = 200; // answer-spec.md：高度尽量不超过 200，201–240 仅记 warning
+export const CARD_MAX_VIEWBOX_HEIGHT = 240;  // 留出余量，超过 240 才报错触发修图
 // 文字量统一按「字」计（countTextUnits）：每个汉字/假名/谚文算 1，每个拉丁词/数字串算 1，标点不计。
 // 与 answer-spec.md 对齐：图内标签是短标签；steps 图「话写在图里」时每页一句短话包在 <g data-say>，不堆段落。
 export const MAX_LABEL_UNITS = 16;          // 单个标签 <text>（不在 data-say 内）上限：短术语/短注，约一行
@@ -1127,6 +1130,7 @@ export function validateSvgMarkup(svg, opts = {}) {
   const {
     where = '',
     steps = null,
+    card = false,
     maxBytes = MAX_SVG_BYTES,
     maxWordsPerText = MAX_LABEL_UNITS,
     maxTotalWords = MAX_LABEL_TOTAL_UNITS,
@@ -1138,6 +1142,7 @@ export function validateSvgMarkup(svg, opts = {}) {
   } = opts;
   const prefix = where ? `${where}：` : '';
   const errors = [];
+  const warnings = [];
   const gates = createGateMap(true, SVG_QUALITY_GATES);
   const metrics = {
     bytes: 0,
@@ -1175,6 +1180,11 @@ export function validateSvgMarkup(svg, opts = {}) {
     if (!vb) {
       gates.svg_root_and_viewbox = false;
       errors.push(`${prefix}svg 缺少合法的 viewBox（需要 4 个数字且宽高大于 0）`);
+    } else if (card === true && (vb.width > CARD_MAX_VIEWBOX_WIDTH || vb.height > CARD_MAX_VIEWBOX_HEIGHT)) {
+      gates.svg_root_and_viewbox = false;
+      errors.push(`${prefix}侧栏备注卡片（300px 窄卡）svg 的 viewBox 尺寸超限（当前 ${vb.width}×${vb.height}，上限宽 ≤ ${CARD_MAX_VIEWBOX_WIDTH}、高 ≤ ${CARD_MAX_VIEWBOX_HEIGHT}，建议高 ≤ ${CARD_SOFT_VIEWBOX_HEIGHT}）`);
+    } else if (card === true && vb.height > CARD_SOFT_VIEWBOX_HEIGHT) {
+      warnings.push(`${prefix}侧栏备注卡片（300px 窄卡）svg 的 viewBox 高度偏高（当前 ${vb.width}×${vb.height}，建议高 ≤ ${CARD_SOFT_VIEWBOX_HEIGHT}、上限 ≤ ${CARD_MAX_VIEWBOX_HEIGHT}）`);
     }
   }
 
@@ -1785,6 +1795,7 @@ export function validateSvgMarkup(svg, opts = {}) {
   return {
     ok: errors.length === 0,
     errors,
+    warnings,
     gates,
     metrics,
   };
@@ -1792,13 +1803,14 @@ export function validateSvgMarkup(svg, opts = {}) {
 
 // 校验单个 view 块
 export function validateViewBlock(b, opts = {}) {
-  const { where = 'view 块' } = opts;
+  const { where = 'view 块', card = false } = opts;
   const errors = [];
   const warnings = [];
   const gates = createGateMap(true, VIEW_QUALITY_GATES);
   const mergeSvg = (r) => {
     for (const k of Object.keys(r.gates)) if (r.gates[k] === false) gates[k] = false;
     errors.push(...r.errors);
+    if (r.warnings?.length) warnings.push(...r.warnings);
   };
 
   if (!b || b.t !== 'view') {
@@ -1812,17 +1824,22 @@ export function validateViewBlock(b, opts = {}) {
   if (b.kind === 'draw') {
     mergeSvg(validateSvgMarkup(b.svg, { ...opts, where: `${where}(draw)` }));
   } else if (b.kind === 'steps') {
-    const steps = arr(b.steps);
-    if (steps.length < 2) {
+    if (card === true) {
       gates.view_schema = false;
-      gates.svg_step_parity = false;
-      errors.push(`${where}(steps)：steps 至少需要 2 步`);
-    } else if (typeof b.svg === 'string') {
-      mergeSvg(validateSvgMarkup(b.svg, { ...opts, where: `${where}(steps)`, steps }));
+      errors.push(`${where}(steps)：侧栏备注卡片（300px 窄卡）禁用 kind 为 steps 的翻页图，请改用 kind 为 draw 的精简小图（viewBox 宽 ≤ ${CARD_MAX_VIEWBOX_WIDTH}、建议高 ≤ ${CARD_SOFT_VIEWBOX_HEIGHT}）`);
     } else {
-      steps.forEach((s, i) => {
-        mergeSvg(validateSvgMarkup(s?.svg, { ...opts, where: `${where}(steps 第 ${i + 1} 步)` }));
-      });
+      const steps = arr(b.steps);
+      if (steps.length < 2) {
+        gates.view_schema = false;
+        gates.svg_step_parity = false;
+        errors.push(`${where}(steps)：steps 至少需要 2 步`);
+      } else if (typeof b.svg === 'string') {
+        mergeSvg(validateSvgMarkup(b.svg, { ...opts, where: `${where}(steps)`, steps }));
+      } else {
+        steps.forEach((s, i) => {
+          mergeSvg(validateSvgMarkup(s?.svg, { ...opts, where: `${where}(steps 第 ${i + 1} 步)` }));
+        });
+      }
     }
   } else {
     const sr = validateStructuredView(b, { where });
