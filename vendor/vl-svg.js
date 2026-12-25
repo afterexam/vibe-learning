@@ -1031,8 +1031,10 @@
       const svg = item.nodeType === 1 ? item : item.svg;
       if (!svg || svg.dataset.fixed) continue;
       const opts = item.nodeType === 1 ? {} : (item.options || item);
+      const streamingPreview = !!opts.streamingPreview;
       const enforceMin = opts.enforceMinWidth !== false;
       svg.dataset.fixed = '1';
+      if (streamingPreview) svg.dataset.vlPreview = '1';
       if (!enforceMin) svg.dataset.vlNoMinWidth = '1';
       const vb = parseViewBox(svg);
       if (vb) svg.style.maxWidth = vb[2] + 'px';
@@ -1041,14 +1043,18 @@
       labelDrawing(svg, opts.label, opts.titleIdPrefix);
       if (opts.idPrefix) rewriteSvgIds(svg, opts.idPrefix);
       const isStepLayer = opts.isStepLayer !== undefined ? !!opts.isStepLayer : !!svg.closest('.st.layer');
-      entries.push({ svg, enforceMin, isStepLayer });
+      entries.push({ svg, enforceMin, isStepLayer, streamingPreview });
     }
     if (!entries.length) return 0;
 
-    const allSvgs = entries.map((e) => e.svg);
+    // 轻量流式预览模式仅保留准备阶段，跳过公式排版、文字避让、边界扩框与最小可读宽计算
+    const fullEntries = entries.filter((e) => !e.streamingPreview);
+    if (!fullEntries.length) return entries.length;
+
+    const allSvgs = fullEntries.map((e) => e.svg);
     const autofitSvgs = [];
     const enforceMinSvgs = [];
-    for (const e of entries) {
+    for (const e of fullEntries) {
       if (!e.isStepLayer) autofitSvgs.push(e.svg);
       if (e.enforceMin) enforceMinSvgs.push(e.svg);
     }
