@@ -42,7 +42,7 @@ setTimeout(() => {
   document.querySelectorAll('.qa').forEach((el) => {
     const svg = el.querySelector('.dw > svg');
     if (!svg) return;
-    out[el.querySelector('.q').textContent] = { viewBox: svg.getAttribute('viewBox'), minW: parseFloat(svg.style.minWidth) || 0, scroll: svg.parentElement.scrollWidth, fos: svg.querySelectorAll('foreignObject.vlm-fo').length, warn: !!el.querySelector('.drop-warn') };
+    out[el.querySelector('.q').textContent] = { viewBox: svg.getAttribute('viewBox'), minW: parseFloat(svg.style.getPropertyValue('--vl-svg-min-w') || svg.style.minWidth) || 0, scroll: svg.parentElement.scrollWidth, fos: svg.querySelectorAll('foreignObject.vlm-fo').length, warn: !!el.querySelector('.drop-warn') };
   });
   const pre = document.createElement('pre');
   pre.id = 'fit-result';

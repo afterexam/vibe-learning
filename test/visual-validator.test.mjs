@@ -1744,9 +1744,11 @@ test('check.mjs reports zero SVG geometry errors on valid SVG fixture', () => {
   assert.ok(!res.stdout.includes('SVG 文字超出 viewBox'), `Unexpected viewBox clip error:\n${res.stdout}`);
   assert.ok(!res.stdout.includes('SVG 文字超出图框'), `Unexpected container overflow error:\n${res.stdout}`);
   assert.ok(!res.stdout.includes('SVG 文字重叠'), `Unexpected overlap error:\n${res.stdout}`);
-  // All 4 viewports (3 desktop + 1 mobile) should pass cleanly
+  // All 6 viewports (5 desktop + 1 mobile) should pass cleanly
   assert.ok(res.stdout.includes('宽屏（1500×900）：没问题'), `Expected wide viewport to pass:\n${res.stdout}`);
   assert.ok(res.stdout.includes('中等窗口（1143×1000）：没问题'), `Expected medium viewport to pass:\n${res.stdout}`);
+  assert.ok(res.stdout.includes('窄桌面 1020（1020×900）：没问题'), `Expected narrow desktop 1020 viewport to pass:\n${res.stdout}`);
+  assert.ok(res.stdout.includes('窄桌面 960（960×900）：没问题'), `Expected narrow desktop 960 viewport to pass:\n${res.stdout}`);
   assert.ok(res.stdout.includes('大屏（2048×1100）：没问题'), `Expected large viewport to pass:\n${res.stdout}`);
   assert.ok(res.stdout.includes('手机（390×844）：没问题'), `Expected mobile viewport to pass:\n${res.stdout}`);
 });
@@ -1760,14 +1762,14 @@ const WIDE_DESKTOP_SVG =
   '<text x="1070" y="106" text-anchor="middle" font-size="14">右侧超宽节点</text>' +
   '</svg>';
 
-test('check.mjs flags 1300x200 wide SVG horizontal overflow on all desktop viewports while keeping mobile scroll exemption', () => {
+test('check.mjs clamps 1300x200 wide SVG on desktop (zero overflow, flags tiny scaled text) while keeping mobile scroll exemption', () => {
   const res = runCheckOnSvg(WIDE_DESKTOP_SVG);
-  assert.equal(res.exitCode, 1, `Expected exitCode 1 for 1300x200 desktop SVG overflow:\n${res.stdout}`);
+  assert.equal(res.exitCode, 1, `Expected exitCode 1 for 1300x200 desktop SVG scaled font check:\n${res.stdout}`);
 
   const sections = {};
   let current = '';
   for (const line of res.stdout.split('\n')) {
-    const m = /^(宽屏|中等窗口|大屏|手机)（/.exec(line);
+    const m = /^(宽屏|中等窗口|窄桌面 1020|窄桌面 960|大屏|手机)（/.exec(line);
     if (m) {
       current = m[1];
       sections[current] = [line];
@@ -1775,10 +1777,10 @@ test('check.mjs flags 1300x200 wide SVG horizontal overflow on all desktop viewp
       sections[current].push(line);
     }
   }
-  for (const vp of ['宽屏', '中等窗口', '大屏']) {
+  for (const vp of ['宽屏', '中等窗口', '窄桌面 1020', '窄桌面 960', '大屏']) {
     const text = (sections[vp] || []).join('\n');
-    assert.ok(text.includes('桌面端 SVG 横向溢出'), `Expected desktop SVG overflow error in ${vp}:\n${res.stdout}`);
-    assert.match(text, /scrollWidth \d+ > clientWidth \d+/, `Expected scrollWidth/clientWidth details in ${vp}:\n${res.stdout}`);
+    assert.ok(!text.includes('桌面端 SVG 横向溢出'), `Desktop SVG should be clamped without horizontal overflow in ${vp}:\n${res.stdout}`);
+    assert.ok(text.includes('画的图里字号缩得太小'), `Expected scaled tiny text error in ${vp}:\n${res.stdout}`);
   }
   const mobileText = (sections['手机'] || []).join('\n');
   assert.ok(mobileText.includes('手机（390×844）：没问题'), `Expected mobile viewport to keep scroll exemption:\n${res.stdout}`);
@@ -1809,7 +1811,7 @@ test('eval/visual-eval.mjs MEASURE detects desktop .dw overflow as tooWide and t
 
     const pageHtml = renderTopic(dir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(REPO, 'vendor')).href + '/');
     const dataScript = `<script>window.__VL_DATA = ${JSON.stringify({ qa: [qa] }).replace(/</g, '\\u003c')};</script>`;
-    const measureScript = `<script>setTimeout(() => { const pre = document.createElement('pre'); pre.id = 'vl-measure-out'; pre.textContent = ${MEASURE}; document.body.appendChild(pre); }, 1500);</script>`;
+    const measureScript = `<script>setTimeout(() => { const svg = document.querySelector('#stream .dw > svg'); if (svg) svg.style.minWidth = '1022px'; const pre = document.createElement('pre'); pre.id = 'vl-measure-out'; pre.textContent = ${MEASURE}; document.body.appendChild(pre); }, 1500);</script>`;
     const htmlFile = path.join(tmp, 'index.html');
     fs.writeFileSync(
       htmlFile,

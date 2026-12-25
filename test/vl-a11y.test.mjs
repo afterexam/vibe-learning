@@ -206,7 +206,7 @@ test('static HTML semantics are preserved across home.html, template.html, and a
 
   // SC 1.4.10 Reflow static contracts
   assert.match(home, /\.list\s*\{[^}]*minmax\(\s*min\(\s*100%\s*,\s*240px\s*\)\s*,\s*1fr\s*\)/);
-  assert.match(home, /\.mlist\s*\{[^}]*minmax\(\s*min\(\s*100%\s*,\s*340px\s*\)\s*,\s*1fr\s*\)/);
+  assert.match(home, /\.mlist\s*\{[^}]*minmax\(\s*min\(\s*100%\s*,\s*460px\s*\)\s*,\s*1fr\s*\)/);
   assert.match(home, /\.model\s*\{[^}]*min-width:\s*0/);
   assert.match(home, /\.model\s+b,\s*\.model\s+span\s*\{[^}]*overflow-wrap:\s*anywhere/);
 });

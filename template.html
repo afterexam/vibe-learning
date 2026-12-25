@@ -76,7 +76,7 @@ a { color: var(--accent); }
 /* 三栏：左边留白、问答、备注栏。左右两栏一样宽，问答就在窗口正中；窗口不够宽时左边先让出来，备注栏至少 280 */
 .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 780px) minmax(280px, 1fr); column-gap: 24px; align-items: start; padding: 0 20px; zoom: var(--z); }
 /* 这一页没有备注时，不给备注栏留位置，问答就在窗口正中（窗口不宽时也不靠左挤着） */
-@media (min-width: 900px) { .view:not(:has(.rail .card)) .grid { grid-template-columns: minmax(0, 1fr) minmax(0, 780px) minmax(0, 1fr); } }
+@media (min-width: 1080px) { .view:not(:has(.rail .card)) .grid { grid-template-columns: minmax(0, 1fr) minmax(0, 780px) minmax(0, 1fr); } }
 .grid > .main, .grid > .composer-in { grid-column: 2; }
 .grid > .rail { grid-column: 3; }
 #stream { padding-top: 28px; padding-bottom: 40px; }
@@ -131,12 +131,12 @@ button.trail-i:hover { color: var(--accent); }
 .trail.inline .trail-i span { -webkit-line-clamp: 1; }
 @media (min-width: 1440px) { .main > .trail.inline { display: none; } }
 @media (max-width: 1439px) { .grid > .toc { display: none; } }
-@media (max-width: 899px) {
+@media (max-width: 1079px) {
   .grid { grid-template-columns: minmax(0, 780px); justify-content: center; }
   .grid > .main, .grid > .composer-in, .grid > .rail { grid-column: 1; grid-row: auto; }
   .rail { position: static; display: flex; flex-direction: column; gap: 10px; }
   .rail .card { position: static; width: auto; }
-  /* 手机上不堆备注卡片：有回答的点正文里的划线词进整页；还在问、还在写第一个回答的那张，贴在划的那段正下方 */
+  /* 窄窗口/手机上不堆备注卡片：有回答的点正文里的划线词进整页；还在问、还在写第一个回答的那张，贴在划的那段正下方 */
   .grid > .rail { display: none; }
   .main { position: relative; }
   .main > .card.inline { position: absolute; left: 0; right: 0; width: auto; z-index: 3; }
@@ -243,6 +243,7 @@ tspan.cm.on { fill: var(--accent); }
 .card.on .card-body { max-height: none; overflow: visible; -webkit-mask-image: none; mask-image: none; }
 .card:not(.on) .dw { overflow-x: hidden; }
 .card:not(.on) .dw > svg { width: auto; max-width: 100%; max-height: 140px; min-width: 0 !important; }
+.card.on .dw > svg { min-width: var(--vl-svg-min-w, 0px); }
 .cq { font-weight: 650; margin: 8px 0 4px; overflow-wrap: anywhere; }
 .ca { display: flex; flex-direction: column; gap: 10px; overflow-wrap: anywhere; }
 .ca .vt { font-size: 13px; }
@@ -2269,7 +2270,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!p) return '';
     return (p.status || p.phase || (p.text ? '在写' : '在想')) + ' · ' + Math.round((Date.now() - p.started) / 1000) + ' 秒';
   }
-  var NARROW = window.matchMedia ? matchMedia('(max-width: 899px)') : { matches: false };
+  var NARROW = window.matchMedia ? matchMedia('(max-width: 1079px)') : { matches: false };
   if (NARROW.addEventListener) NARROW.addEventListener('change', () => renderStream());
   function renderStream(scroll) {
     const t = S.page;
