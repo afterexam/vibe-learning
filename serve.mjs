@@ -18,7 +18,7 @@ import readline from 'node:readline';
 import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { HERE, SLUG, embed, renderTopic, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
+import { HERE, SLUG, embed, renderTopic, codeRevAsync, listTopicSlugsAsync, statTopicLightFingerprint, sameLightFingerprint, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
 import { SVG_POLICY, createGateMap, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, summarizeTelemetry } from './visual-validator.mjs';
 import { repairAnswer } from './answer-repair.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, reportFeedback, crumb, inRequest, routeOf, count, head, tail, hostOf, task, taskOutcome, taskDefault, taskAttrs, step, startStep } from './sentry.mjs';
@@ -151,7 +151,20 @@ function serve() {
     password_gate: !!(process.env.VIBE_LEARNING_PASSWORD_HASH || fs.existsSync(PW_FILE)),
     public_host: !!PUBLIC_HOST,
   }));
-  server.listen(PORT, LISTEN, () => { writeAppToken(); startDreams(); console.log(`${new Date().toISOString()} Vibe Learning 已启动：${BASE}/（数据目录 ${ROOT}）`); });
+  server.on('close', () => { stopHomeWatch(); stopDreams(); });
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    stopHomeWatch();
+    stopDreams();
+    server.closeIdleConnections?.();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 500).unref();
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
+  server.listen(PORT, LISTEN, () => { writeAppToken(); startHomeWatch(); startDreams(); console.log(`${new Date().toISOString()} Vibe Learning 已启动：${BASE}/（数据目录 ${ROOT}）`); });
 }
 
 async function handle(req, res) {
@@ -313,17 +326,166 @@ async function handle(req, res) {
   return json(res, 404, { error: 'not_found' });
 }
 
-// 首页：按项目缓存摘要、思维模型和文件指纹；改动时标脏，并发请求合用一次异步刷新，返回 ETag 支持 304
-const HOME_CACHE = new Map(); // slug -> { slug, topic, models, fp }
+// 首页：按项目缓存摘要、思维模型和文件指纹；常规校验只做目录级轻量指纹（topic.json + data/qa 目录），
+// 仅在缺失、标脏、轻量指纹变化或低频全量巡检到期时才逐文件扫描 data/qa；fs.watch 可用时启用短 TTL 突发合并，
+// 写操作与 fs.watch 事件立即失效，fs.watch 不可用时回落到无延迟的轻量目录校验。
+const HOME_CACHE = new Map(); // slug -> { slug, topic, models, fp, fullAuditedAt }
 const HOME_DIRTY = new Set();
+const HOME_TTL_MS = (() => {
+  const raw = process.env.VIBE_LEARNING_HOME_TTL_MS;
+  if (raw == null || raw === '') return 750;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 750;
+})();
+const HOME_AUDIT_MS = (() => {
+  const raw = process.env.VIBE_LEARNING_HOME_AUDIT_MS;
+  if (raw == null || raw === '') return 60_000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 60_000;
+})();
+const HOME_WATCH_OFF = /^(?:off|0|false)$/i.test(String(process.env.VIBE_LEARNING_HOME_WATCH || '').trim());
+const HOME_WATCH_RECURSIVE = process.platform === 'darwin' || process.platform === 'win32';
+const HOME_MAX_WATCHERS = 48; // Linux 默认 inotify.max_user_instances=128，保守限制句柄数避免 EMFILE
+const HOME_WATCHERS = new Map(); // key ("slug" 或 "slug/qa") -> FSWatcher（仅非递归模式使用）
 let homeMutationGen = 0;
 let homeInflight = null;
 let homeSnap = null;
+let homeSnapExpiresAt = 0;
+let homeWatcher = null;
+let homeWatchActive = false;
+let homeWatchBroken = false;
+let homeAuditAll = false;
+
+function invalidateHomeSnapCache() {
+  homeSnapExpiresAt = 0;
+  homeMutationGen++;
+}
+function closeWatcher(w) {
+  if (!w) return;
+  try { w.close(); } catch { /* 已关闭 */ }
+}
+function unwatchTopic(slug) {
+  if (!slug) return;
+  for (const key of [slug, slug + '/qa']) {
+    const w = HOME_WATCHERS.get(key);
+    if (w) {
+      HOME_WATCHERS.delete(key);
+      closeWatcher(w);
+    }
+  }
+}
+function stopHomeWatch() {
+  homeWatchActive = false;
+  homeSnapExpiresAt = 0;
+  closeWatcher(homeWatcher);
+  homeWatcher = null;
+  for (const w of HOME_WATCHERS.values()) closeWatcher(w);
+  HOME_WATCHERS.clear();
+}
+function onHomeWatchEvent(_ev, filename) {
+  if (!filename) {
+    homeAuditAll = true;
+    invalidateHomeSnapCache();
+    return;
+  }
+  const segs = String(filename).split(/[\\/]+/).filter(Boolean);
+  if (!segs.length) return;
+  if (segs[0] === 'settings.json' || segs[0] === 'wajo-key') {
+    invalidateHomeSnapCache();
+    return;
+  }
+  if (!SLUG.test(segs[0])) return;
+  const slug = segs[0];
+  if (segs.length === 1 || segs[1] === 'topic.json' || (segs[1] === 'data' && (!segs[2] || segs[2] === 'qa'))) {
+    markTopicDirty(slug);
+  } else if (segs[1] === 'files') {
+    invalidateRevCache(path.join(ROOT, slug));
+  }
+}
+function attachTopicWatcher(key, dir, onEvent) {
+  if (HOME_WATCHERS.has(key)) return true;
+  if (HOME_WATCHERS.size >= HOME_MAX_WATCHERS) return false;
+  try {
+    const w = fs.watch(dir, { persistent: false }, onEvent);
+    w.on('error', () => {
+      if (HOME_WATCHERS.get(key) === w) HOME_WATCHERS.delete(key);
+      closeWatcher(w);
+      homeWatchActive = false;
+      homeSnapExpiresAt = 0;
+    });
+    w.on('close', () => {
+      if (HOME_WATCHERS.get(key) === w) HOME_WATCHERS.delete(key);
+    });
+    HOME_WATCHERS.set(key, w);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function syncHomeTopicWatchers(slugs) {
+  if (HOME_WATCH_RECURSIVE || HOME_WATCH_OFF || homeWatchBroken || !homeWatcher) return;
+  const present = new Set(slugs);
+  for (const [key, w] of [...HOME_WATCHERS.entries()]) {
+    const slug = key.endsWith('/qa') ? key.slice(0, -3) : key;
+    if (!present.has(slug) || !HOME_CACHE.has(slug)) {
+      HOME_WATCHERS.delete(key);
+      closeWatcher(w);
+    }
+  }
+  let allCovered = true;
+  for (const [slug, cached] of HOME_CACHE.entries()) {
+    const okTopic = attachTopicWatcher(slug, path.join(ROOT, slug), (_ev, fn) => {
+      if (!fn || fn === 'topic.json' || fn === 'data') markTopicDirty(slug);
+      else if (fn === 'files') invalidateRevCache(path.join(ROOT, slug));
+    });
+    if (!okTopic) allCovered = false;
+    const qaKey = slug + '/qa';
+    if (cached.fp && cached.fp.qaDirMtimeMs !== null) {
+      const okQa = attachTopicWatcher(qaKey, path.join(ROOT, slug, 'data', 'qa'), (_ev, fn) => {
+        if (!fn || String(fn).endsWith('.json')) markTopicDirty(slug);
+      });
+      if (!okQa) allCovered = false;
+    } else if (HOME_WATCHERS.has(qaKey)) {
+      const w = HOME_WATCHERS.get(qaKey);
+      HOME_WATCHERS.delete(qaKey);
+      closeWatcher(w);
+    }
+  }
+  homeWatchActive = allCovered;
+}
+function startHomeWatch() {
+  stopHomeWatch();
+  homeWatchBroken = false;
+  if (HOME_WATCH_OFF) return;
+  try {
+    if (!fs.existsSync(ROOT)) fs.mkdirSync(ROOT, { recursive: true });
+    const opts = HOME_WATCH_RECURSIVE ? { recursive: true, persistent: false } : { persistent: false };
+    const w = fs.watch(ROOT, opts, onHomeWatchEvent);
+    w.on('error', () => {
+      homeWatchBroken = true;
+      if (homeWatcher === w) stopHomeWatch();
+      else closeWatcher(w);
+    });
+    w.on('close', () => {
+      if (homeWatcher === w) {
+        homeWatcher = null;
+        homeWatchActive = false;
+        homeSnapExpiresAt = 0;
+      }
+    });
+    homeWatcher = w;
+    homeWatchActive = HOME_WATCH_RECURSIVE;
+  } catch {
+    homeWatchBroken = true;
+    stopHomeWatch();
+  }
+}
 
 function markTopicDirty(slug) {
   if (!slug || !SLUG.test(slug)) return;
   HOME_DIRTY.add(slug);
   DREAM_CACHE.delete(path.join(ROOT, slug));
+  homeSnapExpiresAt = 0;
   homeMutationGen++;
   invalidateRevCache(path.join(ROOT, slug));
 }
@@ -357,6 +519,9 @@ async function refreshHomeSnapshot() {
   const gen = homeMutationGen;
   const dirty = new Set(HOME_DIRTY);
   HOME_DIRTY.clear();
+  const auditAll = homeAuditAll;
+  homeAuditAll = false;
+  const now = Date.now();
   const [slugs, page, modes] = await Promise.all([
     listTopicSlugsAsync(ROOT),
     codeRevAsync(),
@@ -367,33 +532,66 @@ async function refreshHomeSnapshot() {
   for (const slug of [...HOME_CACHE.keys()]) {
     if (!present.has(slug)) {
       HOME_CACHE.delete(slug);
+      unwatchTopic(slug);
       changed = true;
     }
   }
+  // 低频周期全量巡检：每次轮转最多抽检一批到期项目，避免大工作区单次尖峰
+  let auditBudget = HOME_AUDIT_MS > 0 ? Math.max(4, Math.ceil(slugs.length / 10)) : 0;
   await homeMapLimit(slugs, 4, async (slug) => {
     const cached = HOME_CACHE.get(slug);
     if (!cached || dirty.has(slug)) {
       const entry = await loadTopicAsync(ROOT, slug);
-      if (entry) { HOME_CACHE.set(slug, entry); changed = true; }
+      if (entry) { entry.fullAuditedAt = now; HOME_CACHE.set(slug, entry); changed = true; }
       else if (cached) { HOME_CACHE.delete(slug); changed = true; }
       return;
     }
-    const fp = await statTopicFingerprint(ROOT, slug);
-    if (!fp) {
+    const needAudit = auditAll || (HOME_AUDIT_MS > 0 && auditBudget > 0 && now - (cached.fullAuditedAt || 0) >= HOME_AUDIT_MS);
+    if (needAudit) {
+      if (!auditAll) auditBudget--;
+      const fp = await statTopicFingerprint(ROOT, slug);
+      if (!fp) { HOME_CACHE.delete(slug); changed = true; return; }
+      if (!sameFingerprint(cached.fp, fp)) {
+        const entry = await loadTopicAsync(ROOT, slug, { fp });
+        if (entry) { entry.fullAuditedAt = now; HOME_CACHE.set(slug, entry); }
+        else HOME_CACHE.delete(slug);
+        changed = true;
+      } else {
+        cached.fp = fp;
+        cached.fullAuditedAt = now;
+      }
+      return;
+    }
+    const lightFp = await statTopicLightFingerprint(ROOT, slug);
+    if (!lightFp) {
       HOME_CACHE.delete(slug);
       changed = true;
       return;
     }
-    if (!sameFingerprint(cached.fp, fp)) {
-      const entry = await loadTopicAsync(ROOT, slug, { fp });
-      if (entry) HOME_CACHE.set(slug, entry);
-      else HOME_CACHE.delete(slug);
-      changed = true;
+    if (!sameLightFingerprint(cached.fp, lightFp)) {
+      const fp = await statTopicFingerprint(ROOT, slug);
+      if (!fp) { HOME_CACHE.delete(slug); changed = true; return; }
+      if (!sameFingerprint(cached.fp, fp)) {
+        const entry = await loadTopicAsync(ROOT, slug, { fp });
+        if (entry) { entry.fullAuditedAt = now; HOME_CACHE.set(slug, entry); }
+        else HOME_CACHE.delete(slug);
+        changed = true;
+      } else {
+        cached.fp = fp;
+        cached.fullAuditedAt = now;
+      }
     }
   });
+  syncHomeTopicWatchers(slugs);
+  const setExpiry = () => {
+    homeSnapExpiresAt = (homeWatchActive && HOME_TTL_MS > 0 && homeMutationGen === gen && HOME_DIRTY.size === 0)
+      ? Date.now() + HOME_TTL_MS
+      : 0;
+  };
   const modesKey = modes.join(',');
   if (!changed && homeSnap && homeSnap.page === page && homeSnap.modesKey === modesKey) {
     homeSnap.gen = gen;
+    setExpiry();
     return homeSnap;
   }
   const ordered = [];
@@ -407,10 +605,21 @@ async function refreshHomeSnapshot() {
   const body = JSON.stringify(data);
   const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
   homeSnap = { data, body, etag, page, modesKey, gen };
+  setExpiry();
   return homeSnap;
 }
 async function getHomeSnapshot() {
   const wantGen = homeMutationGen;
+  if (
+    homeWatchActive
+    && HOME_TTL_MS > 0
+    && homeSnap
+    && homeSnap.gen === wantGen
+    && HOME_DIRTY.size === 0
+    && homeSnapExpiresAt > Date.now()
+  ) {
+    return homeSnap;
+  }
   if (!homeInflight) {
     homeInflight = refreshHomeSnapshot().finally(() => { homeInflight = null; });
   }
@@ -511,6 +720,7 @@ function deleteTopic(res, slug) {
   const p2 = (n) => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
   const to = path.join(ROOT, '_deleted', stamp + '-' + slug);
+  unwatchTopic(slug);
   fs.mkdirSync(path.dirname(to), { recursive: true });
   fs.renameSync(dir, to);
   markTopicDirty(slug);
@@ -957,10 +1167,19 @@ async function dreamAttempt(key, run) {
   }
 }
 
+let dreamFirstTimer = null;
+let dreamTickTimer = null;
 function startDreams() {
   if (DREAM.off) return DREAM_LOG('关着（VIBE_LEARNING_DREAM=off）');
-  setTimeout(dreamTick, DREAM.firstMs).unref();
-  setInterval(dreamTick, DREAM.tickMs).unref();
+  stopDreams();
+  dreamFirstTimer = setTimeout(dreamTick, DREAM.firstMs);
+  dreamFirstTimer.unref();
+  dreamTickTimer = setInterval(dreamTick, DREAM.tickMs);
+  dreamTickTimer.unref();
+}
+function stopDreams() {
+  if (dreamFirstTimer) { clearTimeout(dreamFirstTimer); dreamFirstTimer = null; }
+  if (dreamTickTimer) { clearInterval(dreamTickTimer); dreamTickTimer = null; }
 }
 function isTopicLive(dir) {
   if (LIVE_BY_DIR.has(dir)) return true;

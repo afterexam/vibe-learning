@@ -359,6 +359,280 @@ process.on('SIGUSR2', () => {
   }
 }
 
+// ---------- Test 3: Warm 304 polling O(T) stat/readdir bounds + external QA mutations + watcher cleanup ----------
+async function spawnInstrumentedServer(root, extraEnv = {}) {
+  const port = await getFreePort();
+  const base = `http://127.0.0.1:${port}`;
+  const probePath = path.join(root, '_fs_probe.mjs');
+  const reportPath = path.join(root, '_fs_report.json');
+
+  fs.writeFileSync(probePath, `
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+const ROOT = ${JSON.stringify(root)};
+const REPORT = ${JSON.stringify(reportPath)};
+let openWatchers = 0;
+let stats = { syncWorkspaceCalls: [], asyncReads: {}, workspaceStats: 0, workspaceReaddirs: 0, openWatchers: 0 };
+const isWorkspacePath = (p) => {
+  const s = String(p || '');
+  if (s === ROOT) return true;
+  if (!s.startsWith(ROOT + path.sep)) return false;
+  const rel = path.relative(ROOT, s);
+  return Boolean(rel && !rel.startsWith('..') && !rel.startsWith('_'));
+};
+const origReaddirSync = fs.readdirSync;
+const origStatSync = fs.statSync;
+const origReadFileSync = fs.readFileSync;
+const origReadFile = fsp.readFile;
+const origStat = fsp.stat;
+const origReaddir = fsp.readdir;
+const origWatch = fs.watch;
+fs.readdirSync = function (p, ...args) {
+  if (isWorkspacePath(p)) stats.syncWorkspaceCalls.push('readdirSync:' + p);
+  return origReaddirSync.call(this, p, ...args);
+};
+fs.statSync = function (p, ...args) {
+  if (isWorkspacePath(p)) stats.syncWorkspaceCalls.push('statSync:' + p);
+  return origStatSync.call(this, p, ...args);
+};
+fs.readFileSync = function (p, ...args) {
+  if (isWorkspacePath(p)) stats.syncWorkspaceCalls.push('readFileSync:' + p);
+  return origReadFileSync.call(this, p, ...args);
+};
+fsp.readFile = function (p, ...args) {
+  const s = String(p || '');
+  if (s.startsWith(ROOT + path.sep) && !path.basename(s).startsWith('_')) {
+    const rel = path.relative(ROOT, s);
+    stats.asyncReads[rel] = (stats.asyncReads[rel] || 0) + 1;
+  }
+  return origReadFile.call(this, p, ...args);
+};
+fsp.stat = function (p, ...args) {
+  if (isWorkspacePath(p)) stats.workspaceStats++;
+  return origStat.call(this, p, ...args);
+};
+fsp.readdir = function (p, ...args) {
+  if (isWorkspacePath(p)) stats.workspaceReaddirs++;
+  return origReaddir.call(this, p, ...args);
+};
+fs.watch = function (...args) {
+  const w = origWatch.apply(this, args);
+  openWatchers++;
+  let closed = false;
+  const dec = () => { if (!closed) { closed = true; openWatchers--; } };
+  const origClose = w.close.bind(w);
+  w.close = () => { dec(); return origClose(); };
+  w.on('close', dec);
+  return w;
+};
+process.on('SIGUSR2', () => {
+  stats.openWatchers = openWatchers;
+  const tmpReport = REPORT + '.tmp.' + process.pid;
+  fs.writeFileSync(tmpReport, JSON.stringify(stats));
+  fs.renameSync(tmpReport, REPORT);
+  stats = { syncWorkspaceCalls: [], asyncReads: {}, workspaceStats: 0, workspaceReaddirs: 0, openWatchers };
+});
+`);
+
+  const child = spawn(process.execPath, ['--import', probePath, path.join(HERE, 'serve.mjs'), 'run'], {
+    env: { ...process.env, VIBE_LEARNING_HOME: root, VIBE_LEARNING_PORT: String(port), VIBE_LEARNING_AGENT: 'claude', VIBE_LEARNING_DREAM: 'off', ...extraEnv },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  async function flushStats() {
+    try { fs.unlinkSync(reportPath); } catch {}
+    child.kill('SIGUSR2');
+    for (let i = 0; i < 40; i++) {
+      if (fs.existsSync(reportPath)) return JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+      await sleep(25);
+    }
+    throw new Error('Timed out waiting for probe report');
+  }
+
+  for (let i = 0; i < 50; i++) {
+    try { const r = await fetch(base + '/__vl'); if (r.ok) break; } catch {}
+    await sleep(100);
+  }
+  await flushStats();
+  return { base, child, flushStats };
+}
+
+async function stopChildCleanly(child) {
+  const exitPromise = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
+  child.kill('SIGTERM');
+  const res = await Promise.race([
+    exitPromise,
+    sleep(2000).then(() => ({ timeout: true })),
+  ]);
+  if (res.timeout) {
+    child.kill('SIGKILL');
+    throw new Error('Server did not exit cleanly on SIGTERM within 2s');
+  }
+  assert.equal(res.code, 0, `Expected clean exit code 0 on SIGTERM, got code=${res.code} signal=${res.signal}`);
+}
+
+async function testTwoLayerStatBounds() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-bounds-'));
+  const T = 4;
+  const Q = 30;
+  for (let t = 0; t < T; t++) {
+    const slug = `topic-${t}`;
+    writeJson(path.join(root, slug, 'topic.json'), {
+      schema: 2, slug, title: `Topic ${t}`, scope: 'bench',
+      learner: 'learner', createdAt: `2026-01-0${t + 1}T00:00:00Z`,
+    });
+    for (let q = 0; q < Q; q++) {
+      writeJson(path.join(root, slug, 'data', 'qa', `q${q}.json`), {
+        id: `q${q}`, at: `2026-01-0${t + 1}T00:${String(q).padStart(2, '0')}:00Z`,
+        q: `Question ${t}-${q}?`, blocks: [{ t: 'text', md: 'ok' }],
+      });
+    }
+  }
+  // TTL=0 forces every GET /api/home to run the lightweight directory fingerprint path
+  const { base, child, flushStats } = await spawnInstrumentedServer(root, { VIBE_LEARNING_HOME_TTL_MS: '0' });
+  try {
+    const cold = await fetch(base + '/api/home');
+    assert.equal(cold.status, 200);
+    const etag = cold.headers.get('etag');
+    const coldData = await cold.json();
+    assert.equal(coldData.topics.length, T);
+    assert.equal(coldData.topics[0].count, Q);
+    await flushStats();
+
+    // Warm 304 poll must NOT stat per-QA files or readdir data/qa subdirectories
+    const warm = await fetch(base + '/api/home', { headers: { 'If-None-Match': etag } });
+    assert.equal(warm.status, 304);
+    assert.equal((await warm.arrayBuffer()).byteLength, 0);
+    const warmStats = await flushStats();
+    assert.equal(warmStats.syncWorkspaceCalls.length, 0, `Unexpected sync calls: ${JSON.stringify(warmStats.syncWorkspaceCalls)}`);
+    const warmWorkspaceReads = Object.keys(warmStats.asyncReads).filter((k) => k !== 'settings.json' && k !== 'password-hash' && k !== 'wajo-key');
+    assert.equal(warmWorkspaceReads.length, 0, `Warm 304 poll must not read workspace files: ${JSON.stringify(warmWorkspaceReads)}`);
+    assert.ok(warmStats.workspaceStats <= 2 * T, `Expected workspace fsp.stat <= ${2 * T} (O(T)), got ${warmStats.workspaceStats}`);
+    assert.ok(warmStats.workspaceReaddirs <= 1, `Expected workspace fsp.readdir <= 1, got ${warmStats.workspaceReaddirs}`);
+    console.log(`PASS: warm 304 poll bounded to ${warmStats.workspaceStats} fsp.stat (<= ${2 * T}) and ${warmStats.workspaceReaddirs} fsp.readdir (<= 1) across ${T * Q} QAs`);
+  } finally {
+    await stopChildCleanly(child);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testExternalQaMutationsAndCleanup() {
+  // 4a. With fs.watch enabled (default TTL): add, in-place edit, delete, and watcher cleanup on topic delete + SIGTERM
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-extqa-'));
+  seedFixtureWorkspace(root);
+  const { base, child, flushStats } = await spawnInstrumentedServer(root);
+  try {
+    const r0 = await fetch(base + '/api/home');
+    assert.equal(r0.status, 200);
+    const etag0 = r0.headers.get('etag');
+    const d0 = await r0.json();
+    const origAlphaCount = d0.topics.find((t) => t.slug === 'alpha').count;
+    const beforeDeleteStats = await flushStats();
+
+    // External add in alpha/data/qa/
+    const extQaPath = path.join(root, 'alpha', 'data', 'qa', 'ext-qa.json');
+    writeJson(extQaPath, {
+      id: 'ext-qa', at: '2026-03-01T00:00:00Z', q: 'External added QA?',
+      blocks: [{ t: 'text', md: 'Added' }],
+    });
+    await sleep(40);
+    await flushStats();
+
+    const r1 = await fetch(base + '/api/home', { headers: { 'If-None-Match': etag0 } });
+    assert.equal(r1.status, 200);
+    const etag1 = r1.headers.get('etag');
+    assert.notEqual(etag1, etag0);
+    const d1 = await r1.json();
+    assert.equal(d1.topics.find((t) => t.slug === 'alpha').count, origAlphaCount + 1);
+    assert.equal(d1.topics.find((t) => t.slug === 'alpha').last, 'External added QA?');
+    const addStats = await flushStats();
+    assert.equal(addStats.asyncReads[path.join('course-l1', 'topic.json')] || 0, 0, 'Unchanged topic must not be re-read on external QA add');
+
+    // External in-place edit of alpha/data/qa/ext-qa.json (directory mtime does NOT change)
+    await sleep(20);
+    writeJson(extQaPath, {
+      id: 'ext-qa', at: '2026-03-01T00:00:00Z', q: 'External edited in-place QA?',
+      blocks: [{ t: 'view', kind: 'draw', title: 'InPlace', alt: 'ip', svg: SVG('inplace'), kept: '2026-03-01T01:00:00Z' }],
+    });
+    await sleep(40);
+    await flushStats();
+
+    const r2 = await fetch(base + '/api/home', { headers: { 'If-None-Match': etag1 } });
+    assert.equal(r2.status, 200);
+    const etag2 = r2.headers.get('etag');
+    assert.notEqual(etag2, etag1);
+    const d2 = await r2.json();
+    assert.equal(d2.topics.find((t) => t.slug === 'alpha').last, 'External edited in-place QA?');
+    assert.ok(d2.models.some((m) => m.slug === 'alpha' && m.qa === 'ext-qa'));
+
+    // External delete of alpha/data/qa/ext-qa.json
+    await sleep(20);
+    fs.unlinkSync(extQaPath);
+    await sleep(40);
+    await flushStats();
+
+    const r3 = await fetch(base + '/api/home', { headers: { 'If-None-Match': etag2 } });
+    assert.equal(r3.status, 200);
+    const etag3 = r3.headers.get('etag');
+    assert.notEqual(etag3, etag2);
+    const d3 = await r3.json();
+    assert.equal(d3.topics.find((t) => t.slug === 'alpha').count, origAlphaCount);
+    assert.ok(!d3.models.some((m) => m.slug === 'alpha' && m.qa === 'ext-qa'));
+
+    // Deleting a project must release its per-topic watchers on non-recursive platforms
+    const delRes = await fetch(`${base}/api/project?slug=beta`, {
+      method: 'DELETE',
+      headers: { Origin: base },
+    });
+    assert.equal(delRes.status, 200);
+    const afterDeleteStats = await flushStats();
+    if (process.platform !== 'darwin' && process.platform !== 'win32') {
+      assert.ok(afterDeleteStats.openWatchers < beforeDeleteStats.openWatchers, `Expected watcher count to drop after topic deletion (before=${beforeDeleteStats.openWatchers}, after=${afterDeleteStats.openWatchers})`);
+    }
+    console.log('PASS: external QA add/in-place-edit/delete detected with fs.watch & watcher released on topic delete');
+  } finally {
+    await stopChildCleanly(child);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+
+  // 4b. With fs.watch disabled (fallback mode): light dir check + periodic full audit detects in-place edit
+  const rootFallback = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-fallback-'));
+  seedFixtureWorkspace(rootFallback);
+  const srv2 = await spawnInstrumentedServer(rootFallback, {
+    VIBE_LEARNING_HOME_WATCH: 'off',
+    VIBE_LEARNING_HOME_AUDIT_MS: '80',
+  });
+  try {
+    const r0 = await fetch(srv2.base + '/api/home');
+    assert.equal(r0.status, 200);
+    const etag0 = r0.headers.get('etag');
+    const st0 = await srv2.flushStats();
+    assert.equal(st0.openWatchers, 0, 'VIBE_LEARNING_HOME_WATCH=off must not open fs.watch handles');
+
+    // External in-place edit of alpha/data/qa/q2.json (dir mtime unchanged)
+    await sleep(20);
+    const q2Path = path.join(rootFallback, 'alpha', 'data', 'qa', 'q2.json');
+    const q2 = JSON.parse(fs.readFileSync(q2Path, 'utf8'));
+    q2.q = 'Edited via periodic audit fallback?';
+    fs.writeFileSync(q2Path, JSON.stringify(q2, null, 2));
+
+    // Wait for periodic full audit window to elapse
+    await sleep(100);
+    const r1 = await fetch(srv2.base + '/api/home', { headers: { 'If-None-Match': etag0 } });
+    assert.equal(r1.status, 200);
+    assert.notEqual(r1.headers.get('etag'), etag0);
+    const d1 = await r1.json();
+    assert.equal(d1.topics.find((t) => t.slug === 'alpha').last, 'Edited via periodic audit fallback?');
+    console.log('PASS: fallback periodic full audit detects in-place QA edit when fs.watch is disabled');
+  } finally {
+    await stopChildCleanly(srv2.child);
+    fs.rmSync(rootFallback, { recursive: true, force: true });
+  }
+}
+
 await testUnitEquivalenceAndSinglePass();
 await testLiveServer();
+await testTwoLayerStatBounds();
+await testExternalQaMutationsAndCleanup();
 console.log('ALL HOME INDEX TESTS PASSED');
