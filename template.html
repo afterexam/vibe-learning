@@ -294,6 +294,11 @@ tspan.cm.on { fill: var(--accent); }
 .fb-in { flex: 1; min-width: 0; height: 26px; padding: 2px 8px; border: 1px solid var(--rule-ui); border-radius: 6px; background: var(--paper); color: var(--ink); font: inherit; font-size: 13px; }
 .fb-in::placeholder { color: var(--ink-3); }
 .fb-in:focus { border-color: var(--accent); }
+/* 邀请他讲一讲：和赞踩一样小、淡，在回答外面，不混进回答的文字 */
+.inv { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; margin: 6px 0 0 6px; padding: 5px 11px 5px 9px; border: 1px solid var(--rule-ui); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 13px; line-height: 1.5; text-align: left; cursor: pointer; transition: color .12s, border-color .12s; }
+.inv svg { flex: none; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.inv span { min-width: 0; overflow-wrap: anywhere; }
+.inv:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); }
 .card .fb { margin: 2px 0 0; }
 .card:not(.on) .fb-r { display: none; }
 .rt-head { margin: 0 0 28px; }
@@ -729,6 +734,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
   }
   const SPEC = JSON.parse($('spec-data').textContent);
+  // 平常提问用不上「复述」那一节，不带：省字，也免得它在别的页里反问
+  const SPEC_PLAIN = SPEC.replace(/\n## 复述\n[\s\S]*?(?=\n## |$)/, '');
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
   const now = () => new Date().toISOString();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1250,7 +1257,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const blocks = [];
     for (const o of objs) {
       if (!o || typeof o !== 'object') continue;
-      if (o.t === 'text' && str(o.md)) blocks.push({ t: 'text', md: String(o.md) });
+      if (o.t === 'text' && str(o.md)) blocks.push(o.ask === true ? { t: 'text', md: String(o.md), ask: true } : { t: 'text', md: String(o.md) });
       else if (o.t === 'view' && RENDER[o.kind]) blocks.push(o);
       else if (o.t === 'saved' && str(o.path)) blocks.push({ t: 'saved', path: String(o.path), note: String(o.note || '') });
     }
@@ -1487,10 +1494,33 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const sp = pageQAs(pageOf(src));
     const before = sp.slice(Math.max(0, sp.indexOf(src) - 4), sp.indexOf(src)).map(qaGist);
     const chain = chainTo(pageOf(src));
-    return '【这是一页复述】他在下面这个回答上点了「复述」，到这一页用自己的话讲他理解的模型。他可能只讲这一个回答，也可能把一路的来路一起讲。原来的回答他这时看不到。照回答格式里「复述」那一节做。\n\n' +
+    return '【这是一页复述】他在下面这个回答上点了「复述」，到这一页用自己的话讲他理解的模型。他可能只讲这一个回答，也可能把一路的来路一起讲。原来的回答他这时看不到。照回答格式里「复述」那一节做。' +
+      (str(r.name) ? '这次是请他用一两句话讲讲「' + r.name + '」这一个点，只看这个点讲对没有，那个回答里别的内容没讲到不算漏。' : '') + '\n\n' +
       '【他要复述的回答】\n问：' + src.q + '\n答：' + answerText(src) + (views.length ? '\n' + views.join('\n') : '') +
       (chain.length ? '\n\n【这个回答是怎么来的】\n' + chain.join('\n接着，') : '') +
       (before.length ? '\n\n【同一页里在它前面的问答】\n' + before.join('\n\n') : '');
+  }
+  // 复述时先追问、再对答案：追问的那一答只有字，标着 ask。从最后往前数，连着几个就是这次已经追问了几轮
+  const ASK_ROUNDS = 2;
+  const REVEAL = '直接对答案';
+  const isAsk = (qa) => arr(qa.blocks).some((b) => b.t === 'text' && b.ask === true) && !arr(qa.blocks).some((b) => b.t === 'view');
+  function askRounds(t) {
+    const qs = pageQAs(t);
+    let n = 0;
+    while (n < qs.length && isAsk(qs[qs.length - 1 - n])) n++;
+    return n;
+  }
+  const canProbe = (t, reveal) => !!retellOf(t) && !reveal && askRounds(t) < ASK_ROUNDS;
+  // 这次复述到哪一轮了：他前面怎么说的、问过他什么，还能不能再追问
+  function probeBrief(t, reveal) {
+    const n = askRounds(t);
+    const said = pageQAs(t).slice(-n || Infinity).map((q) => '他说：' + q.q + '\n你追问：' + answerText(q)).join('\n');
+    return '【追问到哪一轮】' + (reveal
+      ? '他点了「' + REVEAL + '」：不再追问，现在对答案。' + (n ? '追问了、他没答的那一处，按没补上算。' : '')
+      : n >= ASK_ROUNDS ? '已经追问过 ' + n + ' 次，不能再追问，这次直接对答案。'
+        : n ? '已经追问过 ' + n + ' 次，他现在说的是对追问的回答。答清楚了就对答案；还是含糊、或者没发现哪里不对，可以再追问最后一次，换个角度，别重复上一句。'
+          : '还没追问过。讲清楚了就直接对答案，不为了问而问。') +
+      (n ? '\n这次复述到现在（对答案时合起来看，分清哪些是一开始就讲对的、哪些是追问以后才补上或改对的）：\n' + said : '');
   }
   // 课程：他在看笔记的哪一块。开头那一页上问的，是问的时候看着的那一块；备注里问的，是这条备注一路往上、最早出自的那一块
   function lessonFor(t, near) {
@@ -1531,7 +1561,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const cut = sel.length > 200 ? sel.slice(0, 200) + '…' : sel;
     return '他选中了「' + cut + '」，然后问：' + question + '\n（他问的「这」「它」指的就是选中的这一段。）';
   }
-  function buildPrompt(question, t, card, near) {
+  function buildPrompt(question, t, card, near, reveal) {
     // 课程里预先放好的笔记不算「最近的问答」，它们在上面单独给
     const recent = pageQAs(t).filter((q) => !isLesson(q)).slice(-5).map(qaGist).join('\n\n') || '（这一页还没有问答）';
     const sources = arr(TOPIC.sources).map((s) => '- ' + (s.path || s.url) + (s.note ? '：' + s.note : '')).join('\n') || '（没有指定）';
@@ -1546,9 +1576,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       '主题：' + TOPIC.title + (TOPIC.scope ? '。他想弄懂：' + TOPIC.scope : ''),
       '资料在哪（只有 files/ 可以写）：\n' + sources,
       TOPIC.brief ? '【底稿：整理好的背景】\n' + TOPIC.brief : '',
-      '【回答格式】\n' + SPEC,
+      '【回答格式】\n' + (retell ? SPEC : SPEC_PLAIN),
       courseBrief(t, near),
-      retell ? retellBrief(t) : '',
+      retell ? retellBrief(t) + '\n\n' + probeBrief(t, reveal) : '',
       inRetell ? '【这一页在一页复述里】他在复述「' + pageLabel(inRetell) + '」那个回答时，选中一段接着问。' : '',
       leafOf(t) ? '【这一页是怎么来的】他在首页问的是「' + TOPIC.title + '」。这句话太宽，拆成了几个小问题，一页答一个：\n' + LEAVES().map((x, i) => (i + 1) + '. ' + x.q).join('\n') + '\n这一页只回答第 ' + (LEAVES().indexOf(leafOf(t)) + 1) + ' 个；别的小问题有自己的页，这里不展开，需要时一句带过。' : '',
       chain.length ? '【这一页是怎么来的】这是一条备注，他选中一段文字问出来的，围绕那一段回答：\n' + chain.join('\n接着，') : '',
@@ -1592,7 +1622,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     for (const x of imgs) if (x.file) fnames[x.name] = x.fname;
     const fn = Object.keys(fnames).length ? fnames : undefined;
     const draft = S.draft && S.draft.t === t ? S.draft : null;
-    const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, images: images.length ? images : undefined, fnames: fn, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now(), scan: createScan(), renderedDone: 0, lastTailHTML: '', lastDropped: 0 };
+    const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, probe: retellOf(t) ? canProbe(t, opt.reveal) : undefined, images: images.length ? images : undefined, fnames: fn, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now(), scan: createScan(), renderedDone: 0, lastTailHTML: '', lastDropped: 0 };
     S.pends.set(t || '', p);
     const dropP = () => { if (S.pends.get(t || '') === p) S.pends.delete(t || ''); };
     if (p.card) { delete S.inputs[t]; S.active = t; } else if (!opt.bg) { $('ask-input').value = ''; autosize(); S.imgs = []; renderImgs(); }
@@ -1603,10 +1633,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (window.VLA11y) window.VLA11y.announce('开始回答', { key: 'ask:' + p.qid, force: true });
     const tick = setInterval(() => renderPendingStatus(p), 1000);
     try {
-      const r = await S.sample([{ role: 'user', content: buildPrompt(question, t, p.card, p.near) }], {
+      const r = await S.sample([{ role: 'user', content: buildPrompt(question, t, p.card, p.near, opt.reveal) }], {
         signal: p.ctl.signal,
         images: p.images,
-        qa: { id: p.qid, at: p.at, q: p.q, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, card: p.card || undefined, images: p.images, fnames: p.fnames },
+        qa: { id: p.qid, at: p.at, q: p.q, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, card: p.card || undefined, images: p.images, fnames: p.fnames, probe: p.probe },
         onText: ({ text }) => {
           p.text = text;
           p.status = ''; // 查完资料开始写了
@@ -1663,6 +1693,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   async function settle(p, blocks, interrupted, dropped) {
     if (S.pends.get(p.t || '') === p) S.pends.delete(p.t || '');
     const qa = { id: p.qid || newId(), at: p.at || now(), q: p.q, images: p.images, fnames: p.fnames, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, blocks, interrupted: interrupted || undefined, dropped: dropped > 0 ? dropped : undefined };
+    if (!p.card && !interrupted) qa.invite = pickInvite(qa) || undefined;
     const pre = 'pending:' + p.qid + ':';
     for (const k of Object.keys(S.stepAt)) if (k.startsWith(pre)) { S.stepAt[qa.id + ':' + k.slice(pre.length)] = S.stepAt[k]; delete S.stepAt[k]; }
     S.qas.push(qa);
@@ -1671,6 +1702,51 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     renderStream();
     if (window.VLA11y) window.VLA11y.announce(interrupted ? '回答中断，已显示收到的部分' : '回答完成', { key: 'ask:' + p.qid, force: true });
     if (await saveQA(qa)) autoTitle(qa);
+  }
+
+  // ---------- 邀请他讲一讲 ----------
+  // 隔了几天又问到、还没讲对过的点（TOPIC.invites，服务照做梦的清单挑的），在回答下面放一行，点了开一页复述，不点就当没有。
+  // 一天最多一次，一个点只邀请一次；邀请记在这个问答的 invite 里，所以不用另存
+  const INVITE_GAP = 24 * 3600 * 1000;
+  const squash = (s) => String(s || '').toLowerCase().replace(/[\s$*`「」“”"'\\]/g, '');
+  // 一个点的几种叫法：「极限（limit）」拆成「极限」和「limit」。一个字的太容易碰巧撞上，不用
+  const inviteNames = (name) => String(name || '').split(/[（(）)、/／]/).map(squash).filter((x) => x.length > 1);
+  // 要他复述的是哪个回答：最近一个讲过这个点的；那是复述页里的，就用它复述的那个
+  function inviteTarget(ids) {
+    for (const id of arr(ids).slice().reverse()) {
+      const q = qaById(id);
+      const r = q && retellOf(pageOf(q));
+      const src = r ? qaById(r.qa) : q;
+      if (src && !isLesson(src)) return src.id;
+    }
+    return '';
+  }
+  function pickInvite(qa) {
+    const xs = arr(TOPIC.invites);
+    if (!xs.length || retellOf(pageOf(qa))) return null;
+    const past = S.qas.filter((q) => q !== qa && q.invite);
+    if (past.some((q) => Date.now() - (Date.parse(q.invite.at) || 0) < INVITE_GAP)) return null;
+    const text = squash(qa.q + ' ' + answerText(qa) + ' ' + arr(qa.blocks).map((b) => (b.t === 'view' ? b.title : '')).join(' '));
+    for (const x of xs) {
+      if (past.some((q) => q.invite.p === x.p) || !inviteNames(x.name).some((n) => text.includes(n))) continue;
+      const src = inviteTarget(x.qa);
+      if (src) return { p: x.p, name: String(x.name), qa: src, at: now() };
+    }
+    return null;
+  }
+  // 只在这一页最后一个回答下面显示：接着问下去就当不想讲，不再出现；讲过了也不再出现
+  // 追问下面的「直接对答案」：懒得答就点它。只在最后一个追问下面，正在答的时候不给
+  function revealHTML(qa) {
+    const t = pageOf(qa);
+    const qs = pageQAs(t);
+    return qs[qs.length - 1] === qa && !pendOf(t) ? '<button type="button" class="inv" data-reveal="' + esc(qa.id) + '">' + REVEAL + '</button>' : '';
+  }
+  function inviteHTML(qa) {
+    const v = qa.invite;
+    if (!v || !str(v.name) || !qaById(v.qa)) return '';
+    const qs = pageQAs(pageOf(qa));
+    if (qs[qs.length - 1] !== qa || S.qas.some((q) => q.retell && q.retell.p === v.p)) return '';
+    return '<button type="button" class="inv" data-invite="' + esc(qa.id) + '">' + ICON_RETELL + '<span>用一两句话讲讲「' + esc(short(v.name, 30)) + '」</span></button>';
   }
 
   // ---------- 存储（本机服务，见 serve.mjs） ----------
@@ -1789,7 +1865,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     // 课程里：预先放好的笔记带 lesson；学习者在笔记某一块旁边问的（near），接在那一块后面，往里缩一点
     const cls = isLesson(qa) ? ' lesson' : !qa.thread && qa.near && COURSE() ? ' asked' : '';
     return '<article class="qa' + cls + '" id="qa-' + esc(qa.id) + '" data-qa="' + esc(qa.id) + '"><div class="q">' + esc(qa.q) + '</div>' + qImgs(qa.images, qa.fnames) +
-      '<div class="a">' + inner + dropWarn(Number(qa.dropped) || 0) + (qa.interrupted ? '<p class="hint">回答中断了，上面是收到的部分。</p>' : '') + undo + rt + '</div>' + fbHTML(qa) + '</article>';
+      '<div class="a">' + inner + dropWarn(Number(qa.dropped) || 0) + (qa.interrupted ? '<p class="hint">回答中断了，上面是收到的部分。</p>' : '') + undo + rt + '</div>' + fbHTML(qa) + (qa.invite ? inviteHTML(qa) : inRetell && isAsk(qa) ? revealHTML(qa) : '') + '</article>';
   }
   // 一页的问答。课程的开头那一页：这一集的标题，然后笔记一块一块排下来，分三段；
   // 学习者在某一块旁边问的（near），接在那一块后面；正在回答的也放在那里
@@ -2219,7 +2295,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const r = retellOf(t);
     if (r) {
       const src = qaById(r.qa);
-      return '<section class="thread-head rt-head"' + tagAttr(t) + '><h1 class="rt-title">' + ICON_RETELL + '<span>复述「' + esc(src ? short(src.q, 60) : '') + '」</span></h1><p class="hint">' +
+      return '<section class="thread-head rt-head"' + tagAttr(t) + '><h1 class="rt-title">' + ICON_RETELL + '<span>复述「' + esc(str(r.name) ? short(r.name, 40) : src ? short(src.q, 60) : '') + '」</span></h1><p class="hint">' +
         (src ? '<button type="button" class="linkish" data-goqa="' + esc(src.id) + '">看原回答</button>' : '原来的回答找不到了') + (headOf(t) ? ' · ' + cpickHTML(t, 'cpick') : '') + '</p></section>';
     }
     const an = anchorOf(t);
@@ -2660,7 +2736,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     $('crumbs').innerHTML = (courseUrl() ? '<a class="crumb-up" href="' + courseUrl() + '" title="这门课的每一集">' + esc(c.name) + '</a><span class="crumb-sep" aria-hidden="true">/</span>' : '') +
       '<button type="button" class="crumb" data-go="" title="回到开头那一页">' + esc(TOPIC.title) + '</button>' +
       '<span class="mode-badge" title="' + ({ fast: '快速模式：aibqh.tech 免费池', balanced: '均衡模式：Wajo Fo', custom: '自定义 API：浏览器直连你自己的接口' }[askMode] || '深度思考模式：whu DeepSeek') + '">' + (MODE_LABEL[askMode] || '深度思考') + '</span>';
-    $('ask-input').placeholder = retellOf(S.page) && !pageQAs(S.page).length ? '用自己的话讲讲' : S.page ? '在这一页接着问' : '想到什么就问';
+    $('ask-input').placeholder = retellOf(S.page) && !pageQAs(S.page).length ? '一两句话讲讲就行' : retellOf(S.page) && askRounds(S.page) ? '接着讲' : S.page ? '在这一页接着问' : '想到什么就问';
     // 复述合集页上没有可问的；有过复述，顶栏才有「复述」
     $('ask-form').hidden = S.page === RT;
     $('btn-retells').hidden = S.page !== RT && !retellPages().some((t) => pageQAs(t).length);
@@ -2741,12 +2817,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     try { history.replaceState(history.state, '', location.pathname); } catch { /* 无所谓 */ }
     show({});
   }
-  function enter(t, retell) {
+  function enter(t, retell, about) {
     if (leafOf(t)) setTimeout(() => askLeaf(t), 0);
     if ((t || '') !== S.page) saveAt(t);
     S.page = t || '';
     if (S.draft && S.draft.t !== S.page && !pendOf(S.draft.t)) S.draft = null;
-    if (retell && !pageQAs(S.page).length) S.draft = { t: S.page, retell: { qa: retell } };
+    if (retell && !pageQAs(S.page).length) S.draft = { t: S.page, retell: Object.assign({ qa: retell }, about) };
     S.active = null;
   }
   // opt.qa：滚到这个问答（再给 opt.mark、opt.in 就滚到它里面那处标记；给 opt.fig 就滚到它的第几块那张图）；opt.note：滚到这条备注引用的那段，并点开它
@@ -2764,13 +2840,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const ps = trailOf(st);
     const k = up && ps ? ps.lastIndexOf(to) : -1;
     if (k >= 0 && canGo(st.i - k)) { S.popOpt = opt; history.go(k - st.i); return; }
-    enter(t, opt.retell);
+    enter(t, opt.retell, opt.about);
     const h = S.page ? '#t=' + encodeURIComponent(S.page) : location.pathname + location.search;
     if (up) {
       try { history.replaceState({ i: st.i || 0, t: S.page, from: st.from, pages: st.pages }, '', h); } catch { /* 本地文件打开时不记历史 */ }
     } else if (S.page !== from || opt.qa || opt.note) {
       // 点的就是现在这一页、也没说滚到哪：原地不动，不算一步
-      try { history.pushState({ i: (st.i || 0) + 1, t: S.page, from, rt: opt.retell || undefined, pages: ps ? ps.concat(from) : undefined }, '', h); } catch { /* 本地文件打开时不记历史 */ }
+      try { history.pushState({ i: (st.i || 0) + 1, t: S.page, from, rt: opt.retell || undefined, about: opt.about || undefined, pages: ps ? ps.concat(from) : undefined }, '', h); } catch { /* 本地文件打开时不记历史 */ }
     }
     S.step = here().i;
     S.trail = trailOf(here());
@@ -2805,7 +2881,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     S.popOpt = null;
     scrollMemo[S.page] = $('stream-scroll').scrollTop;
     closeMap({ restoreFocus: false });
-    enter(st.t, st.rt);
+    enter(st.t, st.rt, st.about);
     if (st.y != null) scrollMemo[S.page] = st.y;
     show(opt);
   });
@@ -3216,6 +3292,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     // 刚开的那页第一句还在回答：回到那一页，不再开一页
     if (S.draft && S.draft.retell && S.draft.retell.qa === qaId) { navigate(S.draft.t); return; }
     navigate(newId(), { retell: qaId });
+    if (!$('ask-input').disabled) $('ask-input').focus({ preventScroll: true });
+  }
+  // 从邀请点进来的：总是开新的一页。以前讲偏的那页上有改过来的答案，看着它讲就不算自己讲的了
+  function openInvite(qaId) {
+    const v = (qaById(qaId) || {}).invite;
+    if (!v) return;
+    hideBar();
+    navigate(newId(), { retell: v.qa, about: { p: v.p, name: v.name } });
     if (!$('ask-input').disabled) $('ask-input').focus({ preventScroll: true });
   }
   // 收进思维模型：在这张图上记下收进来的时间，首页那一栏就有它了；再点一下取消
@@ -3958,6 +4042,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (ub) { undoQA(ub.dataset.undo); return; }
     const rtb = x.closest('[data-retell]');
     if (rtb) { openRetell(rtb.dataset.retell); return; }
+    const rv = x.closest('[data-reveal]');
+    if (rv) { const q = qaById(rv.dataset.reveal); if (q) ask(REVEAL, { t: pageOf(q), reveal: true }); return; }
+    const iv = x.closest('[data-invite]');
+    if (iv) { openInvite(iv.dataset.invite); return; }
     const kp = x.closest('[data-keep]');
     if (kp) { toggleKeep(kp.dataset.keep, +kp.dataset.i); return; }
     // 复述页上的「看原回答」：回到那个白框，闪一下
@@ -4224,7 +4312,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   // 页面刚刷新过（比如学习页更新了）：历史里的记录还在，回到刷新前滚到的地方
   if (here().i == null) remember({ i: 0, t: S.page, pages: [] });
   // 刷新前开着一页还没说第一句的复述：接着开着它
-  if (here().rt) S.draft = { t: S.page, retell: { qa: here().rt } };
+  if (here().rt) S.draft = { t: S.page, retell: Object.assign({ qa: here().rt }, here().about) };
   S.step = here().i;
   S.trail = trailOf(here());
   if (here().y != null) scrollMemo[S.page] = here().y;

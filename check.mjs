@@ -53,6 +53,7 @@ const fixture = {
   id: 'zz-check', at: '9999-01-01T00:00:00Z', q: '（排版检查用的样例：11 种图）',
   marks: [{ start: 0, end: 5, text: '一句话回答' }],
   qmarks: [{ start: 1, end: 5, text: '排版检查' }],
+  invite: { p: 'zz-p', name: '样例里的一个点，名字取得比较长看看手机上怎么换行', qa: 'zz-check', at: '9999-01-01T00:00:00Z' },
   blocks: [
     { t: 'text', md: '一句话回答，带 **加粗** 和 `代码`。' },
     // 自己画的图：带箭头 marker（id 会被改名）、一段混进来的脚本和外部图片（要被去掉）
@@ -951,6 +952,22 @@ const runner = `<script>
       if (!history.state || history.state.i !== 0) out.push({ where: '返回', kind: '一层层往上走时多记了步', detail: 'i=' + (history.state && history.state.i) });
     },
     () => {
+      // 邀请他讲一讲：在回答外面一行，不混进回答的文字；点了开新的一页复述，讲的是那个点
+      const iv = document.querySelector('#main .qa[data-qa="zz-check"] .inv');
+      if (!iv) { out.push({ where: '邀请复述', kind: '最后一个回答下面没有邀请', detail: '' }); return; }
+      if (iv.closest('.a')) out.push({ where: '邀请复述', kind: '邀请混在回答里，标记和备注的位置会错', detail: '' });
+      const r = iv.getBoundingClientRect(), q = iv.closest('.qa').getBoundingClientRect();
+      if (r.right > q.right + 1 || r.width < 60) out.push({ where: '邀请复述', kind: '邀请超出回答的宽度', detail: Math.round(r.right) + ' > ' + Math.round(q.right) });
+      iv.click();
+    },
+    () => {
+      const h = document.querySelector('#main .rt-head');
+      if (!h || !/样例里的一个点/.test(h.textContent)) { out.push({ where: '邀请复述', kind: '点了邀请，没打开讲那个点的复述页', detail: h ? h.textContent : '' }); return; }
+      if (document.querySelector('#main .qa')) out.push({ where: '邀请复述', kind: '没有开新的一页，看得到以前改过来的答案', detail: '' });
+      if (!/一两句话/.test(document.getElementById('ask-input').placeholder)) out.push({ where: '邀请复述', kind: '输入框没说一两句话就行', detail: document.getElementById('ask-input').placeholder });
+      document.getElementById('btn-back').click();
+    },
+    () => {
       // 复述：复述过的白框，右上角的图标一直显示；没复述过的，鼠标不在上面时不显示。图标里没有字，提示是「复述」
       const ic = sample().querySelector('.rt[data-retell="zz-check"]');
       if (!ic) { out.push({ where: '复述', kind: '白框右上角没有复述图标', detail: '' }); return; }
@@ -1028,7 +1045,7 @@ const runner = `<script>
       if (!head) { out.push({ where: '新复述', kind: '点没复述过的回答上的图标，没开一页新的复述', detail: '' }); return; }
       if (document.querySelector('#main .qa')) out.push({ where: '新复述', kind: '新开的复述页里不该有问答', detail: '' });
       if (!head.querySelector('[data-goqa="zz-n1"]')) out.push({ where: '新复述', kind: '新开的复述页没连回原来的回答', detail: '' });
-      if (document.getElementById('ask-form').hidden || document.getElementById('ask-input').placeholder !== '用自己的话讲讲') out.push({ where: '新复述', kind: '新开的复述页，输入框不对', detail: document.getElementById('ask-input').placeholder });
+      if (document.getElementById('ask-form').hidden || document.getElementById('ask-input').placeholder !== '一两句话讲讲就行') out.push({ where: '新复述', kind: '新开的复述页，输入框不对', detail: document.getElementById('ask-input').placeholder });
       document.getElementById('main').click();
     },
     () => {
