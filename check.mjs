@@ -1045,7 +1045,7 @@ const runner = `<script>
       if (!head) { out.push({ where: '新复述', kind: '点没复述过的回答上的图标，没开一页新的复述', detail: '' }); return; }
       if (document.querySelector('#main .qa')) out.push({ where: '新复述', kind: '新开的复述页里不该有问答', detail: '' });
       if (!head.querySelector('[data-goqa="zz-n1"]')) out.push({ where: '新复述', kind: '新开的复述页没连回原来的回答', detail: '' });
-      if (document.getElementById('ask-form').hidden || document.getElementById('ask-input').placeholder !== '用自己的话讲讲') out.push({ where: '新复述', kind: '新开的复述页，输入框不对', detail: document.getElementById('ask-input').placeholder });
+      if (document.getElementById('ask-form').hidden || document.getElementById('ask-input').placeholder !== '一两句话讲讲就行') out.push({ where: '新复述', kind: '新开的复述页，输入框不对', detail: document.getElementById('ask-input').placeholder });
       document.getElementById('main').click();
     },
     () => {
