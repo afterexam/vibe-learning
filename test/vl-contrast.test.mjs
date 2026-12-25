@@ -397,3 +397,390 @@ test('serve.mjs /_login inlines vendor/vl-theme.css, uses --rule-ui border and -
   const vendorRes = await fetch(`${base}/_vendor/vl-theme.css`);
   assert.equal(vendorRes.status, 401, 'Unauthenticated /_vendor/vl-theme.css must still be blocked by gate()');
 });
+
+function parseCssColor(str) {
+  const s = str.trim();
+  let m = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/);
+  if (m) {
+    const a = m[4] === undefined ? 1 : Number(m[4]);
+    return { rgb: [Number(m[1]), Number(m[2]), Number(m[3])], alpha: a };
+  }
+  m = s.match(/^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)$/);
+  if (m) {
+    const a = m[4] === undefined ? 1 : Number(m[4]);
+    return { rgb: [Number(m[1]) * 255, Number(m[2]) * 255, Number(m[3]) * 255], alpha: a };
+  }
+  throw new Error(`Unsupported computed color format: ${str}`);
+}
+
+function parseThemePercentTokens(css) {
+  const darkIdx = css.indexOf('@media (prefers-color-scheme: dark)');
+  assert.ok(darkIdx > 0, 'vendor/vl-theme.css must define @media (prefers-color-scheme: dark)');
+  const extract = (src) => {
+    const out = {};
+    for (const m of src.matchAll(/(--[a-z0-9-]+)\s*:\s*(\d+(?:\.\d+)?)%\s*;/g)) {
+      out[m[1]] = Number(m[2]) / 100;
+    }
+    return out;
+  };
+  return { light: extract(css.slice(0, darkIdx)), dark: extract(css.slice(darkIdx)) };
+}
+
+test('shared a11y layer: .in-l.mk code lines and line numbers meet SC 1.4.3 (>= 4.5:1) in light and dark modes', () => {
+  const themeCss = fs.readFileSync(path.join(HERE, 'vendor', 'vl-theme.css'), 'utf8');
+  const a11yCss = fs.readFileSync(path.join(HERE, 'vendor', 'vl-a11y.css'), 'utf8');
+  const tmpl = fs.readFileSync(path.join(HERE, 'template.html'), 'utf8');
+  const { light, dark } = parseThemeTokens(themeCss);
+
+  // template.html must not keep the old 55% transparent color-mix rule for .in-l.mk
+  assert.doesNotMatch(tmpl, /\.in-l\.mk\s*\{/, 'template.html must delegate .in-l.mk contrast styling to vendor/vl-a11y.css');
+
+  const mkRule = getCssRuleBody(a11yCss, '.in-l.mk');
+  assert.match(mkRule, /background:\s*var\(--marker\)\s*;/, '.in-l.mk must use solid var(--marker) background');
+  assert.match(mkRule, /color:\s*var\(--marker-ink\)\s*;/, '.in-l.mk must use var(--marker-ink) text color');
+  assert.doesNotMatch(mkRule, /color-mix|transparent/, '.in-l.mk must not dilute background with color-mix or transparent');
+
+  const mkLineNumRule = getCssRuleBody(a11yCss, '.in-l.mk i');
+  assert.match(mkLineNumRule, /color:\s*var\(--marker-ink\)\s*;/, '.in-l.mk i line number must use var(--marker-ink)');
+
+  for (const [mode, t] of [['light', light], ['dark', dark]]) {
+    const cr = contrastRatio(parseHex(t['--marker-ink']), parseHex(t['--marker']));
+    assert.ok(cr >= 4.5, `${mode} .in-l.mk / .in-l.mk i (--marker-ink on --marker) contrast ${cr.toFixed(2)}:1 < 4.5:1`);
+  }
+});
+
+test('shared a11y layer: all 18 .cpop .sw color swatch borders meet SC 1.4.11 (>= 3.0:1) in light and dark modes', () => {
+  const themeCss = fs.readFileSync(path.join(HERE, 'vendor', 'vl-theme.css'), 'utf8');
+  const a11yCss = fs.readFileSync(path.join(HERE, 'vendor', 'vl-a11y.css'), 'utf8');
+  const tmpl = fs.readFileSync(path.join(HERE, 'template.html'), 'utf8');
+  const { light, dark } = parseThemeTokens(themeCss);
+  const pct = parseThemePercentTokens(themeCss);
+
+  assert.ok(typeof pct.light['--swatch-edge-mix'] === 'number', 'light --swatch-edge-mix must be defined in vendor/vl-theme.css');
+  assert.ok(typeof pct.dark['--swatch-edge-mix'] === 'number', 'dark --swatch-edge-mix must be defined in vendor/vl-theme.css');
+
+  // template.html must not keep the old 45% transparent border or conflicting hover/selected rules
+  const tmplSw = getCssRuleBody(tmpl, '.cpop .sw');
+  assert.doesNotMatch(tmplSw, /border\s*:|color-mix|transparent/, 'template.html .cpop .sw must not keep transparent diluted border');
+  assert.doesNotMatch(tmpl, /\.cpop\s+\.sw:hover\s*\{/, 'template.html must delegate .cpop .sw:hover border to vendor/vl-a11y.css');
+  assert.doesNotMatch(tmpl, /\.cpop\s+\.sw\.on\s*\{/, 'template.html must delegate .cpop .sw.on ring to vendor/vl-a11y.css');
+
+  const swRule = getCssRuleBody(a11yCss, '.cpop .sw');
+  assert.match(swRule, /border:\s*1px\s+solid\s+color-mix\(in srgb,\s*var\(--te\)\s+var\(--swatch-edge-mix,\s*\d+%\),\s*var\(--ink\)\)\s*;/);
+  assert.doesNotMatch(swRule, /transparent/, '.cpop .sw border must not mix with transparent');
+
+  const swHoverRule = getCssRuleBody(a11yCss, '.cpop .sw:hover');
+  const hoverMixMatch = swHoverRule.match(/border-color:\s*color-mix\(in srgb,\s*var\(--te\)\s+(\d+)%,\s*var\(--ink\)\)\s*;/);
+  assert.ok(hoverMixMatch, '.cpop .sw:hover must use solid color-mix with var(--ink)');
+  const hoverRatio = Number(hoverMixMatch[1]) / 100;
+
+  const swOnRule = getCssRuleBody(a11yCss, '.cpop .sw.on');
+  assert.match(swOnRule, /color-mix\(in srgb,\s*var\(--te\)\s+var\(--swatch-edge-mix,\s*\d+%\),\s*var\(--ink\)\)/);
+
+  const tags = [...tmpl.matchAll(/\[data-tag="([a-z]+)"\]\s*\{\s*--tc:\s*(#[0-9a-fA-F]{6});\s*--te:\s*(#[0-9a-fA-F]{6});\s*\}/g)];
+  assert.equal(tags.length, 18, `Expected 18 [data-tag] definitions, found ${tags.length}`);
+
+  for (const [mode, t, edgeMix] of [
+    ['light', light, pct.light['--swatch-edge-mix']],
+    ['dark', dark, pct.dark['--swatch-edge-mix']],
+  ]) {
+    const sheet = parseHex(t['--sheet']);
+    const ink = parseHex(t['--ink']);
+    for (const [, name, , teHex] of tags) {
+      const te = parseHex(teHex);
+      const borderRgb = mixSrgb(te, edgeMix, ink);
+      const cr = contrastRatio(borderRgb, sheet);
+      assert.ok(cr >= 3.0, `${mode} .cpop .sw[data-tag="${name}"] border on --sheet contrast ${cr.toFixed(2)}:1 < 3.0:1`);
+
+      const hoverRgb = mixSrgb(te, hoverRatio, ink);
+      const hoverCr = contrastRatio(hoverRgb, sheet);
+      assert.ok(hoverCr >= 3.0, `${mode} .cpop .sw[data-tag="${name}"]:hover border on --sheet contrast ${hoverCr.toFixed(2)}:1 < 3.0:1`);
+    }
+  }
+});
+
+test('shared a11y layer: .ask-row:focus-within across home.html and template.html meets SC 1.4.11 & SC 2.4.7 (>= 3.0:1)', () => {
+  const themeCss = fs.readFileSync(path.join(HERE, 'vendor', 'vl-theme.css'), 'utf8');
+  const a11yCss = fs.readFileSync(path.join(HERE, 'vendor', 'vl-a11y.css'), 'utf8');
+  const home = fs.readFileSync(path.join(HERE, 'home.html'), 'utf8');
+  const tmpl = fs.readFileSync(path.join(HERE, 'template.html'), 'utf8');
+  const { light, dark } = parseThemeTokens(themeCss);
+
+  // Both pages must load /_vendor/vl-a11y.css after inline </style>
+  for (const [file, src] of [['home.html', home], ['template.html', tmpl]]) {
+    const styleEnd = src.indexOf('</style>');
+    const a11yLink = src.indexOf('/_vendor/vl-a11y.css');
+    assert.ok(styleEnd > 0 && a11yLink > styleEnd, `${file} must load /_vendor/vl-a11y.css after inline </style>`);
+  }
+
+  // Local conflicting focus-within border/shadow rules must be removed
+  assert.doesNotMatch(home, /\.ask-row:focus-within\s*\{/, 'home.html must delegate .ask-row:focus-within to vendor/vl-a11y.css');
+  const tmplFocus = getCssRuleBody(tmpl, '.ask-row:focus-within');
+  assert.doesNotMatch(tmplFocus, /border-color|outline|box-shadow|color-mix/, 'template.html .ask-row:focus-within must only set background and not override focus indicator');
+
+  const a11yFocus = getCssRuleBody(a11yCss, '.ask-row:focus-within');
+  assert.match(a11yFocus, /border-color:\s*var\(--accent\)\s*;/, '.ask-row:focus-within must use solid var(--accent) border-color');
+  assert.match(a11yFocus, /outline:\s*2px\s+solid\s+var\(--accent\)\s*;/, '.ask-row:focus-within must use 2px solid var(--accent) outline');
+  assert.match(a11yFocus, /outline-offset:\s*2px\s*;/, '.ask-row:focus-within must set outline-offset: 2px');
+  assert.doesNotMatch(a11yFocus, /color-mix/, '.ask-row:focus-within must not use low-contrast color-mix');
+
+  for (const [mode, t] of [['light', light], ['dark', dark]]) {
+    const accent = parseHex(t['--accent']);
+    for (const bgName of ['--paper', '--sheet']) {
+      const cr = contrastRatio(accent, parseHex(t[bgName]));
+      assert.ok(cr >= 3.0, `${mode} .ask-row:focus-within (--accent on ${bgName}) contrast ${cr.toFixed(2)}:1 < 3.0:1`);
+    }
+  }
+});
+
+async function connectCdp(chromeProc, port) {
+  let wsUrl = '';
+  for (let i = 0; i < 150; i++) {
+    if (chromeProc.exitCode !== null) throw new Error(`Chrome exited early (${chromeProc.exitCode})`);
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/json`);
+      const tabs = await r.json();
+      const page = tabs.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+      if (page) { wsUrl = page.webSocketDebuggerUrl; break; }
+    } catch { /* retry */ }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  assert.ok(wsUrl, 'Failed to connect to headless Chrome CDP');
+  const ws = new WebSocket(wsUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', reject, { once: true });
+  });
+  let seq = 0;
+  const pending = new Map();
+  ws.addEventListener('message', (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(msg.error.message));
+      else resolve(msg.result);
+    }
+  });
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  const evalJs = async (expression) => {
+    const res = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (res.exceptionDetails) throw new Error(res.exceptionDetails.text || 'JS eval error');
+    return res.result.value;
+  };
+  return { ws, send, evalJs };
+}
+
+test('headless Chrome verifies computed light & dark contrast for .in-l.mk, all 18 .cpop .sw, and .ask-row:focus-within', { skip: !CHROME }, async (t) => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-contrast-e2e-'));
+  const chromeProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-contrast-chrome-'));
+  const srvPort = await getFreePort();
+  const cdpPort = await getFreePort();
+  const base = `http://127.0.0.1:${srvPort}`;
+
+  const topicDir = path.join(tmpHome, 'contrast-topic');
+  fs.mkdirSync(path.join(topicDir, 'data', 'qa'), { recursive: true });
+  fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({
+    slug: 'contrast-topic',
+    title: '对比度实测主题',
+    scope: '验证三类组件双主题对比度',
+    learner: '测试学习者',
+    starters: ['测试问题'],
+  }));
+  fs.writeFileSync(path.join(topicDir, 'data', 'qa', 'qa-01.json'), JSON.stringify({
+    id: 'qa-01',
+    at: '2026-12-24T00:00:00Z',
+    q: '展示代码高亮行',
+    blocks: [
+      {
+        t: 'view',
+        kind: 'instance',
+        title: '高亮代码示例',
+        code: 'const a = 1;\nconst b = a + 2;\nreturn b;',
+        marks: [{ line: 2, label: '1', note: '关键计算行' }],
+      },
+    ],
+  }));
+
+  const srv = spawn(process.execPath, [path.join(HERE, 'serve.mjs'), 'run'], {
+    cwd: HERE,
+    env: { ...process.env, VIBE_LEARNING_HOME: tmpHome, VIBE_LEARNING_PORT: String(srvPort), VIBE_LEARNING_DREAM: 'off' },
+    stdio: 'ignore',
+  });
+  const chrome = spawn(CHROME, [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--disable-dev-shm-usage',
+    '--window-size=1280,900',
+    `--remote-debugging-port=${cdpPort}`,
+    `--user-data-dir=${chromeProfile}`,
+    'about:blank',
+  ], { stdio: 'ignore' });
+
+  let ws;
+  t.after(async () => {
+    try { ws?.close(); } catch { /* ignore */ }
+    for (const proc of [chrome, srv]) {
+      proc.kill('SIGTERM');
+      await new Promise((resolve) => {
+        const timer = setTimeout(() => { proc.kill('SIGKILL'); resolve(); }, 2000);
+        proc.once('exit', () => { clearTimeout(timer); resolve(); });
+      });
+    }
+    fs.rmSync(chromeProfile, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  let ready = false;
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(`${base}/__vl`);
+      if (r.ok) { ready = true; break; }
+    } catch { /* retry */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(ready, 'serve.mjs did not become ready');
+
+  const cdp = await connectCdp(chrome, cdpPort);
+  ws = cdp.ws;
+  await cdp.send('Page.enable');
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+
+  const navigate = async (url) => {
+    await cdp.send('Page.navigate', { url });
+    for (let i = 0; i < 50; i++) {
+      const state = await cdp.evalJs('document.readyState');
+      if (state === 'complete') break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await cdp.evalJs(`localStorage.setItem('vl-tour-home', '1'); localStorage.setItem('vl-tour-learn', '1');`);
+  };
+
+  for (const mode of ['light', 'dark']) {
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: mode }] });
+
+    // 1. Learning page: .in-l.mk, .in-l.mk i, 18 .cpop .sw, and .ask-row:focus-within
+    await navigate(`${base}/contrast-topic/`);
+    await cdp.evalJs(`new Promise((resolve) => {
+      const start = Date.now();
+      const poll = () => {
+        if (document.querySelector('.in-l.mk') && document.querySelector('#ask-input')) return resolve();
+        if (Date.now() - start > 5000) return resolve();
+        setTimeout(poll, 50);
+      };
+      poll();
+    })`);
+
+    const learnData = await cdp.evalJs(`(() => {
+      const rs = getComputedStyle(document.documentElement);
+      const probe = (expr) => {
+        const d = document.createElement('div');
+        d.style.color = expr;
+        document.body.appendChild(d);
+        const c = getComputedStyle(d).color;
+        d.remove();
+        return c;
+      };
+      const paper = probe('var(--paper)');
+      const sheet = probe('var(--sheet)');
+
+      const mk = document.querySelector('.in-l.mk');
+      const mkI = mk.querySelector('i');
+      const mkCs = getComputedStyle(mk);
+      const mkICs = getComputedStyle(mkI);
+
+      // Render a temporary .cpop with all 18 [data-tag] .sw buttons to measure real computed border colors
+      const tags = ['red','pink','coral','orange','brown','sand','lime','green','mint','teal','cyan','sky','indigo','violet','purple','magenta','gray','slate'];
+      const pop = document.createElement('div');
+      pop.className = 'cpop';
+      for (const tag of tags) {
+        const b = document.createElement('button');
+        b.className = 'sw';
+        b.dataset.tag = tag;
+        pop.appendChild(b);
+      }
+      document.body.appendChild(pop);
+      const swatches = [...pop.querySelectorAll('.sw')].map((b) => ({
+        tag: b.dataset.tag,
+        borderColor: getComputedStyle(b).borderTopColor,
+        borderWidth: getComputedStyle(b).borderTopWidth,
+      }));
+      pop.remove();
+
+      const askInput = document.querySelector('#ask-input');
+      askInput.focus();
+      const askRow = document.querySelector('.ask-row');
+      const askCs = getComputedStyle(askRow);
+
+      return {
+        paper,
+        sheet,
+        mkBg: mkCs.backgroundColor,
+        mkColor: mkCs.color,
+        mkIColor: mkICs.color,
+        swatches,
+        askBorder: askCs.borderTopColor,
+        askOutlineColor: askCs.outlineColor,
+        askOutlineWidth: askCs.outlineWidth,
+        askOutlineStyle: askCs.outlineStyle,
+        askOutlineOffset: askCs.outlineOffset,
+      };
+    })()`);
+
+    const paperRgb = parseCssColor(learnData.paper).rgb;
+    const sheetRgb = parseCssColor(learnData.sheet).rgb;
+
+    const mkBg = parseCssColor(learnData.mkBg);
+    const mkColor = parseCssColor(learnData.mkColor);
+    const mkIColor = parseCssColor(learnData.mkIColor);
+    assert.equal(mkBg.alpha, 1, `${mode} .in-l.mk background must be opaque`);
+    assert.ok(contrastRatio(mkColor.rgb, mkBg.rgb) >= 4.5, `${mode} computed .in-l.mk text contrast < 4.5:1`);
+    assert.ok(contrastRatio(mkIColor.rgb, mkBg.rgb) >= 4.5, `${mode} computed .in-l.mk i line-number contrast < 4.5:1`);
+
+    assert.equal(learnData.swatches.length, 18);
+    for (const sw of learnData.swatches) {
+      assert.equal(sw.borderWidth, '1px', `${mode} .cpop .sw[data-tag="${sw.tag}"] must have 1px border`);
+      const border = parseCssColor(sw.borderColor);
+      assert.equal(border.alpha, 1, `${mode} .cpop .sw[data-tag="${sw.tag}"] border must be opaque`);
+      const cr = contrastRatio(border.rgb, sheetRgb);
+      assert.ok(cr >= 3.0, `${mode} computed .cpop .sw[data-tag="${sw.tag}"] border contrast ${cr.toFixed(2)}:1 < 3.0:1`);
+    }
+
+    assert.equal(learnData.askOutlineStyle, 'solid', `${mode} template .ask-row:focus-within must have solid outline`);
+    assert.equal(learnData.askOutlineWidth, '2px', `${mode} template .ask-row:focus-within must have 2px outline`);
+    assert.equal(learnData.askOutlineOffset, '2px', `${mode} template .ask-row:focus-within must have 2px outline-offset`);
+    const learnBorder = parseCssColor(learnData.askBorder);
+    const learnOutline = parseCssColor(learnData.askOutlineColor);
+    assert.ok(contrastRatio(learnBorder.rgb, sheetRgb) >= 3.0, `${mode} template .ask-row:focus-within border on --sheet < 3.0:1`);
+    assert.ok(contrastRatio(learnOutline.rgb, sheetRgb) >= 3.0, `${mode} template .ask-row:focus-within outline on --sheet < 3.0:1`);
+
+    // 2. Home page: .ask-row:focus-within against --paper
+    await navigate(`${base}/`);
+    const homeData = await cdp.evalJs(`(() => {
+      const q = document.querySelector('#q');
+      q.focus();
+      const row = document.querySelector('.ask-row');
+      const cs = getComputedStyle(row);
+      return {
+        borderColor: cs.borderTopColor,
+        outlineColor: cs.outlineColor,
+        outlineWidth: cs.outlineWidth,
+        outlineStyle: cs.outlineStyle,
+        outlineOffset: cs.outlineOffset,
+      };
+    })()`);
+    assert.equal(homeData.outlineStyle, 'solid', `${mode} home .ask-row:focus-within must have solid outline`);
+    assert.equal(homeData.outlineWidth, '2px', `${mode} home .ask-row:focus-within must have 2px outline`);
+    assert.equal(homeData.outlineOffset, '2px', `${mode} home .ask-row:focus-within must have 2px outline-offset`);
+    const homeBorder = parseCssColor(homeData.borderColor);
+    const homeOutline = parseCssColor(homeData.outlineColor);
+    assert.ok(contrastRatio(homeBorder.rgb, paperRgb) >= 3.0, `${mode} home .ask-row:focus-within border on --paper < 3.0:1`);
+    assert.ok(contrastRatio(homeOutline.rgb, paperRgb) >= 3.0, `${mode} home .ask-row:focus-within outline on --paper < 3.0:1`);
+  }
+});
+

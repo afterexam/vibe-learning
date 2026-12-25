@@ -306,3 +306,33 @@ main[tabindex="-1"]:focus {
   outline-offset: 2px;
 }
 
+/* ---------- WCAG 2.2 SC 1.4.3 / SC 1.4.11 / SC 2.4.7 共享组件对比度与焦点指示 ---------- */
+
+/* 高亮代码行正文与行号：使用实色标记底色与配套前景色（>= 4.5:1），与 mark.hl / .an-l 一致 */
+.in-l.mk {
+  background: var(--marker);
+  color: var(--marker-ink);
+}
+.in-l.mk i {
+  color: var(--marker-ink);
+}
+
+/* 颜色标签色块按钮：移除半透明稀释边框，使用实色高对比度轮廓（浅/深色 18 色均 >= 3.0:1） */
+.cpop .sw {
+  border: 1px solid color-mix(in srgb, var(--te) var(--swatch-edge-mix, 85%), var(--ink));
+}
+.cpop .sw:hover {
+  border-color: color-mix(in srgb, var(--te) 70%, var(--ink));
+}
+.cpop .sw.on {
+  box-shadow: 0 0 0 2px var(--sheet), 0 0 0 4px color-mix(in srgb, var(--te) var(--swatch-edge-mix, 85%), var(--ink));
+}
+
+/* 首页与学习页提问框聚焦指示器：实色主题色边框与标准外置轮廓（>= 3.0:1），与 /_login 一致 */
+.ask-row:focus-within {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+
