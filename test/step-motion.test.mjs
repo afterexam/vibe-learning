@@ -16,32 +16,37 @@ const CHROME = process.env.CHROME || [
 
 test('template.html defines all 6 declarative motion primitives and keeps DOMPurify FORBID_TAGS intact', () => {
   const html = fs.readFileSync(path.join(HERE, 'template.html'), 'utf8');
+  const svgCss = fs.readFileSync(path.join(HERE, 'vendor', 'vl-svg.css'), 'utf8');
+  const svgJs = fs.readFileSync(path.join(HERE, 'vendor', 'vl-svg.js'), 'utf8');
+  assert.match(html, /href="\/_vendor\/vl-svg\.css"/);
+  assert.match(html, /src="\/_vendor\/vl-svg\.js"/);
+  const combined = html + '\n' + svgCss + '\n' + svgJs;
   // 1. Smooth exit fades & crossfades (no transition: none on .st-off)
-  assert.doesNotMatch(html, /\.st-pic\s+\.st-off\s*\{[^}]*transition:\s*none/);
+  assert.doesNotMatch(combined, /\.st-pic\s+\.st-off\s*\{[^}]*transition:\s*none/);
   assert.match(html, /\.st-frame:not\(\.on\)\s*\{[^}]*opacity:\s*0/);
   // 2. Path draw-on via getTotalLength + stroke-dashoffset
   assert.match(html, /getTotalLength/);
-  assert.match(html, /stroke-dashoffset/);
+  assert.match(combined, /stroke-dashoffset/);
   // 3. Transform choreography (slide, scale, rotate, pulse) via individual CSS transform properties
-  assert.match(html, /data-anim="slide"/);
-  assert.match(html, /data-anim="scale"/);
-  assert.match(html, /data-anim="rotate"/);
-  const pulseBlock = html.match(/@keyframes\s+st-pulse\s*\{[\s\S]*?\n\}/);
+  assert.match(combined, /data-anim="slide"/);
+  assert.match(combined, /data-anim="scale"/);
+  assert.match(combined, /data-anim="rotate"/);
+  const pulseBlock = svgCss.match(/@keyframes\s+st-pulse\s*\{[\s\S]*?\n\}/);
   assert.ok(pulseBlock, '@keyframes st-pulse block should exist');
   assert.match(pulseBlock[0], /scale:\s*1\.06/);
   assert.doesNotMatch(pulseBlock[0], /transform:/);
-  assert.match(html, /\[data-motion="slide"\]\.st-replay-reset\s*\{\s*translate:\s*var\(--st-dx/);
-  assert.match(html, /\[data-motion="scale"\]\.st-replay-reset\s*\{\s*scale:\s*var\(--st-scale/);
-  assert.match(html, /\[data-motion="rotate"\]\.st-replay-reset\s*\{\s*rotate:\s*var\(--st-rot/);
-  assert.doesNotMatch(html, /\[data-motion="(?:slide|scale|rotate)"\]\.st-replay-reset\s*\{[^}]*transform:/);
-  assert.match(html, /will-change:\s*translate,\s*scale,\s*rotate,\s*opacity/);
+  assert.match(svgCss, /\[data-motion="slide"\]\.st-replay-reset\s*\{\s*translate:\s*var\(--st-dx/);
+  assert.match(svgCss, /\[data-motion="scale"\]\.st-replay-reset\s*\{\s*scale:\s*var\(--st-scale/);
+  assert.match(svgCss, /\[data-motion="rotate"\]\.st-replay-reset\s*\{\s*rotate:\s*var\(--st-rot/);
+  assert.doesNotMatch(svgCss, /\[data-motion="(?:slide|scale|rotate)"\]\.st-replay-reset\s*\{[^}]*transform:/);
+  assert.match(svgCss, /will-change:\s*translate,\s*scale,\s*rotate,\s*opacity/);
   // 4. Focus highlight & dimming
-  assert.match(html, /\[data-focus\]/);
+  assert.match(combined, /\[data-focus\]/);
   assert.match(html, /\.st-pic\s+\.st-dim/);
   assert.match(html, /\.st-pic\s+\.st-focus/);
   // 5. Staggered timing
-  assert.match(html, /--st-delay/);
-  assert.match(html, /--st-dur/);
+  assert.match(combined, /--st-delay/);
+  assert.match(combined, /--st-dur/);
   // 6. Playback controls & reduced motion
   assert.match(html, /data-stplay/);
   assert.match(html, /data-streplay/);
@@ -51,8 +56,8 @@ test('template.html defines all 6 declarative motion primitives and keeps DOMPur
   assert.ok(cleanupDeclIdx > 0 && motionInitIdx > 0 && cleanupDeclIdx < motionInitIdx, 'stDrawCleanup must be declared before initMotionControl');
   assert.match(html, /onChange\s*\(\s*paused\s*\)\s*\{[\s\S]*?syncDrawIn\(document,\s*true\)/);
   // Security guardrail: DOMPurify uses unified SVG_POLICY.forbidTags (including all 5 original forbidden tags + use/set/discard/mpath/iframe)
-  assert.match(html, /FORBID_TAGS:\s*SVG_POLICY\.forbidTags/);
-  assert.match(html, /forbidTags:\s*\['style',\s*'image',\s*'foreignObject',\s*'a',\s*'script'/);
+  assert.match(svgJs, /FORBID_TAGS:\s*SVG_POLICY\.forbidTags/);
+  assert.match(svgJs, /forbidTags:\s*\['style',\s*'image',\s*'foreignObject',\s*'a',\s*'script'/);
 });
 
 test('headless Chrome verifies draw-on, transforms, focus, smooth exit, playback, and DOMPurify security', { skip: !CHROME }, () => {

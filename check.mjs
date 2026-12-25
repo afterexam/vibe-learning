@@ -48,6 +48,7 @@ if (!chrome) {
 
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 const col = (name) => { try { return fs.readdirSync(path.join(dir, 'data', name)).filter((n) => n.endsWith('.json')).map((n) => readJson(path.join(dir, 'data', name, n))).filter(Boolean); } catch { return []; } };
+const skipSvgAutofit = process.env.VL_CHECK_SKIP_SVG_AUTOFIT === '1';
 const fixture = {
   id: 'zz-check', at: '9999-01-01T00:00:00Z', q: '（排版检查用的样例：11 种图）',
   marks: [{ start: 0, end: 5, text: '一句话回答' }],
@@ -58,8 +59,9 @@ const fixture = {
     { t: 'view', kind: 'draw', title: '自己画的图', alt: '两个框，一个箭头', svg: '<svg viewBox="0 0 720 200" width="720" height="200"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--accent)"/></marker></defs><rect x="20" y="60" width="200" height="80" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="120" y="106" text-anchor="middle" font-size="16">你的电脑</text><line x1="220" y1="100" x2="480" y2="100" style="stroke:var(--accent);stroke-width:2" marker-end="url(#arrow)"/><circle cx="240" cy="100" r="4" style="fill:var(--accent)"><animate attributeName="cx" from="240" to="460" dur="1.6s" repeatCount="indefinite"/></circle><rect x="480" y="60" width="220" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/><text x="590" y="106" text-anchor="middle" font-size="16">claude.ai</text><script>window.__BAD = 1</script><image href="http://example.com/x.png" x="0" y="0" width="10" height="10"/><rect onclick="window.__BAD = 2" x="0" y="0" width="5" height="5"/></svg>' },
     // 带 BOM、XML 声明、注释、DOCTYPE 的 SVG，且包含多行 tspan 公式（em 和无单位 dy）与非法 foreignObject
     { t: 'view', kind: 'draw', title: 'XML 声明与多行公式', alt: '带 XML 声明和多行公式的图', svg: '\uFEFF<?xml version="1.0" encoding="UTF-8"?>\n<!-- leading comment -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg viewBox="0 0 640 160"><rect x="20" y="20" width="600" height="120" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="320" y="54" text-anchor="middle" font-size="15" data-step="1" opacity="0.95"><tspan x="320" dy="0">质能关系</tspan><tspan x="320" dy="1.7em">$E = mc^2$</tspan><tspan x="320" dy="28">动量 $p = mv$</tspan></text><foreignObject x="0" y="0" width="10" height="10"><div class="bad-fo">x</div></foreignObject></svg>' },
-    // 回归样例：图形超出 viewBox 边界、静态图里两行文字重叠、带公式 foreignObject
-    { t: 'view', kind: 'draw', title: '边界自适应与防重叠', alt: '超出边界的框、公式和重叠的标签', svg: '<svg viewBox="0 0 420 120"><rect x="20" y="20" width="220" height="80" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="130" y="58" text-anchor="middle" font-size="14">重叠标签一</text><text x="130" y="60" text-anchor="middle" font-size="14">重叠标签二</text><text x="295" y="60" text-anchor="middle" font-size="14">$E = mc^2$</text><rect x="360" y="70" width="120" height="70" rx="8" style="fill:var(--sheet);stroke:var(--ink-3)"/><text x="420" y="110" text-anchor="middle" font-size="14">超界标签</text></svg>' },    { t: 'view', kind: 'tree', title: '组成', root: { name: '一个很长很长的根节点名字用来测试换行', note: '一句很长的说明文字，看看会不会把框撑破，再长一点再长一点', children: [{ name: '子一', note: '说明', mark: true }, { name: '子二', children: [{ name: '孙一' }, { name: '孙二' }] }] } },
+    // 回归样例：图形超出 viewBox 边界、静态图里两行文字重叠、带公式 foreignObject（仅在开启自动扩框时纳入自检）
+    ...(skipSvgAutofit ? [] : [{ t: 'view', kind: 'draw', title: '边界自适应与防重叠', alt: '超出边界的框、公式和重叠的标签', svg: '<svg viewBox="0 0 420 120"><rect x="20" y="20" width="220" height="80" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="130" y="58" text-anchor="middle" font-size="14">重叠标签一</text><text x="130" y="60" text-anchor="middle" font-size="14">重叠标签二</text><text x="295" y="60" text-anchor="middle" font-size="14">$E = mc^2$</text><rect x="360" y="70" width="120" height="70" rx="8" style="fill:var(--sheet);stroke:var(--ink-3)"/><text x="420" y="110" text-anchor="middle" font-size="14">超界标签</text></svg>' }]),
+    { t: 'view', kind: 'tree', title: '组成', root: { name: '一个很长很长的根节点名字用来测试换行', note: '一句很长的说明文字，看看会不会把框撑破，再长一点再长一点', children: [{ name: '子一', note: '说明', mark: true }, { name: '子二', children: [{ name: '孙一' }, { name: '孙二' }] }] } },
     { t: 'view', kind: 'web', center: { name: '中心概念', note: '说明' }, links: ['contains', 'partOf', 'isa', 'needs', 'causes', 'contrast', 'extends', 'example'].map((rel, i) => ({ name: '相关概念 ' + (i + 1), rel, note: '一句说明' })) },
     { t: 'view', kind: 'flow', title: '时序图', actors: [{ id: 'a', name: '浏览器' }, { id: 'b', name: '家里的路由器' }, { id: 'c', name: '网站的服务器' }, { id: 'd', name: 'claude.ai' }], steps: [{ title: '交给路由器', body: '目的地不在家里的网络里，浏览器把请求交给路由器', from: 'a', to: 'b' }, { title: '查路由表', body: '按路由表决定下一站交给谁', at: 'b' }, { title: '加密发出', body: '一句比较长的说明文字，用来测试换行会不会把格子撑破，再长一点', from: 'b', to: 'c' }, { title: '再转一站', from: 'c', to: 'd' }, { title: '原路送回', body: '说明', from: 'd', to: 'a' }] },
     { t: 'view', kind: 'flow', steps: [{ title: '没有角色的第一步', body: '说明' }, { title: '第二步', body: '说明' }] },
@@ -109,7 +111,7 @@ window.__VL_DATA = ${JSON.stringify(DATA).replace(/</g, '\\u003c')};
 window.__VL_ERRORS = [];
 window.__VL_COURSE = ${JSON.stringify(!!readJson(path.join(dir, 'topic.json'))?.course)};
 window.__VL_PARTS = ${JSON.stringify([...new Set(qas.filter((q) => q.lesson && typeof q.lesson === 'object').sort((x, y) => String(x.at).localeCompare(String(y.at))).map((q) => q.lesson.part))])};
-${process.env.VL_CHECK_SKIP_SVG_AUTOFIT === '1' ? 'window.__VL_SKIP_SVG_AUTOFIT = true;' : ''}
+${skipSvgAutofit ? 'window.__VL_SKIP_SVG_AUTOFIT = true;' : ''}
 window.addEventListener('error', (e) => window.__VL_ERRORS.push(String(e.message || e)));
 </script>`;
 const runner = `<script>
@@ -147,9 +149,10 @@ const runner = `<script>
       const svgRect = svg.getBoundingClientRect();
       if (svgRect.width <= 0 || svgRect.height <= 0) return;
       const figBox = fig.getBoundingClientRect();
-      // 窄屏上图可以在 .dw 里横向滚动（为了保住最小字号）：水平方向与 svgRect 对比，垂直方向仍与 figBox 对比
+      // 窄屏（<900px）或窄侧栏备注卡片（.card）上图可以在 .dw 里横向滚动（为了保住最小字号）：水平方向与 svgRect 对比，垂直方向仍与 figBox 对比
       const dw = svg.closest('.dw');
-      const canScrollX = !!dw && /auto|scroll/.test(getComputedStyle(dw).overflowX) && dw.scrollWidth > dw.clientWidth;
+      const allowScrollX = innerWidth < 900 || !!svg.closest('.card');
+      const canScrollX = allowScrollX && !!dw && /auto|scroll/.test(getComputedStyle(dw).overflowX) && dw.scrollWidth > dw.clientWidth;
       const figRect = canScrollX ? { left: svgRect.left, right: svgRect.right, top: figBox.top, bottom: figBox.bottom } : figBox;
       const vbRaw = (svg.getAttribute('viewBox') || '').trim().split(/[\\s,]+/).map(Number);
       const hasVb = vbRaw.length === 4 && vbRaw.every((n) => Number.isFinite(n)) && vbRaw[2] > 0 && vbRaw[3] > 0;
@@ -262,6 +265,11 @@ const runner = `<script>
       if (svg.closest('.st-frame:not(.on)')) continue;
       const sr = svg.getBoundingClientRect();
       if (sr.width < 1 || sr.height < 1) continue;
+      if (dw && innerWidth >= 900 && !svg.closest('.card') && dw.clientWidth > 0 && dw.scrollWidth > dw.clientWidth + 2) {
+        const titleEl = fig && fig.querySelector('.vt');
+        const title = titleEl ? text(titleEl) : text(fig || dw);
+        out.push({ where, kind: '桌面端 SVG 横向溢出', detail: (title ? '「' + title + '」' : '') + 'scrollWidth ' + dw.scrollWidth + ' > clientWidth ' + dw.clientWidth });
+      }
       const collapsedCard = svg.closest('.card:not(.on)');
       if (collapsedCard) {
         const cb = svg.closest('.card-body');

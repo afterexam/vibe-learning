@@ -1,0 +1,148 @@
+/* Vibe Learning 共享 SVG 渲染与声明式动效样式。
+ * 首页（home.html）和学习页（template.html）都从 /_vendor/vl-svg.css 加载这一份。 */
+
+/* draw：AI 画的图（SVG）。颜色、字体从页面继承，图里写 style="fill:var(--accent)" 这样的颜色变量 */
+.dw {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.dw > svg foreignObject.vlm-fo {
+  overflow: visible;
+  pointer-events: none;
+}
+.dw > svg .vlm-box {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  overflow: visible;
+}
+.dw > svg .vlm .katex {
+  font-size: 1.08em;
+}
+.dw > svg .vlm {
+  flex: 0 0 auto;
+  pointer-events: auto;
+  line-height: normal;
+  display: inline-block;
+  vertical-align: baseline;
+}
+/* 只管画的那张图：必须用 .dw > svg，避免误伤 KaTeX 根号/向量箭头内部的小 <svg> */
+.dw > svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0 auto;
+  overflow: hidden;
+  color: var(--ink);
+  fill: var(--ink);
+  font-family: var(--f-body);
+  font-size: 14px;
+}
+
+/* 声明式动效规则：支持独立图（.dw）与多步图层（.st-pic），与 vendor/vl-a11y.js 的 initMotionControl 配合 */
+.st-pic [data-step],
+.st-pic [data-anim],
+.st-pic [data-motion],
+.st-pic [data-focus],
+.dw [data-anim],
+.dw [data-motion] {
+  transition: opacity var(--st-dur, .38s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
+              translate var(--st-dur, .38s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
+              scale var(--st-dur, .38s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
+              rotate var(--st-dur, .38s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
+              filter .28s ease,
+              visibility 0s linear 0s;
+}
+.st-pic [data-anim],
+.st-pic [data-motion],
+.dw [data-anim],
+.dw [data-motion] {
+  transform-box: fill-box;
+  transform-origin: center;
+  will-change: translate, scale, rotate, opacity;
+}
+.st-pic .st-draw,
+.dw .st-draw {
+  stroke-dasharray: var(--st-len);
+  stroke-dashoffset: 0;
+  transition: opacity var(--st-dur, .55s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
+              stroke-dashoffset var(--st-dur, .55s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
+              visibility 0s linear 0s;
+}
+@keyframes st-pulse {
+  0%, 100% { scale: 1; }
+  50% { scale: 1.06; }
+}
+.st-pic .st-pulse-on:not(.st-off),
+.dw .st-pulse-on:not(.st-off) {
+  animation: st-pulse var(--st-dur, 1.4s) ease-in-out var(--st-delay, 0s) 2;
+}
+.st-pic .st-off,
+.dw .st-off {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--st-exit, .24s) ease,
+              translate var(--st-exit, .24s) ease,
+              scale var(--st-exit, .24s) ease,
+              rotate var(--st-exit, .24s) ease,
+              visibility 0s linear var(--st-exit, .24s);
+}
+.st-pic .st-draw.st-off,
+.st-pic .st-off .st-draw,
+.st-pic .st-draw.st-replay-reset,
+.st-pic .st-replay-reset .st-draw,
+.dw .st-draw.st-off,
+.dw .st-off .st-draw,
+.dw .st-draw.st-replay-reset,
+.dw .st-replay-reset .st-draw {
+  stroke-dashoffset: var(--st-len);
+  transition: opacity var(--st-exit, .22s) ease,
+              stroke-dashoffset var(--st-exit, .22s) ease,
+              visibility 0s linear var(--st-exit, .22s);
+}
+.st-pic [data-anim="slide"].st-off,
+.st-pic [data-motion="slide"].st-off,
+.st-pic [data-anim="slide"].st-replay-reset,
+.st-pic [data-motion="slide"].st-replay-reset,
+.dw [data-anim="slide"].st-off,
+.dw [data-motion="slide"].st-off,
+.dw [data-anim="slide"].st-replay-reset,
+.dw [data-motion="slide"].st-replay-reset {
+  translate: var(--st-dx, 0px) var(--st-dy, 18px);
+}
+.st-pic [data-anim="scale"].st-off,
+.st-pic [data-motion="scale"].st-off,
+.st-pic [data-anim="scale"].st-replay-reset,
+.st-pic [data-motion="scale"].st-replay-reset,
+.dw [data-anim="scale"].st-off,
+.dw [data-motion="scale"].st-off,
+.dw [data-anim="scale"].st-replay-reset,
+.dw [data-motion="scale"].st-replay-reset {
+  scale: var(--st-scale, .84);
+}
+.st-pic [data-anim="rotate"].st-off,
+.st-pic [data-motion="rotate"].st-off,
+.st-pic [data-anim="rotate"].st-replay-reset,
+.st-pic [data-motion="rotate"].st-replay-reset,
+.dw [data-anim="rotate"].st-off,
+.dw [data-motion="rotate"].st-off,
+.dw [data-anim="rotate"].st-replay-reset,
+.dw [data-motion="rotate"].st-replay-reset {
+  rotate: var(--st-rot, -12deg);
+}
+.st-pic .st-replay-reset,
+.dw .st-replay-reset {
+  opacity: 0 !important;
+  transition: none !important;
+  animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dw [data-anim],
+  .dw [data-motion],
+  .dw .st-pulse-on {
+    transition: none !important;
+    animation: none !important;
+  }
+}
