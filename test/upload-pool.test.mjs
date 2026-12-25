@@ -356,6 +356,22 @@ async function freePort() {
   });
 }
 
+async function waitProcessExit(proc, timeoutMs = 2000) {
+  if (proc.exitCode !== null || proc.signalCode !== null) return;
+  let timer;
+  try {
+    await Promise.race([
+      new Promise((r) => proc.once('exit', r)),
+      new Promise((r) => {
+        timer = setTimeout(r, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function startServer() {
   const port = await freePort();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-upload-home-'));
@@ -375,31 +391,49 @@ async function startServer() {
       VIBE_LEARNING_PORT: String(port),
       VIBE_LEARNING_DREAM: 'off',
     },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'ignore', 'ignore'],
   });
 
+  let closePromise = null;
+  const close = () => {
+    if (closePromise) return closePromise;
+    closePromise = (async () => {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        try { proc.kill('SIGTERM'); } catch { /* exited */ }
+        await waitProcessExit(proc, 800);
+        if (proc.exitCode === null && proc.signalCode === null) {
+          try { proc.kill('SIGKILL'); } catch { /* exited */ }
+          await waitProcessExit(proc, 1000);
+        }
+      }
+      try {
+        fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      } catch { /* ignore */ }
+    })();
+    return closePromise;
+  };
+
   const baseUrl = `http://127.0.0.1:${port}`;
-  const deadline = Date.now() + 15000;
-  while (Date.now() < deadline) {
-    try {
-      const r = await fetch(`${baseUrl}/__vl`);
-      if (r.ok) break;
-    } catch { /* waiting */ }
-    await delay(100);
+  try {
+    let ready = false;
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      if (proc.exitCode !== null || proc.signalCode !== null) {
+        throw new Error(`serve.mjs exited early (code=${proc.exitCode}, signal=${proc.signalCode})`);
+      }
+      try {
+        const r = await fetch(`${baseUrl}/__vl`);
+        if (r.ok) { ready = true; break; }
+      } catch { /* waiting */ }
+      await delay(100);
+    }
+    if (!ready) throw new Error(`serve.mjs did not become ready on ${baseUrl} within 15s`);
+  } catch (err) {
+    await close();
+    throw err;
   }
 
-  return {
-    baseUrl,
-    home,
-    async close() {
-      proc.kill('SIGTERM');
-      await Promise.race([
-        new Promise((r) => proc.once('exit', r)),
-        delay(800).then(() => { try { proc.kill('SIGKILL'); } catch { /* exited */ } }),
-      ]);
-      fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-    },
-  };
+  return { baseUrl, home, close };
 }
 
 async function startChromeCdp() {
@@ -412,108 +446,173 @@ async function startChromeCdp() {
     '--remote-debugging-port=0',
     `--user-data-dir=${userDataDir}`,
     'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
 
-  const wsUrl = await new Promise((resolve, reject) => {
-    let stderr = '';
-    const timer = setTimeout(() => reject(new Error('Chrome CDP timeout: ' + stderr)), 30000);
-    chrome.stderr.on('data', (chunk) => {
-      stderr += chunk.toString();
-      const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
-      if (m) { clearTimeout(timer); resolve(m[1]); }
-    });
-    chrome.once('exit', (code) => {
-      clearTimeout(timer);
-      reject(new Error(`Chrome exited early (${code}): ${stderr}`));
-    });
-  });
+  let ws = null;
+  let closePromise = null;
+  const close = () => {
+    if (closePromise) return closePromise;
+    closePromise = (async () => {
+      try { ws?.close(); } catch { /* ignore */ }
+      if (chrome.exitCode === null && chrome.signalCode === null) {
+        try { chrome.kill('SIGKILL'); } catch { /* already exited */ }
+        await waitProcessExit(chrome, 2000);
+      }
+      try {
+        fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      } catch { /* ignore */ }
+    })();
+    return closePromise;
+  };
 
-  const baseHttp = wsUrl.replace(/^ws:\/\//, 'http://').replace(/\/devtools\/browser\/.*$/, '');
-  let pageTarget = null;
-  const deadline = Date.now() + 30000;
-  while (Date.now() < deadline) {
-    try {
-      const list = await (await fetch(`${baseHttp}/json/list`)).json();
-      pageTarget = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-      if (pageTarget) break;
-    } catch { /* retry */ }
-    await delay(100);
-  }
-  assert.ok(pageTarget, 'CDP page target not found');
-
-  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => {
-    ws.addEventListener('open', resolve, { once: true });
-    ws.addEventListener('error', reject, { once: true });
-  });
-
-  let seq = 0;
-  const pending = new Map();
-  ws.addEventListener('message', (ev) => {
-    const msg = JSON.parse(String(ev.data));
-    if (msg.id && pending.has(msg.id)) {
-      const { resolve, reject } = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-      else resolve(msg.result);
-    }
-  });
-
-  function send(method, params = {}) {
-    const id = ++seq;
-    ws.send(JSON.stringify({ id, method, params }));
-    return new Promise((resolve, reject) => {
-      const t = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, 20000);
-      pending.set(id, {
-        resolve: (r) => { clearTimeout(t); resolve(r); },
-        reject: (e) => { clearTimeout(t); reject(e); },
-      });
-    });
-  }
-
-  async function evalJs(expression) {
-    const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    if (r.exceptionDetails) {
-      throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || JSON.stringify(r.exceptionDetails));
-    }
-    return r.result ? r.result.value : undefined;
-  }
-
-  await send('Page.enable');
-  await send('Runtime.enable');
-
-  async function navigate(url) {
-    const loaded = new Promise((resolve) => {
-      const onMsg = (ev) => {
-        const msg = JSON.parse(String(ev.data));
-        if (msg.method === 'Page.loadEventFired') {
-          ws.removeEventListener('message', onMsg);
-          resolve();
+  try {
+    const wsUrl = await new Promise((resolve, reject) => {
+      let stderr = '';
+      const timer = setTimeout(() => {
+        chrome.stderr.off('data', onData);
+        chrome.off('exit', onExit);
+        reject(new Error('Chrome CDP timeout: ' + stderr));
+      }, 30000);
+      const onData = (chunk) => {
+        stderr += chunk.toString();
+        const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+        if (m) {
+          clearTimeout(timer);
+          chrome.stderr.off('data', onData);
+          chrome.off('exit', onExit);
+          chrome.stderr.resume();
+          resolve(m[1]);
         }
       };
-      ws.addEventListener('message', onMsg);
+      const onExit = (code, signal) => {
+        clearTimeout(timer);
+        chrome.stderr.off('data', onData);
+        reject(new Error(`Chrome exited early (code=${code}, signal=${signal}): ${stderr}`));
+      };
+      chrome.stderr.on('data', onData);
+      chrome.once('exit', onExit);
     });
-    await send('Page.navigate', { url });
-    await loaded;
-  }
 
-  return {
-    send,
-    evalJs,
-    navigate,
-    async close() {
-      try { ws.close(); } catch { /* ignore */ }
-      chrome.kill('SIGKILL');
-      await new Promise((r) => chrome.once('exit', r));
-      fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-    },
-  };
+    const baseHttp = wsUrl.replace(/^ws:\/\//, 'http://').replace(/\/devtools\/browser\/.*$/, '');
+    let pageTarget = null;
+    const deadline = Date.now() + 30000;
+    while (Date.now() < deadline) {
+      if (chrome.exitCode !== null || chrome.signalCode !== null) {
+        throw new Error(`Chrome exited while waiting for page target (code=${chrome.exitCode}, signal=${chrome.signalCode})`);
+      }
+      try {
+        const list = await (await fetch(`${baseHttp}/json/list`)).json();
+        pageTarget = list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+        if (pageTarget) break;
+      } catch { /* retry */ }
+      await delay(100);
+    }
+    assert.ok(pageTarget, 'CDP page target not found');
+
+    ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('CDP WebSocket open timeout')), 15000);
+      ws.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
+      ws.addEventListener('error', (err) => { clearTimeout(timer); reject(err); }, { once: true });
+    });
+
+    let seq = 0;
+    const pending = new Map();
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else resolve(msg.result);
+      }
+    });
+    ws.addEventListener('close', () => {
+      for (const [id, entry] of pending) {
+        pending.delete(id);
+        entry.reject(new Error('CDP WebSocket closed'));
+      }
+    });
+
+    function send(method, params = {}) {
+      const id = ++seq;
+      ws.send(JSON.stringify({ id, method, params }));
+      return new Promise((resolve, reject) => {
+        const t = setTimeout(() => { pending.delete(id); reject(new Error(`CDP timeout: ${method}`)); }, 20000);
+        pending.set(id, {
+          resolve: (r) => { clearTimeout(t); resolve(r); },
+          reject: (e) => { clearTimeout(t); reject(e); },
+        });
+      });
+    }
+
+    async function evalJs(expression) {
+      const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      if (r.exceptionDetails) {
+        throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || JSON.stringify(r.exceptionDetails));
+      }
+      return r.result ? r.result.value : undefined;
+    }
+
+    await send('Page.enable');
+    await send('Runtime.enable');
+
+    async function navigate(url, timeoutMs = 20000) {
+      let onMsg;
+      let onClose;
+      let timer;
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (onMsg) ws.removeEventListener('message', onMsg);
+        if (onClose) ws.removeEventListener('close', onClose);
+      };
+      const loaded = new Promise((resolve, reject) => {
+        timer = setTimeout(() => {
+          cleanup();
+          reject(new Error(`CDP navigate timeout (${timeoutMs}ms): ${url}`));
+        }, timeoutMs);
+        onMsg = (ev) => {
+          const msg = JSON.parse(String(ev.data));
+          if (msg.method === 'Page.loadEventFired') {
+            cleanup();
+            resolve();
+          }
+        };
+        onClose = () => {
+          cleanup();
+          reject(new Error(`CDP WebSocket closed while navigating: ${url}`));
+        };
+        ws.addEventListener('message', onMsg);
+        ws.addEventListener('close', onClose, { once: true });
+      });
+      try {
+        await send('Page.navigate', { url });
+        await loaded;
+      } catch (err) {
+        cleanup();
+        loaded.catch(() => {});
+        throw err;
+      }
+    }
+
+    return { send, evalJs, navigate, close };
+  } catch (err) {
+    await close();
+    throw err;
+  }
 }
 
-test('Browser E2E: home.html and template.html upload 10 images with K=4 pool, order, removal, and error isolation', { skip: !CHROME }, async () => {
-  const server = await startServer();
-  const cdp = await startChromeCdp();
+test('Browser E2E: home.html and template.html upload 10 images with K=4 pool, order, removal, and error isolation', { skip: !CHROME, timeout: 60000 }, async (t) => {
+  let server = null;
+  let cdp = null;
+  const cleanupAll = () => Promise.allSettled([
+    cdp ? cdp.close() : Promise.resolve(),
+    server ? server.close() : Promise.resolve(),
+  ]);
+  t.after(cleanupAll);
   try {
+    server = await startServer();
+    cdp = await startChromeCdp();
     // 1. Test home.html
     await cdp.navigate(`${server.baseUrl}/`);
     await cdp.evalJs(`(() => { localStorage.setItem('vl-tour-home', '1'); localStorage.setItem('vl-tour-learn', '1'); })()`);
@@ -677,7 +776,6 @@ test('Browser E2E: home.html and template.html upload 10 images with K=4 pool, o
     assert.equal(projResult.maxInFlight, 4, `template.html expected maxInFlight=4, got ${projResult.maxInFlight}`);
     assert.deepEqual(projResult.alts, projResult.expected);
   } finally {
-    await cdp.close();
-    await server.close();
+    await cleanupAll();
   }
 });
