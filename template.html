@@ -2736,7 +2736,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     $('crumbs').innerHTML = (courseUrl() ? '<a class="crumb-up" href="' + courseUrl() + '" title="这门课的每一集">' + esc(c.name) + '</a><span class="crumb-sep" aria-hidden="true">/</span>' : '') +
       '<button type="button" class="crumb" data-go="" title="回到开头那一页">' + esc(TOPIC.title) + '</button>' +
       '<span class="mode-badge" title="' + ({ fast: '快速模式：aibqh.tech 免费池', balanced: '均衡模式：Wajo Fo', custom: '自定义 API：浏览器直连你自己的接口' }[askMode] || '深度思考模式：whu DeepSeek') + '">' + (MODE_LABEL[askMode] || '深度思考') + '</span>';
-    $('ask-input').placeholder = retellOf(S.page) && !pageQAs(S.page).length ? '一两句话讲讲，口语就行' : retellOf(S.page) && askRounds(S.page) ? '接着讲' : S.page ? '在这一页接着问' : '想到什么就问';
+    $('ask-input').placeholder = retellOf(S.page) && !pageQAs(S.page).length ? '一两句话讲讲就行' : retellOf(S.page) && askRounds(S.page) ? '接着讲' : S.page ? '在这一页接着问' : '想到什么就问';
     // 复述合集页上没有可问的；有过复述，顶栏才有「复述」
     $('ask-form').hidden = S.page === RT;
     $('btn-retells').hidden = S.page !== RT && !retellPages().some((t) => pageQAs(t).length);

@@ -21,7 +21,7 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
 const POINTS = [
   { id: 'p1', name: '导数', level: '已掌握', why: '用自己的话讲对了', retell: '对', signs: ['复述'], qa: ['q1', 'r1'], at: iso(50 * HOUR) },
   { id: 'p2', name: '极限的 ε-δ 定义', level: '大概懂', why: '接着问了更深的', stuck: '分不清谁先取', signs: ['反复问'], qa: ['q1'], at: iso(100 * HOUR) },
-  { id: 'p3', name: '连续', level: '讲过', myth: '他以为连续就一定可导，其实 |x| 在 0 处连续但不可导', qa: ['q1'], at: iso(60 * HOUR) },
+  { id: 'p3', name: '连续', level: '讲过', myth: '以为连续就一定可导，其实 |x| 在 0 处连续但不可导', qa: ['q1'], at: iso(60 * HOUR) },
 ];
 function seed(root) {
   write(path.join(root, 'learner-profile.json'), { v: 2, at: iso(30 * HOUR), mode: 'deep', from: ['t1'], general: '喜欢先看例子（项目 t1）。', subjects: { 数学: '学到导数（项目 t1）。', 物理: '学到牛顿定律。' }, prev: { general: '旧习惯', subjects: { 物理: '旧物理' } } });

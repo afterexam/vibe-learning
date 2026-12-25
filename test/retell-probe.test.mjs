@@ -105,9 +105,9 @@ test('做梦看得到追问的过程；没改过来的记成误区，讲对了�
   assert.match(signalNote(sigs.get('r1')), /导师这次只追问，还没对答案/);
   assert.match(signalNote(sigs.get('r2')), /他没接着讲，点了「直接对答案」/);
   const ctx = { known: new Set(qas.map((q) => q.id)), sigs, times: new Map() };
-  const one = mergePoints([], [{ name: '重传', level: '讲过', retell: '偏', myth: '他以为丢一个包要从头重传，其实只重传丢的', qa: ['r2'] }], ctx).points;
-  assert.match(pointsForTutor(one), /误区（[^）]*先用一句话点明[^）]*）：重传：他以为丢一个包要从头重传/);
-  assert.match(pointsForDream(one), /；误区：他以为/);
+  const one = mergePoints([], [{ name: '重传', level: '讲过', retell: '偏', myth: '以为丢一个包要从头重传，其实只重传丢的', qa: ['r2'] }], ctx).points;
+  assert.match(pointsForTutor(one), /误区（[^）]*先用一句话点明[^）]*）：重传：以为丢一个包要从头重传/);
+  assert.match(pointsForDream(one), /；误区：以为/);
   assert.equal(mergePoints(one, [{ id: 'p1', stuck: '' }], ctx).points[0].myth, one[0].myth, '没提到就留着');
   const two = mergePoints(one, [{ id: 'p1', level: '已掌握', retell: '对', qa: ['r3'] }], ctx).points;
   assert.equal(two[0].myth, undefined);
