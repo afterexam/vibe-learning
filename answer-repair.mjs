@@ -104,7 +104,7 @@ const RULES_VIEW_COMMON = [
 ];
 const RULES_VIEW_STEPS = [
   `- steps 图的话：写在 steps[].md，或按「话写在图里」每页一句短话包在 \`<g data-say>\` 里（每页不超过 ${MAX_SAY_UNITS_PER_STEP} 字），不堆段落。`,
-  '- steps 图：steps 数组 2–7 步，每步有 md（或 say）；svg 里的 data-step 写成「2」或「2-3」，data-say 写正整数页码，页码都在 1 到 steps 步数之间。',
+  '- steps 图：steps 数组 2–7 步，每步有 md（或 say）；data-step 与 data-say 仅允许用于 kind: "steps" 视图（静态 draw 视图禁止使用），svg 里的 data-step 写成「2」或「2-3」，data-say 写正整数页码，页码都在 1 到 steps 步数之间。',
 ];
 const RULES_VIEW_CARD = [
   '- 侧栏备注卡片（300px 窄卡）：使用 kind: "draw" 精简小图，viewBox 宽 300（如 `viewBox=\'0 0 300 180\'`），高度不超过 200，四周留至少 10 安全边距，字号不低于 13，元素不超过 4 样，禁用 steps 翻页图。',
