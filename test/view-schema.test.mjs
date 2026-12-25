@@ -594,17 +594,17 @@ test('malformed structured view sub-items (string shorthands, empty objects, nul
       expect: /steps\[0\]/,
     },
     {
-      name: 'web null element in links',
+      name: 'web all null links',
       view: {
         t: 'view',
         kind: 'web',
         center: { name: 'DNS' },
-        links: [{ rel: 'needs', name: 'UDP 53' }, null],
+        links: [null],
       },
-      expect: /links\[1\]/,
+      expect: /links\[0\]/,
     },
     {
-      name: 'cause null element in chain',
+      name: 'cause null element leaves fewer than 2 objects in chain',
       view: {
         t: 'view',
         kind: 'cause',
@@ -622,7 +622,7 @@ test('malformed structured view sub-items (string shorthands, empty objects, nul
       expect: /pairs\[0\]\.real/,
     },
     {
-      name: 'layers null element in layers',
+      name: 'layers null element leaves fewer than 2 objects in layers',
       view: {
         t: 'view',
         kind: 'layers',
@@ -678,11 +678,11 @@ test('malformed structured view sub-items (string shorthands, empty objects, nul
       expect: /parts\[0\]\.sym/,
     },
     {
-      name: 'tree null child in root.children',
+      name: 'tree all null children in root.children',
       view: {
         t: 'view',
         kind: 'tree',
-        root: { name: 'HTTP', children: [null, { name: 'GET' }] },
+        root: { name: 'HTTP', children: [null] },
       },
       expect: /root\.children\[0\]/,
     },
@@ -702,6 +702,176 @@ test('malformed structured view sub-items (string shorthands, empty objects, nul
       topicRes.warnings.some((w) => c.expect.test(w)),
       `checkTopic parity failed for ${c.name}: ${topicRes.warnings.join('; ')}`,
     );
+  }
+});
+
+test('renderable numeric names, partial missing fields, boolean/empty values, and mixed null items pass with ok: true and 0 repair calls', async () => {
+  const passCases = [
+    {
+      name: 'tree numeric node names (BST)',
+      view: {
+        t: 'view',
+        kind: 'tree',
+        title: '二叉搜索树',
+        root: { name: 5, children: [{ name: 3 }, { name: 7 }] },
+      },
+      expectWarn: null,
+    },
+    {
+      name: 'compare numeric items[].name',
+      view: {
+        t: 'view',
+        kind: 'compare',
+        title: '版本对比',
+        items: [{ name: 2024 }, { name: 2025 }],
+        rows: [{ aspect: '性能', values: ['1x', '2x'] }],
+      },
+      expectWarn: null,
+    },
+    {
+      name: 'timeline one event missing when',
+      view: {
+        t: 'view',
+        kind: 'timeline',
+        title: 'HTTP 演进',
+        events: [{ when: '1997', what: 'HTTP/1.1' }, { what: 'HTTP/2' }],
+      },
+      expectWarn: /when/,
+    },
+    {
+      name: 'scale one item missing name but has label',
+      view: {
+        t: 'view',
+        kind: 'scale',
+        title: '延迟量级',
+        items: [{ label: '1 ns', value: 1 }, { name: 'RAM', value: 100 }],
+      },
+      expectWarn: /name/,
+    },
+    {
+      name: 'compare one row has empty aspect',
+      view: {
+        t: 'view',
+        kind: 'compare',
+        title: 'TCP vs UDP',
+        items: [{ name: 'TCP' }, { name: 'UDP' }],
+        rows: [
+          { aspect: '', values: ['面向连接', '无连接'] },
+          { aspect: '延迟', values: ['较高', '较低'] },
+        ],
+      },
+      expectWarn: /aspect/,
+    },
+    {
+      name: 'instance rows[].value is boolean true',
+      view: {
+        t: 'view',
+        kind: 'instance',
+        title: '配置项',
+        rows: [{ label: 'keepAlive', value: true }],
+      },
+      expectWarn: null,
+    },
+    {
+      name: 'instance rows[].value is empty string',
+      view: {
+        t: 'view',
+        kind: 'instance',
+        title: '请求头',
+        rows: [{ label: 'X-Custom', value: '' }],
+      },
+      expectWarn: /value/,
+    },
+    {
+      name: 'formula one part missing means',
+      view: {
+        t: 'view',
+        kind: 'formula',
+        title: '质能方程',
+        tex: 'E = mc^2',
+        parts: [{ sym: 'E', means: '能量' }, { sym: 'c' }],
+      },
+      expectWarn: /means/,
+    },
+    {
+      name: 'tree mixed null child alongside valid child',
+      view: {
+        t: 'view',
+        kind: 'tree',
+        root: { name: 'HTTP', children: [null, { name: 'GET' }] },
+      },
+      expectWarn: /root\.children\[0\]/,
+    },
+    {
+      name: 'web mixed null link alongside valid link',
+      view: {
+        t: 'view',
+        kind: 'web',
+        center: { name: 'DNS' },
+        links: [{ rel: 'needs', name: 'UDP 53' }, null],
+      },
+      expectWarn: /links\[1\]/,
+    },
+    {
+      name: 'compare mixed null item alongside 2 valid items',
+      view: {
+        t: 'view',
+        kind: 'compare',
+        items: [{ name: 'TCP' }, { name: 'UDP' }, null],
+        rows: [{ aspect: '延迟', values: ['高', '低'] }],
+      },
+      expectWarn: /items\[2\]/,
+    },
+    {
+      name: 'cause mixed null item alongside 2 valid items',
+      view: {
+        t: 'view',
+        kind: 'cause',
+        chain: [{ text: '缓存过期' }, { text: '回源穿透' }, null],
+      },
+      expectWarn: /chain\[2\]/,
+    },
+    {
+      name: 'layers mixed null item alongside 2 valid layers',
+      view: {
+        t: 'view',
+        kind: 'layers',
+        layers: [{ name: '应用层' }, { name: '传输层' }, null],
+      },
+      expectWarn: /layers\[2\]/,
+    },
+  ];
+
+  const text1 = { t: 'text', md: '先看图。' };
+  for (const c of passCases) {
+    const sr = validateStructuredView(c.view, { where: '第 1 张图' });
+    assert.equal(sr.ok, true, `Expected ok=true for ${c.name}, got errors: ${sr.errors.join('; ')}`);
+    assert.deepEqual(sr.errors, [], `Expected no errors for ${c.name}`);
+    if (c.expectWarn) {
+      assert.ok(
+        sr.warnings.some((w) => c.expectWarn.test(w)),
+        `${c.name}: expected ${c.expectWarn} in warnings: ${sr.warnings.join('; ')}`,
+      );
+    } else {
+      assert.deepEqual(sr.warnings, [], `Expected no warnings for ${c.name}: ${sr.warnings.join('; ')}`);
+    }
+
+    const ansText = [JSON.stringify(text1), JSON.stringify(c.view)].join('\n');
+    const ans = validateAnswer(ansText);
+    assert.equal(ans.ok, true, `Expected validateAnswer ok=true for ${c.name}`);
+    assert.equal(ans.gates.view_schema, true, `Expected view_schema=true for ${c.name}`);
+
+    let calls = 0;
+    const r = await repairAnswer({
+      text: ansText,
+      run: async () => {
+        calls++;
+        return { text: '修图失败' };
+      },
+    });
+    assert.equal(calls, 0, `${c.name}: must not call model for repair`);
+    assert.equal(r.dropped, 0, `${c.name}: must not drop renderable view`);
+    assert.deepEqual(scanAnswer(r.text).slots.map((s) => s.obj), [text1, c.view]);
   }
 });
 
