@@ -239,7 +239,7 @@ tspan.cm.on { fill: var(--accent); }
 .card-quote { border-left: 3px solid var(--marker); padding-left: 8px; color: var(--ink-3); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .card-body { max-height: 240px; overflow: hidden; }
 .card-body.clip { -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
-.card.on .card-body { max-height: none; -webkit-mask-image: none; mask-image: none; }
+.card.on .card-body { max-height: none; overflow: visible; -webkit-mask-image: none; mask-image: none; }
 .card:not(.on) .dw { overflow-x: hidden; }
 .card:not(.on) .dw > svg { width: auto; max-width: 100%; max-height: 140px; min-width: 0 !important; }
 .cq { font-weight: 650; margin: 8px 0 4px; overflow-wrap: anywhere; }
@@ -283,19 +283,17 @@ tspan.cm.on { fill: var(--accent); }
 @media (hover: none) { .rt, .keep, .undo { opacity: 1; } }
 /* 回答下面的赞 / 踩：小、淡，不抢回答的眼；点过的亮起来。点完可以顺手写一句原因（可选） */
 .fb { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 6px 0 0 6px; }
-.fb-b { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ink-3); opacity: .6; cursor: pointer; transition: opacity .12s, color .12s, background-color .12s; }
+.fb-b { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ink-3); cursor: pointer; transition: color .12s, background-color .12s; }
 .fb-b svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.qa:hover .fb-b, .card .fb-b, .fb-b:hover, .fb-b:focus-visible { opacity: 1; }
 .fb-b:hover { color: var(--accent); }
-.fb-b[aria-pressed="true"] { opacity: 1; color: var(--accent); background: var(--accent-soft); }
+.fb-b[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
 .fb-b[aria-pressed="true"] svg { fill: color-mix(in srgb, var(--accent) 22%, transparent); }
 .fb-r { display: inline-flex; align-items: center; gap: 2px; flex: 1 1 180px; max-width: 360px; margin: 0 0 0 6px; }
 .fb-in { flex: 1; min-width: 0; height: 26px; padding: 2px 8px; border: 1px solid var(--rule-ui); border-radius: 6px; background: var(--paper); color: var(--ink); font: inherit; font-size: 13px; }
 .fb-in::placeholder { color: var(--ink-3); }
-.fb-in:focus { outline: none; border-color: var(--accent); }
+.fb-in:focus { border-color: var(--accent); }
 .card .fb { margin: 2px 0 0; }
 .card:not(.on) .fb-r { display: none; }
-@media (hover: none) { .fb-b { opacity: 1; } }
 .rt-head { margin: 0 0 28px; }
 .rt-title { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font: 700 22px/1.35 var(--f-display); overflow-wrap: anywhere; }
 .rt-title svg { flex: none; width: 20px; height: 20px; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
