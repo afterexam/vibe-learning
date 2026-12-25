@@ -133,10 +133,14 @@ export function animStats(blocks) {
   let steps = 0, dataStep = 0, dataSay = 0, smil = 0;
   for (const b of blocks || []) {
     if (b?.t !== 'view') continue;
-    if (b.kind === 'steps') steps++;
+    if (b.kind === 'steps') {
+      steps++;
+      if (typeof b.svg === 'string') {
+        dataStep += (b.svg.match(/data-step=/g) || []).length;
+        dataSay += (b.svg.match(/data-say=/g) || []).length;
+      }
+    }
     for (const s of svgStrings([b])) {
-      dataStep += (s.match(/data-step=/g) || []).length;
-      dataSay += (s.match(/data-say=/g) || []).length;
       smil += (s.match(/<(animate|animateTransform|animateMotion|set)\b/g) || []).length;
     }
   }
