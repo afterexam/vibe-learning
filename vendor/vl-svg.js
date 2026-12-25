@@ -442,6 +442,8 @@
       const tcs = getComputedStyle(t);
       const tfs = parseFloat(tcs.fontSize) || 14;
       const tAnchor = tcs.textAnchor || t.getAttribute('text-anchor') || 'start';
+      const preserveWs = /^(pre|pre-wrap|break-spaces)$/i.test(tcs.whiteSpace || '') || t.getAttribute('xml:space') === 'preserve';
+      const isCollapsibleWs = (ch) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
       const totalChars = typeof t.getNumberOfChars === 'function' ? (() => { try { return t.getNumberOfChars(); } catch { return 0; } })() : 0;
       const readStartPos = (charIdx) => {
         if (!(totalChars > 0) || charIdx < 0 || charIdx >= totalChars) return null;
@@ -451,17 +453,65 @@
         } catch { /* 隐藏或未布局时回退 curX/curY */ }
         return null;
       };
+      const trimLeadingCollapsibleWs = (el) => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        let tn;
+        while ((tn = walker.nextNode())) {
+          const trimmed = tn.data.replace(/^[\t\n\r ]+/, '');
+          if (trimmed !== tn.data) tn.data = trimmed;
+          if (trimmed.length > 0) break;
+        }
+      };
       let curX = x0;
       let curY = y0;
       let charOffset = 0;
+      let seenNonWs = false;
+      let pendingWs = false;
+      const advanceChars = (raw) => {
+        if (preserveWs) {
+          const startOffset = charOffset;
+          const wsLead = raw.search(/\S/);
+          charOffset += raw.length;
+          return {
+            firstRenderedIdx: startOffset,
+            firstNonWsIdx: wsLead >= 0 ? startOffset + wsLead : -1,
+            leadingWsCollapsed: false,
+          };
+        }
+        let firstRenderedIdx = -1;
+        let firstNonWsIdx = -1;
+        let leadingWsCollapsed = false;
+        for (let i = 0; i < raw.length; i++) {
+          if (isCollapsibleWs(raw[i])) {
+            if (seenNonWs && !pendingWs) {
+              if (firstRenderedIdx === -1) firstRenderedIdx = charOffset;
+              pendingWs = true;
+            } else if (firstNonWsIdx === -1 && firstRenderedIdx === -1) {
+              leadingWsCollapsed = true;
+            }
+          } else {
+            if (pendingWs) {
+              charOffset += 1;
+              pendingWs = false;
+            }
+            if (firstRenderedIdx === -1) firstRenderedIdx = charOffset;
+            if (firstNonWsIdx === -1) firstNonWsIdx = charOffset;
+            charOffset += 1;
+            seenNonWs = true;
+          }
+        }
+        return {
+          firstRenderedIdx: firstRenderedIdx >= 0 ? firstRenderedIdx : charOffset,
+          firstNonWsIdx,
+          leadingWsCollapsed,
+        };
+      };
       const segs = [];
       for (const node of [...t.childNodes]) {
         if (node.nodeType === 3) {
           const raw = node.data || '';
-          const wsLead = raw.search(/\S/);
-          const startOffset = charOffset;
-          charOffset += raw.length;
-          if (wsLead < 0) continue;
+          const span = advanceChars(raw);
+          if (span.firstNonWsIdx < 0) continue;
           const stxt = raw.trim();
           segs.push({
             node,
@@ -474,13 +524,13 @@
             raw,
             txt: stxt,
             hasMath: hasMath(stxt),
-            measureIdx: startOffset + wsLead,
-            rawMeasureIdx: startOffset + wsLead,
+            measureIdx: span.firstNonWsIdx,
+            rawMeasureIdx: span.firstNonWsIdx,
+            leadingWsCollapsed: span.leadingWsCollapsed,
           });
         } else if (node.nodeType === 1 && node.tagName.toLowerCase() === 'tspan') {
           const raw = node.textContent || '';
-          const startOffset = charOffset;
-          charOffset += raw.length;
+          const span = advanceChars(raw);
           const sfs = parseFloat(getComputedStyle(node).fontSize) || tfs;
           const hasExplicitX = node.hasAttribute('x');
           const hasExplicitY = node.hasAttribute('y');
@@ -488,7 +538,6 @@
           if (node.hasAttribute('dx')) curX += parseSvgLen(node.getAttribute('dx'), sfs);
           if (hasExplicitY) { const ny = parseFloat(node.getAttribute('y')); if (Number.isFinite(ny)) curY = ny; }
           if (node.hasAttribute('dy')) curY += parseSvgLen(node.getAttribute('dy'), sfs);
-          const wsLead = raw.search(/\S/);
           const stxt = raw.trim();
           segs.push({
             node,
@@ -501,11 +550,12 @@
             raw,
             txt: stxt || raw,
             hasMath: hasMath(raw),
-            measureIdx: wsLead >= 0 ? startOffset + wsLead : startOffset,
-            rawMeasureIdx: startOffset,
+            measureIdx: span.firstNonWsIdx >= 0 ? span.firstNonWsIdx : span.firstRenderedIdx,
+            rawMeasureIdx: span.firstRenderedIdx,
+            leadingWsCollapsed: span.leadingWsCollapsed,
           });
-        } else {
-          charOffset += (node.textContent || '').length;
+        } else if (node.nodeType === 1) {
+          advanceChars(node.textContent || '');
         }
       }
       if (!segs.some((l) => l.hasMath)) continue;
@@ -587,6 +637,7 @@
         } else {
           const bucket = ensureTextBucket(l);
           if (bucket === t) curHasContent = true;
+          if (l.useMeasured && l.leadingWsCollapsed) trimLeadingCollapsibleWs(l.node);
           l.node.setAttribute('x', l.x);
           l.node.setAttribute('y', l.y);
           if (l.anchorOverride && l.elAnchor !== l.anchorOverride) {

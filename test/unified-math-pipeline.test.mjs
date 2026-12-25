@@ -737,3 +737,146 @@ test('Structured views keep shell/PHP $var strings literal ($PATH:$HOME, $a,$b) 
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('SVG multi-line indented <text> computes whitespace-collapsed charOffset matching single-line layout', { skip: !CHROME }, async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-svg-ws-collapse-'));
+  try {
+    const qas = [{
+      id: 'qa-ws-collapse',
+      at: 'Thu 2026-01-01 8:00 AM CST (UTC+08:00)',
+      q: 'SVG 换行缩进字符序号折叠回归',
+      blocks: [{
+        t: 'view',
+        kind: 'draw',
+        title: '多行缩进与单行基线对齐',
+        alt: '多行缩进与单行基线对齐',
+        svg: `<svg viewBox="0 0 640 300">
+          <rect x="8" y="8" width="624" height="284" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>
+          <g class="single-1"><text x="20" y="45" font-size="16">x<tspan dy="-6">2</tspan><tspan dy="6"> 与 </tspan>$y$ 有关</text></g>
+          <g class="multi-1">
+            <text x="20" y="95" font-size="16">
+              x<tspan dy="-6">2</tspan>
+              <tspan dy="6"> 与 </tspan>
+              $y$ 有关
+            </text>
+          </g>
+          <g class="single-2"><text x="20" y="145" font-size="16">速度 <tspan x="100">$v$</tspan> 很快</text></g>
+          <g class="multi-2">
+            <text x="20" y="195" font-size="16">
+              速度
+              <tspan x="100">$v$</tspan>
+              很快
+            </text>
+          </g>
+          <g class="single-3"><text x="320" y="235" text-anchor="middle" font-size="16">x<tspan dy="-6">2</tspan><tspan dy="6"> 与 </tspan>$y$ 有关</text></g>
+          <g class="multi-3">
+            <text x="320" y="275" text-anchor="middle" font-size="16">
+              x<tspan dy="-6">2</tspan>
+              <tspan dy="6"> 与 </tspan>
+              $y$ 有关
+            </text>
+          </g>
+        </svg>`,
+      }],
+    }];
+    const file = buildHtml(tmpRoot, qas);
+
+    await withCdpPage(pathToFileURL(file).href, {}, async ({ ev }) => {
+      const res = await ev(`(() => {
+        const svg = document.querySelector('.dw > svg');
+        const measureGroup = (sel) => {
+          const g = svg.querySelector(sel);
+          const rects = [];
+          for (const t of g.querySelectorAll('text')) {
+            const tspans = [...t.querySelectorAll('tspan')];
+            if (tspans.length) {
+              for (const node of [...t.childNodes]) {
+                if (node.nodeType === 3 && /\\S/.test(node.data)) {
+                  const rng = document.createRange();
+                  rng.selectNodeContents(node);
+                  const r = rng.getBoundingClientRect();
+                  if (r.width > 0 && r.height > 0) {
+                    rects.push({ kind: 'text-node', text: node.data.trim(), left: +r.left.toFixed(2), right: +r.right.toFixed(2), top: +r.top.toFixed(2), bottom: +r.bottom.toFixed(2) });
+                  }
+                } else if (node.nodeType === 1 && node.tagName.toLowerCase() === 'tspan') {
+                  const r = node.getBoundingClientRect();
+                  if (r.width > 0 && r.height > 0) {
+                    rects.push({ kind: 'tspan', text: (node.textContent || '').trim(), left: +r.left.toFixed(2), right: +r.right.toFixed(2), top: +r.top.toFixed(2), bottom: +r.bottom.toFixed(2) });
+                  }
+                }
+              }
+            } else {
+              const r = t.getBoundingClientRect();
+              if (r.width > 0 && r.height > 0) {
+                rects.push({ kind: 'text', text: (t.textContent || '').trim(), left: +r.left.toFixed(2), right: +r.right.toFixed(2), top: +r.top.toFixed(2), bottom: +r.bottom.toFixed(2) });
+              }
+            }
+          }
+          const foX = [];
+          for (const fo of g.querySelectorAll('foreignObject.vlm-fo')) {
+            const span = fo.querySelector('.vlm') || fo;
+            const r = span.getBoundingClientRect();
+            foX.push(parseFloat(fo.dataset.vlmX));
+            rects.push({
+              kind: 'fo',
+              text: (fo.textContent || '').trim(),
+              katexCount: fo.querySelectorAll('.katex').length,
+              nudged: !!fo.getAttribute('transform'),
+              left: +r.left.toFixed(2),
+              right: +r.right.toFixed(2),
+              top: +r.top.toFixed(2),
+              bottom: +r.bottom.toFixed(2),
+            });
+          }
+          const overlaps = [];
+          for (let i = 0; i < rects.length; i++) {
+            for (let j = i + 1; j < rects.length; j++) {
+              const a = rects[i];
+              const b = rects[j];
+              const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+              const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+              if (ox > 1 && oy > 1) {
+                overlaps.push({ a: a.text, b: b.text, ox: +ox.toFixed(2), oy: +oy.toFixed(2) });
+              }
+            }
+          }
+          return { rects, overlaps, foX };
+        };
+        return {
+          s1: measureGroup('.single-1'),
+          m1: measureGroup('.multi-1'),
+          s2: measureGroup('.single-2'),
+          m2: measureGroup('.multi-2'),
+          s3: measureGroup('.single-3'),
+          m3: measureGroup('.multi-3'),
+        };
+      })()`);
+
+      for (const [sKey, mKey] of [['s1', 'm1'], ['s2', 'm2'], ['s3', 'm3']]) {
+        const s = res[sKey];
+        const m = res[mKey];
+        assert.deepEqual(m.overlaps, [], `${mKey} must have no overlaps: ${JSON.stringify(m)}`);
+        assert.equal(m.foX.length, 1, `${mKey} should render 1 foreignObject.vlm-fo`);
+        assert.ok(
+          Math.abs(m.foX[0] - s.foX[0]) <= 1,
+          `${mKey} foreignObject x (${m.foX[0]}) should match single-line ${sKey} (${s.foX[0]}) without rightward shift`,
+        );
+        const sFo = s.rects.find((r) => r.kind === 'fo');
+        const mFo = m.rects.find((r) => r.kind === 'fo');
+        assert.equal(mFo.nudged, false, `${mKey} foreignObject should not be vertically nudged`);
+        assert.ok(Math.abs(mFo.left - sFo.left) <= 2, `${mKey} rendered FO left (${mFo.left}) matches ${sKey} (${sFo.left})`);
+      }
+
+      // Case 2: verify "很快" after indented newline aligns with single-line "很快"
+      const s2Fast = res.s2.rects.find((r) => r.text.includes('很快'));
+      const m2Fast = res.m2.rects.find((r) => r.text.includes('很快'));
+      assert.ok(s2Fast && m2Fast, 'both single-2 and multi-2 render 很快');
+      assert.ok(
+        Math.abs(m2Fast.left - s2Fast.left) <= 2,
+        `multi-2 很快 left (${m2Fast.left}) should match single-2 (${s2Fast.left})`,
+      );
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
