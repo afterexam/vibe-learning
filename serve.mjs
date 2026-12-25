@@ -18,7 +18,7 @@ import readline from 'node:readline';
 import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { HERE, SLUG, embed, renderTopic, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
+import { HERE, SLUG, embed, renderTopicAsync, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
 import { SVG_POLICY, createGateMap, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, summarizeTelemetry } from './visual-validator.mjs';
 import { repairAnswer } from './answer-repair.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, reportFeedback, crumb, inRequest, routeOf, count, head, tail, hostOf, task, taskOutcome, taskDefault, taskAttrs, step, startStep } from './sentry.mjs';
@@ -203,7 +203,14 @@ async function handle(req, res) {
       return res.end();
     }
     // 上次停的那一页跟着页面一起给，打开就直接画那一页，不先闪一下开头页
-    return html(res, renderTopic(dir, (t) => { const o = servedTopic(t, dir); const at = readJson(path.join(dir, 'last.json')); return o && at && typeof at.t === 'string' ? Object.assign({}, o, { lastPage: at.t }) : o; }));
+    return html(res, await renderTopicAsync(dir, async (t) => {
+      if (!t) return null;
+      const [o, at] = await Promise.all([
+        servedTopicAsync(t, dir),
+        readJsonAsync(path.join(dir, 'last.json')),
+      ]);
+      return o && at && typeof at.t === 'string' ? Object.assign({}, o, { lastPage: at.t }) : o;
+    }));
   }
   // 课程项目：截图在项目的 media/ 里；视频是 topic.json 里 course.video 写的那一个文件，字幕走同目录或显式配置的 .vtt
   if (req.method === 'GET' && parts[1] === 'media' && parts.length === 3) return sendMedia(req, res, dir, parts[2]);
@@ -267,14 +274,14 @@ async function handle(req, res) {
         const to = path.join(ROOT, '_deleted', slug + '-备注', path.relative(data, f));
         fs.mkdirSync(path.dirname(to), { recursive: true });
         fs.renameSync(f, to);
-        markTopicDirty(slug);
+        markTopicDirtyForPath(f);
       }
       return json(res, 200, { ok: true });
     }
     case 'GET col': {
       const col = p.get('col');
       if (!COLS.includes(col)) return json(res, 400, { error: 'col' });
-      return json(res, 200, { docs: listCol(data, col, p.get('orderBy')) });
+      return json(res, 200, { docs: await listColAsync(data, col, p.get('orderBy')) });
     }
     case 'POST add': {
       const col = p.get('col');
@@ -321,20 +328,28 @@ let homeMutationGen = 0;
 let homeInflight = null;
 let homeSnap = null;
 
-function markTopicDirty(slug) {
+function markTopicDirty(slug, { skipColCache = false } = {}) {
   if (!slug || !SLUG.test(slug)) return;
   HOME_DIRTY.add(slug);
-  DREAM_CACHE.delete(path.join(ROOT, slug));
+  const dir = path.join(ROOT, slug);
+  DREAM_CACHE.delete(dir);
   homeMutationGen++;
-  invalidateRevCache(path.join(ROOT, slug));
+  invalidateRevCache(dir);
+  if (!skipColCache) invalidateTopicColCaches(dir);
 }
 function markTopicDirtyForPath(filePath) {
   const rel = path.relative(ROOT, filePath);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return;
   const segs = rel.split(path.sep);
   if (!SLUG.test(segs[0])) return;
-  if (segs[1] === 'topic.json' || (segs[1] === 'data' && segs[2] === 'qa')) markTopicDirty(segs[0]);
-  else if (segs[1] === 'files') invalidateRevCache(path.join(ROOT, segs[0]));
+  if (segs[1] === 'topic.json') {
+    markTopicDirty(segs[0], { skipColCache: true });
+  } else if (segs[1] === 'data' && COLS.includes(segs[2])) {
+    invalidateColCache(path.join(ROOT, segs[0], 'data', segs[2]), segs.length === 4 ? segs[3] : undefined);
+    markTopicDirty(segs[0], { skipColCache: true });
+  } else if (segs[1] === 'files') {
+    invalidateRevCache(path.join(ROOT, segs[0]));
+  }
 }
 async function homeMapLimit(items, limit, fn) {
   const out = new Array(items.length);
@@ -521,6 +536,10 @@ function deleteTopic(res, slug) {
 
 function learner() {
   const p = readJson(path.join(ROOT, 'profile.json'));
+  return typeof p?.learner === 'string' && p.learner.trim() ? p.learner.trim() : DEFAULT_LEARNER;
+}
+async function learnerAsync() {
+  const p = await readJsonAsync(path.join(ROOT, 'profile.json'));
   return typeof p?.learner === 'string' && p.learner.trim() ? p.learner.trim() : DEFAULT_LEARNER;
 }
 
@@ -1602,8 +1621,7 @@ async function globalDream({ prof, items }) {
   return true;
 }
 // 提问时带的画像：general，加上这个项目自己那一科（学科名对不上时按包含关系找一次）。没有就是空
-function profileFor(subject) {
-  const p = readProfile();
+function formatProfileFor(p, subject) {
   if (!p) return '';
   const g = cut(p.general, Infinity); // 写的时候管过长短了，这里不再截
   let sub = '';
@@ -1619,18 +1637,55 @@ function profileFor(subject) {
 // 旧版本写的画像和底稿把讲过也算「已掌握」。原文不改，提问时加一句，等下次做梦重写了就不加了
 const OLD_PROFILE_NOTE = '（这份是旧的：里面的「已掌握」多半只是讲过，当成大概懂，用到时一句话带过，别整个跳过）';
 const OLD_BRIEF_NOTE = '（底稿里写的「已掌握」多半只是讲过，当成大概懂，用到时一句话带过，别整个跳过）';
+function profileFor(subject) {
+  return formatProfileFor(readProfile(), subject);
+}
+async function profileForAsync(subject) {
+  return formatProfileFor(await readProfileAsync(), subject);
+}
 const PROFILE_NOTE = '\n\n【从他以往的问答里整理的学习画像】（标了「推测」的只当推测）\n';
+// 每个点懂到哪，接在画像后面。旧版本做过梦、底稿里写着「已掌握」的，只带一句提醒
+function levelsFor(topic) {
+  const points = topic.dream?.points;
+  if (Array.isArray(points)) return pointsForTutor(points);
+  return topic.dream?.at && /掌握|别再从头讲/.test(String(topic.brief)) ? OLD_BRIEF_NOTE : '';
+}
+const learnerNotes = (extra, levels) => (extra ? PROFILE_NOTE + extra : '') + (levels ? '\n\n' + levels : '');
 // 给页面的项目：learner 后面接上画像（页面拼提示词时用的就是 learner），不存进 topic.json；做梦的内部记录不发给页面
 function servedTopic(topic, dir = null) {
   if (!topic || typeof topic !== 'object') return topic;
   const { prevDream, ...t } = topic;
-  const points = t.dream?.points;
-  const levels = Array.isArray(points) ? pointsForTutor(points) : t.dream?.at && /掌握|别再从头讲/.test(String(t.brief)) ? OLD_BRIEF_NOTE : '';
+  const levels = levelsFor(topic);
   if (t.dream) t.dream = Object.fromEntries(['at', 'mode', 'qaCount', 'digest'].filter((k) => k in t.dream).map((k) => [k, t.dream[k]]));
   const extra = profileFor(t.dream?.digest?.subject);
-  if (extra || levels) t.learner = (typeof t.learner === 'string' && t.learner.trim() ? t.learner.trim() : learner()) + (extra ? PROFILE_NOTE + extra : '') + (levels ? '\n\n' + levels : '');
+  if (extra || levels) t.learner = (typeof t.learner === 'string' && t.learner.trim() ? t.learner.trim() : learner()) + learnerNotes(extra, levels);
   if (dir && t.course && typeof t.course === 'object') {
     const cap = resolveCaptions(dir, t);
+    const configuredLang = typeof t.course.captionsLang === 'string' && t.course.captionsLang.trim() ? t.course.captionsLang.trim() : '';
+    t.course = {
+      ...t.course,
+      hasCaptions: !!cap,
+      captionsLang: (cap && cap.lang) || configuredLang || 'zh',
+    };
+  }
+  return t;
+}
+async function servedTopicAsync(topic, dir = null) {
+  if (!topic || typeof topic !== 'object') return topic;
+  const { prevDream, ...t } = topic;
+  if (t.dream) t.dream = Object.fromEntries(['at', 'mode', 'qaCount', 'digest'].filter((k) => k in t.dream).map((k) => [k, t.dream[k]]));
+  const hasLearner = typeof t.learner === 'string' && t.learner.trim();
+  const hasCourse = !!(dir && t.course && typeof t.course === 'object');
+  const [extra, cap] = await Promise.all([
+    profileForAsync(t.dream?.digest?.subject),
+    hasCourse ? resolveCaptionsAsync(dir, t) : null,
+  ]);
+  const levels = levelsFor(topic);
+  if (extra || levels) {
+    const baseLearner = hasLearner ? t.learner.trim() : await learnerAsync();
+    t.learner = baseLearner + learnerNotes(extra, levels);
+  }
+  if (hasCourse) {
     const configuredLang = typeof t.course.captionsLang === 'string' && t.course.captionsLang.trim() ? t.course.captionsLang.trim() : '';
     t.course = {
       ...t.course,
@@ -1662,13 +1717,116 @@ function writeJson(f, v) {
   markTopicDirtyForPath(f);
 }
 
-function listCol(data, col, orderBy) {
-  let names = [];
-  try { names = fs.readdirSync(path.join(data, col)); } catch { /* 还没有 */ }
-  const docs = names
-    .filter((n) => n.endsWith('.json'))
-    .map((n) => ({ id: n.slice(0, -5), data: readJson(path.join(data, col, n)) }))
-    .filter((d) => d.data && typeof d.data === 'object');
+// 按集合目录缓存已解析文档（mtimeMs + size 文件指纹），合并并发扫描，代际号防旧快照回填
+const COL_CACHE_MAX_DIRS = 32;
+const COL_CACHE = new Map(); // resolved colDir -> Map<filename, { mtimeMs, size, id, data }>
+const COL_INFLIGHT = new Map(); // resolved colDir -> Promise<{ docs, gen }>
+const COL_GEN = new Map(); // resolved colDir -> number
+
+function invalidateColCache(colDir, fileName) {
+  if (!colDir) return;
+  const key = path.resolve(colDir);
+  if (COL_CACHE.has(key) || COL_INFLIGHT.has(key)) {
+    COL_GEN.set(key, (COL_GEN.get(key) || 0) + 1);
+  }
+  if (fileName) {
+    COL_CACHE.get(key)?.delete(fileName);
+  } else {
+    COL_CACHE.delete(key);
+  }
+}
+
+function invalidateTopicColCaches(dir) {
+  if (!dir) return;
+  for (const col of COLS) invalidateColCache(path.join(dir, 'data', col));
+}
+
+async function scanColDirAsync(colDir, prevEntries) {
+  let names;
+  try {
+    names = await fsp.readdir(colDir);
+  } catch {
+    return { exists: false, entries: null, docs: [] };
+  }
+  const jsonNames = names.filter((n) => n.endsWith('.json'));
+  const items = await homeMapLimit(jsonNames, REV_STAT_CONCURRENCY, async (n) => {
+    const full = path.join(colDir, n);
+    let st;
+    try {
+      st = await fsp.stat(full);
+    } catch {
+      return null;
+    }
+    const prev = prevEntries?.get(n);
+    if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) {
+      return { name: n, entry: prev };
+    }
+    const parsed = await readJsonAsync(full);
+    const valid = !!(parsed && typeof parsed === 'object');
+    return {
+      name: n,
+      entry: {
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        id: n.slice(0, -5),
+        data: valid ? parsed : null,
+      },
+    };
+  });
+  const nextEntries = new Map();
+  const docs = [];
+  for (const item of items) {
+    if (!item) continue;
+    nextEntries.set(item.name, item.entry);
+    if (item.entry.data && typeof item.entry.data === 'object') {
+      docs.push({ id: item.entry.id, data: item.entry.data });
+    }
+  }
+  return { exists: true, entries: nextEntries, docs };
+}
+
+async function loadColSnapshot(colDir) {
+  const key = path.resolve(colDir);
+  const wantGen = COL_GEN.get(key) || 0;
+  const startScan = () => {
+    const startGen = COL_GEN.get(key) || 0;
+    const prevEntries = COL_CACHE.get(key);
+    const p = scanColDirAsync(key, prevEntries)
+      .then(({ exists, entries, docs }) => {
+        if ((COL_GEN.get(key) || 0) === startGen) {
+          if (exists) {
+            COL_CACHE.delete(key);
+            COL_CACHE.set(key, entries);
+            while (COL_CACHE.size > COL_CACHE_MAX_DIRS) {
+              const oldestKey = COL_CACHE.keys().next().value;
+              COL_CACHE.delete(oldestKey);
+            }
+            if (COL_GEN.size > COL_CACHE_MAX_DIRS * 4) {
+              for (const k of COL_GEN.keys()) {
+                if (!COL_CACHE.has(k) && !COL_INFLIGHT.has(k)) COL_GEN.delete(k);
+              }
+            }
+          } else {
+            COL_CACHE.delete(key);
+          }
+        }
+        return { docs, gen: startGen };
+      })
+      .finally(() => {
+        if (COL_INFLIGHT.get(key) === p) COL_INFLIGHT.delete(key);
+      });
+    COL_INFLIGHT.set(key, p);
+    return p;
+  };
+  let res = await (COL_INFLIGHT.get(key) || startScan());
+  if (res.gen < wantGen) {
+    res = await (COL_INFLIGHT.get(key) || startScan());
+  }
+  return res.docs;
+}
+
+async function listColAsync(data, col, orderBy) {
+  const docs = (await loadColSnapshot(path.join(data, col))).map((d) => ({ id: d.id, data: d.data }));
   if (orderBy) docs.sort((a, b) => String(a.data[orderBy] ?? '').localeCompare(String(b.data[orderBy] ?? '')));
   return docs;
 }
@@ -1987,6 +2145,25 @@ function allowedVideoRoots(realDir) {
   }
   return roots;
 }
+async function allowedVideoRootsAsync(realDir) {
+  const roots = [realDir];
+  const cfg = await settingsAsync();
+  const envRaw = String(process.env.VIBE_LEARNING_VIDEO_DIRS || '').trim();
+  const configured = [
+    ...(Array.isArray(cfg.videoDirs) ? cfg.videoDirs : []),
+    ...(envRaw ? envRaw.split(path.delimiter) : []),
+  ];
+  for (const raw of configured) {
+    if (typeof raw !== 'string') continue;
+    const p = raw.trim().replace(/^~(?=[\\/]|$)/, os.homedir());
+    if (!p || !path.isAbsolute(p)) continue;
+    try {
+      const realRoot = await fsp.realpath(p);
+      if ((await fsp.stat(realRoot)).isDirectory() && !roots.includes(realRoot)) roots.push(realRoot);
+    } catch { /* 不在了 */ }
+  }
+  return roots;
+}
 // 视频要能拖进度条：浏览器按段（Range）来要，就只给那一段
 function sendVideo(req, res, dir) {
   const topic = readJson(path.join(dir, 'topic.json'));
@@ -2069,6 +2246,50 @@ function resolveCaptions(dir, topicObj = null) {
   const stem = ext ? videoReal.slice(0, -ext.length) : videoReal;
   for (const suffix of ['.vtt', '.zh.vtt', '.zh-CN.vtt', '.en.vtt']) {
     const hit = checkCandidate(stem + suffix);
+    if (hit) return hit;
+  }
+  return null;
+}
+async function resolveCaptionsAsync(dir, topicObj = null) {
+  const topic = topicObj || await readJsonAsync(path.join(dir, 'topic.json'));
+  if (!topic || !topic.course || typeof topic.course !== 'object') return null;
+  let realDir, roots;
+  try {
+    realDir = await fsp.realpath(dir);
+    roots = await allowedVideoRootsAsync(realDir);
+  } catch { return null; }
+
+  const checkCandidate = async (candidatePath) => {
+    try {
+      const real = await fsp.realpath(candidatePath);
+      if (!CAPTIONS_EXT_OK.test(real)) return null;
+      if (!roots.some((root) => isPathInsideDir(real, root))) return null;
+      const st = await fsp.stat(real);
+      if (!st.isFile()) return null;
+      return { real, size: st.size, lang: inferCaptionsLang(real, topic.course.captionsLang) };
+    } catch { return null; }
+  };
+
+  const explicit = typeof topic.course.captions === 'string' ? topic.course.captions.trim() : '';
+  if (explicit) {
+    const candidate = path.isAbsolute(explicit) ? explicit : path.resolve(dir, explicit);
+    return checkCandidate(candidate);
+  }
+
+  const videoRaw = typeof topic.course.video === 'string' ? topic.course.video.trim() : '';
+  if (!videoRaw) return null;
+  const videoCandidate = path.isAbsolute(videoRaw) ? videoRaw : path.resolve(dir, videoRaw);
+  let videoReal;
+  try {
+    videoReal = await fsp.realpath(videoCandidate);
+    if (!VIDEO_EXT_OK.test(videoReal)) return null;
+    if (!roots.some((root) => isPathInsideDir(videoReal, root))) return null;
+  } catch { return null; }
+
+  const ext = path.extname(videoReal);
+  const stem = ext ? videoReal.slice(0, -ext.length) : videoReal;
+  for (const suffix of ['.vtt', '.zh.vtt', '.zh-CN.vtt', '.en.vtt']) {
+    const hit = await checkCandidate(stem + suffix);
     if (hit) return hit;
   }
   return null;
@@ -2765,8 +2986,8 @@ function stripSvgProlog(src) {
   return s.trim();
 }
 // 检查交回来的回答：和学习页一样按大括号切出每个对象（LaTeX 少写的反斜杠照样补），
-// 再照 Antigravity App 模式交答案时的规矩查：每个对象都要解析得了、最后一个要写完、svg 要是完整的 <svg>…</svg>
-// 解析完再过共享视觉校验器的全部质量门禁（纯文字回退、SVG 不完整/超大/标签不闭合/对比度/结构错误等都拒绝）。
+// 每个对象都要解析得了、最后一个要写完；
+// 解析完再统一交给共享视觉校验器 validateBlocks 跑全部质量门禁（含 SVG 完整性/对比度与非 SVG 结构化视图 Schema 校验，与 MCP 通道保持一致）。
 function checkAnswer(text, opts = {}) {
   const isCard = !!(opts && opts.card === true);
   const objs = [];
@@ -2798,7 +3019,6 @@ function checkAnswer(text, opts = {}) {
           else return fail('第 ' + n + ' 个 JSON 对象解析不了（' + String(err?.message || '').slice(0, 80) + '），多半是图里 SVG 的引号没转义');
         }
         if (!o || typeof o !== 'object' || Array.isArray(o)) return fail('第 ' + n + ' 项不是 JSON 对象');
-        if (typeof o.svg === 'string' && !/^<svg[\s>][\s\S]*<\/svg>\s*$/i.test(stripSvgProlog(o.svg))) return fail('第 ' + n + ' 个对象的 svg 不是完整的 <svg>…</svg>');
         objs.push(o);
         start = -1;
       }
@@ -2881,6 +3101,10 @@ const NARROW = '\n\n这台电脑上，你只读得到这个学习项目的文件
 // 数据目录下的 settings.json：{ "readAnywhere": true } 让页面上的 AI 能读整台电脑的文件
 function settings() {
   const s = readJson(path.join(ROOT, 'settings.json'));
+  return s && typeof s === 'object' ? s : {};
+}
+async function settingsAsync() {
+  const s = await readJsonAsync(path.join(ROOT, 'settings.json'));
   return s && typeof s === 'object' ? s : {};
 }
 const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
@@ -3666,12 +3890,16 @@ export {
   revAsync,
   listFilesAsync,
   invalidateRevCache,
+  listColAsync,
+  invalidateColCache,
   dreamSlugs,
   doneQAs,
   topicDreamGate,
   topicDream,
   globalDreamGate,
   servedTopic,
+  servedTopicAsync,
+  profileForAsync,
   dreamTick,
   readProfileAsync,
   DREAM,

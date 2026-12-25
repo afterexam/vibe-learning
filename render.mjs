@@ -31,18 +31,123 @@ async function mapLimit(items, limit, fn) {
 export const embed = (v) => JSON.stringify(v).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 export const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
+const TEMPLATE_PATH = path.join(HERE, 'template.html');
+const SPEC_PATH = path.join(HERE, 'answer-spec.md');
+let staticShellCache = null;
+let staticShellInflight = null;
+
+function sameStaticVersion(entry, tplSt, specSt) {
+  return !!entry &&
+    entry.tplMtimeMs === tplSt.mtimeMs &&
+    entry.tplSize === tplSt.size &&
+    entry.specMtimeMs === specSt.mtimeMs &&
+    entry.specSize === specSt.size;
+}
+
+function buildStaticShell(template, spec) {
+  const specJson = embed(spec);
+  const svgPolicyJson = embed(SVG_POLICY);
+  const withStatic = ('<!DOCTYPE html>\n<html lang="zh-CN">\n' + template + '\n</html>\n')
+    .replace('__SPEC_JSON__', () => specJson)
+    .replace('__SVG_POLICY_JSON__', () => svgPolicyJson);
+  const titleIdx = withStatic.indexOf('__TITLE__');
+  const topicIdx = withStatic.indexOf('__TOPIC_JSON__');
+  if (titleIdx !== -1 && topicIdx !== -1 && titleIdx < topicIdx) {
+    return {
+      p0: withStatic.slice(0, titleIdx),
+      p1: withStatic.slice(titleIdx + '__TITLE__'.length, topicIdx),
+      p2: withStatic.slice(topicIdx + '__TOPIC_JSON__'.length),
+      raw: null,
+    };
+  }
+  return { p0: null, p1: null, p2: null, raw: withStatic };
+}
+
+function fillStaticShell(shell, topic) {
+  const title = escapeHtml(topic.title || 'Vibe Learning');
+  const topicJson = embed(topic);
+  if (shell.p0 !== null) {
+    return shell.p0 + title + shell.p1 + topicJson + shell.p2;
+  }
+  return shell.raw
+    .replace('__TITLE__', () => title)
+    .replace('__TOPIC_JSON__', () => topicJson);
+}
+
+function getStaticShellSync() {
+  const tplSt = fs.statSync(TEMPLATE_PATH);
+  const specSt = fs.statSync(SPEC_PATH);
+  if (sameStaticVersion(staticShellCache, tplSt, specSt)) {
+    return staticShellCache.shell;
+  }
+  const spec = fs.readFileSync(SPEC_PATH, 'utf8');
+  const template = fs.readFileSync(TEMPLATE_PATH, 'utf8');
+  const shell = buildStaticShell(template, spec);
+  staticShellCache = {
+    tplMtimeMs: tplSt.mtimeMs,
+    tplSize: tplSt.size,
+    specMtimeMs: specSt.mtimeMs,
+    specSize: specSt.size,
+    shell,
+  };
+  return shell;
+}
+
+async function getStaticShellAsync() {
+  const [tplSt, specSt] = await Promise.all([
+    fsp.stat(TEMPLATE_PATH),
+    fsp.stat(SPEC_PATH),
+  ]);
+  if (sameStaticVersion(staticShellCache, tplSt, specSt)) {
+    return staticShellCache.shell;
+  }
+  if (sameStaticVersion(staticShellInflight, tplSt, specSt)) {
+    return staticShellInflight.promise;
+  }
+  const entry = {
+    tplMtimeMs: tplSt.mtimeMs,
+    tplSize: tplSt.size,
+    specMtimeMs: specSt.mtimeMs,
+    specSize: specSt.size,
+    promise: null,
+  };
+  entry.promise = (async () => {
+    const [template, spec] = await Promise.all([
+      fsp.readFile(TEMPLATE_PATH, 'utf8'),
+      fsp.readFile(SPEC_PATH, 'utf8'),
+    ]);
+    const shell = buildStaticShell(template, spec);
+    staticShellCache = {
+      tplMtimeMs: tplSt.mtimeMs,
+      tplSize: tplSt.size,
+      specMtimeMs: specSt.mtimeMs,
+      specSize: specSt.size,
+      shell,
+    };
+    return shell;
+  })().finally(() => {
+    if (staticShellInflight === entry) staticShellInflight = null;
+  });
+  staticShellInflight = entry;
+  return entry.promise;
+}
+
 // 学习页：模板 + 这个项目的 topic.json + 回答格式
 // serve：给页面之前再加工一下（serve.mjs 用它接上学习画像）；check.mjs 不传，原样
 export function renderTopic(dir, serve = (t) => t) {
   const topic = serve(readJson(path.join(dir, 'topic.json')));
   if (!topic) return null;
-  const spec = fs.readFileSync(path.join(HERE, 'answer-spec.md'), 'utf8');
-  const template = fs.readFileSync(path.join(HERE, 'template.html'), 'utf8');
-  return '<!DOCTYPE html>\n<html lang="zh-CN">\n' + template
-    .replace('__TITLE__', () => escapeHtml(topic.title || 'Vibe Learning'))
-    .replace('__TOPIC_JSON__', () => embed(topic))
-    .replace('__SPEC_JSON__', () => embed(spec))
-    .replace('__SVG_POLICY_JSON__', () => embed(SVG_POLICY)) + '\n</html>\n';
+  return fillStaticShell(getStaticShellSync(), topic);
+}
+
+export async function renderTopicAsync(dir, serve = (t) => t) {
+  const [rawTopic, shell] = await Promise.all([
+    readJsonAsync(path.join(dir, 'topic.json')),
+    getStaticShellAsync(),
+  ]);
+  const topic = await serve(rawTopic);
+  if (!topic) return null;
+  return fillStaticShell(shell, topic);
 }
 
 // 页面代码最后改动的时间：模板、回答格式或 SVG 白名单契约改了，开着的页面就刷新

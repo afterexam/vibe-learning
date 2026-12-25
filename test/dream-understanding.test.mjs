@@ -57,7 +57,12 @@ process.stdin.on('end', () => {
     qa: (id, hoursAgo, o = {}) => write(path.join(dir, 'data', 'qa', id + '.json'), { id, q: '问' + id, at: iso(Date.now() - hoursAgo * HOUR), blocks: [{ t: 'text', md: '答' + id }], ...o }),
     vote: (answerId, vote, o = {}) => fs.appendFileSync(path.join(root, 'feedback.jsonl'), JSON.stringify({ ts: iso(Date.now()), slug: 't1', answerId, vote, kind: 'vote', ...o }) + '\n'),
     dream: () => box.mod.topicDream(dir),
-    served: () => box.mod.servedTopic(box.topic(), dir),
+    // 学习页走异步那个，别的接口走同步那个，两个要一样
+    async served() {
+      const o = box.mod.servedTopic(box.topic(), dir);
+      if (box.mod.servedTopicAsync) assert.deepEqual(await box.mod.servedTopicAsync(box.topic(), dir), o);
+      return o;
+    },
     level: (name) => box.topic().dream.points.find((p) => p.name === name)?.level,
   };
   box.reply({});
@@ -114,7 +119,7 @@ test('「已掌握」要有复述讲对的依据，只凭提问最多到「大�
   assert.match(box.logs.join('\n'), /讲过 1，大概懂 3，已掌握 1，没有复述依据、改成大概懂的 3 个/);
   assert.ok(!box.logs.join('\n').includes('弄反'), '日志只记个数');
 
-  const s = box.served();
+  const s = await box.served();
   assert.match(s.learner, /已掌握（[^）]*）：导数\n/);
   assert.match(s.learner, /大概懂（[^）]*一句话带过，别整个跳过）：极限、切线、连续\n/);
   assert.match(s.learner, /连续：和可导弄反了/);
@@ -155,7 +160,7 @@ test('旧底稿、旧画像里讲过就算的「已掌握」：还没重新做�
   box.seed({ brief: '导数：已掌握，别再从头讲', dream: { at: iso(Date.now() - 100 * HOUR), mode: 'deep', qaIds: ['q1', 'r1'], left: 0, digest: { subject: '数学', text: '已掌握导数' } } });
   const prof = { at: iso(Date.now() - 100 * HOUR), general: '喜欢例子', subjects: { 数学: '已掌握导数' } };
   write(path.join(box.root, 'learner-profile.json'), prof);
-  const s = box.served();
+  const s = await box.served();
   assert.match(s.learner, /这份是旧的[^\n]*当成大概懂[\s\S]*学习习惯：喜欢例子[\s\S]*底稿里写的「已掌握」[^\n]*别整个跳过/);
   assert.equal(s.brief, '导数：已掌握，别再从头讲');
   assert.deepEqual(read(path.join(box.root, 'learner-profile.json')), prof);
@@ -170,18 +175,18 @@ test('旧底稿、旧画像里讲过就算的「已掌握」：还没重新做�
   assert.match(headOf(p, 'r1'), /他在复述/);
   assert.equal(headOf(p, 'q1'), '');
   assert.equal(box.level('导数'), '已掌握');
-  assert.ok(!box.served().learner.includes('底稿里写的「已掌握」'), '重写过就不用再提醒');
+  assert.ok(!(await box.served()).learner.includes('底稿里写的「已掌握」'), '重写过就不用再提醒');
 });
 
 test('还没做过梦的项目、没有这些字段的旧问答：照常能用，不多带东西', async (t) => {
   const box = await sandbox(t);
   box.seed();
-  assert.equal(box.served().learner, '学习者');
+  assert.equal((await box.served()).learner, '学习者');
   box.qa('q1', 5);
   assert.equal(await box.dream(), true);
   assert.equal(headOf(box.prompts()[0], 'q1'), '### 问答 q1');
   assert.deepEqual(box.topic().dream.points, []);
-  assert.equal(box.served().learner, '学习者');
+  assert.equal((await box.served()).learner, '学习者');
 });
 
 test('总梦：带上每个点懂到哪，旧画像注明要降档，写回以后就算新的', async (t) => {
@@ -195,7 +200,7 @@ test('总梦：带上每个点懂到哪，旧画像注明要降档，写回以�
   assert.match(p, /懂到哪：已掌握：导数；大概懂：极限；卡在：极限（说不清靠近）；重点（他专门复述过的）：导数/);
   assert.match(p, /【现在的画像】（旧版本写的[^\n]*改成「大概懂」/);
   assert.equal(read(path.join(box.root, 'learner-profile.json')).v, 2);
-  assert.ok(!box.served().learner.includes('这份是旧的'));
+  assert.ok(!(await box.served()).learner.includes('这份是旧的'));
 });
 
 test('输出不能用时，日志只写多少字，不写内容', async (t) => {
