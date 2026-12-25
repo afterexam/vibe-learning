@@ -2727,8 +2727,8 @@ function stripSvgProlog(src) {
   return s.trim();
 }
 // 检查交回来的回答：和学习页一样按大括号切出每个对象（LaTeX 少写的反斜杠照样补），
-// 再照 Antigravity App 模式交答案时的规矩查：每个对象都要解析得了、最后一个要写完、svg 要是完整的 <svg>…</svg>
-// 解析完再过共享视觉校验器的全部质量门禁（纯文字回退、SVG 不完整/超大/标签不闭合/对比度/结构错误等都拒绝）。
+// 每个对象都要解析得了、最后一个要写完；
+// 解析完再统一交给共享视觉校验器 validateBlocks 跑全部质量门禁（含 SVG 完整性/对比度与非 SVG 结构化视图 Schema 校验，与 MCP 通道保持一致）。
 function checkAnswer(text, opts = {}) {
   const isCard = !!(opts && opts.card === true);
   const objs = [];
@@ -2760,7 +2760,6 @@ function checkAnswer(text, opts = {}) {
           else return fail('第 ' + n + ' 个 JSON 对象解析不了（' + String(err?.message || '').slice(0, 80) + '），多半是图里 SVG 的引号没转义');
         }
         if (!o || typeof o !== 'object' || Array.isArray(o)) return fail('第 ' + n + ' 项不是 JSON 对象');
-        if (typeof o.svg === 'string' && !/^<svg[\s>][\s\S]*<\/svg>\s*$/i.test(stripSvgProlog(o.svg))) return fail('第 ' + n + ' 个对象的 svg 不是完整的 <svg>…</svg>');
         objs.push(o);
         start = -1;
       }
