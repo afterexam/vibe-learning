@@ -19,7 +19,7 @@ import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopicAsync, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
-import { SVG_POLICY, createGateMap, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, summarizeTelemetry, isAskBack } from './visual-validator.mjs';
+import { SVG_POLICY, createGateMap, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, appendMathErrorTelemetry, summarizeTelemetry, isAskBack } from './visual-validator.mjs';
 import { repairAnswer } from './answer-repair.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, reportFeedback, crumb, inRequest, routeOf, count, head, tail, hostOf, task, taskOutcome, taskDefault, taskAttrs, step, startStep } from './sentry.mjs';
 import { recordFeedback, FEEDBACK_MAX_BODY } from './feedback.mjs';
@@ -313,6 +313,18 @@ async function handle(req, res) {
       const body = await readBody(req, res);
       if (body === undefined) return;
       if (!body || typeof body !== 'object') return json(res, 400, { error: 'telemetry' });
+      if (body.event === 'katex_error') {
+        const rec = appendMathErrorTelemetry(dir, body);
+        if (rec) {
+          report('client katex render error', {
+            level: 'warning',
+            tags: { phase: 'client_render', error_code: 'katex_error', context: rec.context },
+            extra: { slug: path.basename(dir), error: rec.error, tex: rec.tex, displayMode: rec.displayMode },
+            fingerprint: ['client-katex-error', rec.context, rec.error.slice(0, 80)],
+          });
+        }
+        return json(res, 200, { ok: true, recorded: !!rec });
+      }
       const rec = appendSvgStripTelemetry(dir, body);
       return json(res, 200, { ok: true, recorded: !!rec });
     }

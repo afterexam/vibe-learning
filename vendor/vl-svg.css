@@ -20,6 +20,16 @@
 .dw > svg .vlm .katex {
   font-size: 1.08em;
 }
+.math-fallback {
+  font-family: var(--f-mono);
+  font-size: .88em;
+  background: var(--code-bg);
+  color: var(--ink);
+  padding: .1em .35em;
+  border-radius: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .dw > svg .vlm {
   flex: 0 0 auto;
   pointer-events: auto;
