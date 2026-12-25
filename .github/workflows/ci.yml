@@ -56,7 +56,7 @@ jobs:
           fi
           "$CHROME" --version
 
-      - name: Syntax check (node --check & bash -n)
+      - name: Syntax check (JS, Bash, JSON, PowerShell)
         run: bash scripts/check-syntax.sh
 
       # npm test（node --test）会并行跑 test-home-index.mjs、test-incremental-sync.mjs 和 test/*.test.mjs
