@@ -40,6 +40,7 @@
   let ALLOWED_CALC_MODE_SET = new Set();
   let ALLOWED_DATA_ANIM_SET = new Set();
   let hooksRegistered = false;
+  let mathErrorHandler = null;
   const sanitizeState = { smilCount: 0, extraRemoved: [] };
 
   function applyPolicy(policy) {
@@ -122,6 +123,7 @@
   function init(options) {
     const opts = options || {};
     if (opts.policy) applyPolicy(opts.policy);
+    if (typeof opts.onMathError === 'function') mathErrorHandler = opts.onMathError;
     registerPurifyHooks();
     return SVG_POLICY;
   }
@@ -131,7 +133,7 @@
     const text = String(raw || '');
     if (!text.trim() || !window.DOMPurify) return '';
     registerPurifyHooks();
-    const src = stripSvgProlog(text);
+    const src = protectSvgMathLt(stripSvgProlog(text));
     if (!/^<svg[\s>]/i.test(src)) {
       if (typeof opts.onInvalid === 'function') opts.onInvalid(text);
       return '';
@@ -176,10 +178,19 @@
   }
 
   // ---------- KaTeX 公式排版 ----------
-  // 模型在 JSON 里把 \\frac 写成了 \frac，读出来成了换页符 + rac：公式里这几个控制字符换回反斜杠加字母
-  const texFix = (t) => String(t).replace(/[\f\t\b\r\v]/g, (c) => ({ '\f': '\\f', '\t': '\\t', '\b': '\\b', '\r': '\\r', '\v': '\\v' })[c]);
+  // 优先复用共享 vendor/vl-math.js（window.VLMath），缺失时提供最小安全回退
+  const VLM = () => (typeof window !== 'undefined' && window.VLMath) || null;
+  const FALLBACK_DISPLAY_ENV_RE = /\\begin\{(?:align\*?|alignat\*?|equation\*?|gather\*?|CD)\}/;
+
+  const texFix = (t) => {
+    const m = VLM();
+    if (m && typeof m.texFix === 'function') return m.texFix(t);
+    return String(t == null ? '' : t).replace(/\r\n/g, '\n');
+  };
 
   function stripMathDelims(t) {
+    const m = VLM();
+    if (m && typeof m.stripMathDelims === 'function') return m.stripMathDelims(t);
     const s = String(t == null ? '' : t).trim();
     if (/^\$\$[\s\S]*\$\$$/.test(s) && s.length >= 4) return s.slice(2, -2).trim();
     if (/^\\\[[\s\S]*\\\]$/.test(s) && s.length >= 4) return s.slice(2, -2).trim();
@@ -188,14 +199,19 @@
     return s;
   }
 
-  function renderKatex(tex, { displayMode = false, stripDelims = false } = {}) {
-    if (!window.katex) return null;
-    const src = texFix(stripDelims ? stripMathDelims(tex) : String(tex == null ? '' : tex)).trim();
-    try {
-      return window.katex.renderToString(src, { throwOnError: false, displayMode, output: 'html' }); /* 不带 MathML：选中、备注取到的字就是看到的字 */
-    } catch {
-      return null;
-    }
+  function isMixedOrMultiMath(t) {
+    const m = VLM();
+    return m && typeof m.isMixedOrMultiMath === 'function' ? m.isMixedOrMultiMath(t) : false;
+  }
+
+  function hasUnclosedMathDelim(t) {
+    const m = VLM();
+    return m && typeof m.hasUnclosedMathDelim === 'function' ? m.hasUnclosedMathDelim(t) : false;
+  }
+
+  function protectSvgMathLt(svg) {
+    const m = VLM();
+    return m && typeof m.protectSvgMathLt === 'function' ? m.protectSvgMathLt(svg) : String(svg == null ? '' : svg);
   }
 
   const MATH_RULES = [
@@ -206,46 +222,80 @@
   ];
 
   // Shell / PHP 等变量串（如 $PATH:$HOME、$a,$b、$DIR/$FILE）：单个 $...$ 内仅含变量名加末尾分隔符，且结尾 $ 紧跟字母或下划线时不当公式
-  const isShellVarSpan = (tex, nextChar) => /^[A-Za-z0-9_]+[:,/;.|-]*$/.test(tex) && /^[A-Za-z_]/.test(nextChar || '');
+  const isShellVarSpan = (tex, nextChar) => {
+    const m = VLM();
+    if (m && typeof m.isShellVarSpan === 'function') return m.isShellVarSpan(tex, nextChar);
+    return /^[A-Za-z0-9_]+[:,/;.|-]*$/.test(tex) && /^[A-Za-z_]/.test(nextChar || '');
+  };
+
+  function scanMath(text, opts) {
+    const m = VLM();
+    if (m && typeof m.scanMath === 'function') return m.scanMath(text, opts);
+    return [{ type: 'text', raw: String(text == null ? '' : text), start: 0, end: String(text == null ? '' : text).length }];
+  }
+
+  function renderKatex(tex, { displayMode = false, stripDelims = false, context = '' } = {}) {
+    if (!window.katex) return null;
+    const src = texFix(stripDelims ? stripMathDelims(tex) : String(tex == null ? '' : tex)).trim();
+    if (!src) return null;
+    const m = VLM();
+    const dispRe = (m && m.DISPLAY_ENV_RE) || FALLBACK_DISPLAY_ENV_RE;
+    const effectiveDisplay = Boolean(displayMode) || dispRe.test(src);
+    try {
+      return window.katex.renderToString(src, {
+        throwOnError: true,
+        displayMode: effectiveDisplay,
+        output: 'html', /* 不带 MathML：选中、备注取到的字就是看到的字 */
+        strict: 'ignore',
+      });
+    } catch (err) {
+      if (typeof mathErrorHandler === 'function') {
+        try {
+          mathErrorHandler({
+            event: 'katex_error',
+            tex: src.slice(0, 300),
+            error: String(err && err.message || err).slice(0, 300),
+            displayMode: effectiveDisplay,
+            context: String(context || '').slice(0, 64) || 'render',
+          });
+        } catch { /* 遥测容错 */ }
+      }
+      return null;
+    }
+  }
 
   function hasMath(t) {
+    const m = VLM();
+    if (m && typeof m.hasMath === 'function') return m.hasMath(t, { preserveCode: false });
     const s = String(t == null ? '' : t);
     for (const { re, pre, singleDollar } of MATH_RULES) {
       re.lastIndex = 0;
-      for (let m; (m = re.exec(s));) {
-        if (singleDollar && isShellVarSpan(pre ? m[2] : m[1], s[m.index + m[0].length])) continue;
+      for (let match; (match = re.exec(s));) {
+        if (singleDollar && isShellVarSpan(pre ? match[2] : match[1], s[match.index + match[0].length])) continue;
         return true;
       }
     }
     return false;
   }
 
-  function mathOut(text, { preserveCode = true, allowDisplay = true } = {}) {
+  function mathOut(text, { preserveCode = true, allowDisplay = true, context = 'text' } = {}) {
     const box = [];
-    let out = String(text == null ? '' : text);
-    if (!window.katex) return { text: out, box };
-    const put = (tex, disp, raw) => {
-      const h = renderKatex(tex, { displayMode: allowDisplay && disp });
-      if (h == null) return raw;
-      box.push(h);
-      return 'VLMATHx' + (box.length - 1) + 'x';
-    };
-    const keep = [];
-    if (preserveCode) {
-      // 代码块、行内代码里的 $ 不动
-      out = out.replace(/```[\s\S]*?```|`[^`\n]+`/g, (m) => { keep.push(m); return 'VLCODEx' + (keep.length - 1) + 'x'; });
-    }
-    for (const { re, disp, pre, singleDollar } of MATH_RULES) {
-      re.lastIndex = 0;
-      out = pre
-        ? out.replace(re, (m, p, t, offset, full) => {
-          if (singleDollar && isShellVarSpan(t, full[offset + m.length])) return m;
-          return p + put(t, disp, m.slice(p.length));
-        })
-        : out.replace(re, (m, t) => put(t, disp, m));
-    }
-    if (preserveCode && keep.length) {
-      out = out.replace(/VLCODEx(\d+)x/g, (m, i) => keep[+i]);
+    const src = String(text == null ? '' : text);
+    if (!window.katex) return { text: src, box };
+    const tokens = scanMath(src, { preserveCode });
+    if (!tokens.some((tk) => tk.type === 'math')) return { text: src, box };
+    let out = '';
+    for (let i = 0; i < tokens.length; i++) {
+      const tk = tokens[i];
+      if (tk.type !== 'math') {
+        out += tk.raw;
+        continue;
+      }
+      const h = renderKatex(tk.tex, { displayMode: allowDisplay && tk.display, context });
+      // 解析失败时降级为等宽代码片段，绝不输出红色 .katex-error 或泄漏 VLMATHx0x 占位符
+      const html = h != null ? h : ('<code class="math-fallback">' + esc(texFix(tk.tex).trim() || tk.raw) + '</code>');
+      box.push(html);
+      out += 'VLMATHx' + (box.length - 1) + 'x';
     }
     return { text: out, box };
   }
@@ -254,10 +304,10 @@
     return box && box.length ? String(html).replace(/VLMATHx(\d+)x/g, (m, i) => box[+i] ?? m) : String(html);
   }
 
-  function inlineMathHTML(t) {
+  function inlineMathHTML(t, context = 'inline') {
     const raw = String(t == null ? '' : t);
     if (!window.katex) return esc(raw);
-    const { text, box } = mathOut(raw, { preserveCode: false, allowDisplay: false });
+    const { text, box } = mathOut(raw, { preserveCode: false, allowDisplay: false, context });
     return mathIn(esc(text), box);
   }
 
@@ -375,7 +425,7 @@
     div.style.color = extractSvgMathColor(el, parentText, svg || parentText.ownerSVGElement, cs, ctx);
     const span = document.createElement('span');
     span.className = 'vlm';
-    span.innerHTML = inlineMathHTML(txt);
+    span.innerHTML = inlineMathHTML(txt, 'svg');
     div.appendChild(span);
     fo.appendChild(div);
     return fo;
@@ -559,13 +609,42 @@
             charOffset += (node.textContent || '').length;
           }
         }
-        if (!segs.some((l) => l.hasMath)) continue;
+        // 合并跨 <tspan> 拆分的公式段（例如 <tspan>$a + </tspan><tspan>b$</tspan>），以起始段位置锚定渲染
+        const mergedSegs = [];
+        for (let si = 0; si < segs.length; si++) {
+          const cur = segs[si];
+          if (hasUnclosedMathDelim(cur.raw)) {
+            let combinedRaw = cur.raw;
+            let endIdx = si;
+            let closed = false;
+            for (let sj = si + 1; sj < segs.length; sj++) {
+              combinedRaw += segs[sj].raw;
+              endIdx = sj;
+              if (hasMath(combinedRaw) && !hasUnclosedMathDelim(combinedRaw)) {
+                closed = true;
+                break;
+              }
+            }
+            if (closed) {
+              mergedSegs.push({
+                ...cur,
+                raw: combinedRaw,
+                txt: combinedRaw.trim() || combinedRaw,
+                hasMath: true,
+              });
+              si = endIdx;
+              continue;
+            }
+          }
+          mergedSegs.push(cur);
+        }
+        if (!mergedSegs.some((l) => l.hasMath)) continue;
 
         // 独占一个 text chunk（自身起新 chunk 且下一段也起新 chunk 或已是末段）时沿用声明的 x/y 与原 text-anchor；
         // 否则用 getStartPositionOfChar 取真实左边缘起点，并将锚点固定为 'start'，避免 middle/end 时偏移或同行叠字
-        const lines = segs.map((seg, i) => {
+        const lines = mergedSegs.map((seg, i) => {
           const startsChunk = i === 0 || seg.hasExplicitX;
-          const nextStartsChunk = i === segs.length - 1 || segs[i + 1].hasExplicitX;
+          const nextStartsChunk = i === mergedSegs.length - 1 || mergedSegs[i + 1].hasExplicitX;
           if (startsChunk && nextStartsChunk) {
             return { ...seg, x: seg.curX, y: seg.curY, anchorOverride: null, useMeasured: false };
           }
@@ -1040,7 +1119,7 @@
       svg.removeAttribute('height');
       labelDrawing(svg, opts.label, opts.titleIdPrefix);
       if (opts.idPrefix) rewriteSvgIds(svg, opts.idPrefix);
-      const isStepLayer = opts.isStepLayer !== undefined ? !!opts.isStepLayer : !!svg.closest('.st.layer');
+      const isStepLayer = opts.isStepLayer !== undefined ? !!opts.isStepLayer : !!svg.closest('.st');
       entries.push({ svg, enforceMin, isStepLayer });
     }
     if (!entries.length) return 0;
@@ -1049,8 +1128,10 @@
     const autofitSvgs = [];
     const enforceMinSvgs = [];
     for (const e of entries) {
-      if (!e.isStepLayer) autofitSvgs.push(e.svg);
-      if (e.enforceMin) enforceMinSvgs.push(e.svg);
+      if (!e.isStepLayer) {
+        autofitSvgs.push(e.svg);
+        if (e.enforceMin) enforceMinSvgs.push(e.svg);
+      }
     }
 
     // 2. 公式替换阶段（跨图读后写，批次内一次性预索引样式表 fill 规则）
@@ -1185,52 +1266,70 @@
     tid = setTimeout(run, 60);
   }
 
+  function prepMotionInBatch(containers) {
+    if (!containers || !containers.length) return;
+    const stylePlans = [];
+    const drawPlans = [];
+    const seenDraw = new Set();
+    // 阶段一（集中读）：跨容器收集待写参数并统一读取所有未测量几何路径的 getTotalLength()
+    for (const container of containers) {
+      if (!container || !container.querySelectorAll) continue;
+      container.querySelectorAll('[data-anim], [data-motion], [data-delay], [data-dur]').forEach((el) => {
+        const kind = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
+        if (!el.dataset.stPrep) {
+          const delayMs = parseTimeMs(el.getAttribute('data-delay'), 0, 5000);
+          const durMs = parseTimeMs(el.getAttribute('data-dur'), 50, 5000);
+          const from = (el.getAttribute('data-from') || '').trim().toLowerCase();
+          stylePlans.push({ el, kind, delayMs, durMs, from });
+        }
+        if (kind === 'draw') {
+          const geoms = typeof el.getTotalLength === 'function' ? [el] : [...el.querySelectorAll('path, line, polyline, polygon, circle, ellipse, rect')];
+          for (const g of geoms) {
+            if (g.dataset.stLen || seenDraw.has(g)) continue;
+            seenDraw.add(g);
+            try {
+              const len = Math.ceil(g.getTotalLength());
+              if (len > 0 && Number.isFinite(len)) drawPlans.push({ g, len });
+            } catch { /* 非几何元素或尚未布局 */ }
+          }
+        }
+      });
+    }
+    // 阶段二（集中写）：统一写入 CSS 自定义属性、data-st-prep 与 .st-draw
+    for (const { el, kind, delayMs, durMs, from } of stylePlans) {
+      if (delayMs != null) el.style.setProperty('--st-delay', delayMs + 'ms');
+      if (durMs != null) el.style.setProperty('--st-dur', durMs + 'ms');
+      if (kind === 'slide') {
+        let dx = 0, dy = 18;
+        if (from === 'left') { dx = -24; dy = 0; }
+        else if (from === 'right') { dx = 24; dy = 0; }
+        else if (from === 'up' || from === 'top') { dx = 0; dy = -20; }
+        else if (from === 'down' || from === 'bottom') { dx = 0; dy = 20; }
+        else if (/^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/.test(from)) {
+          const p = from.split(',').map((v) => Math.max(-160, Math.min(160, parseFloat(v))));
+          dx = p[0]; dy = p[1];
+        }
+        el.style.setProperty('--st-dx', dx + 'px');
+        el.style.setProperty('--st-dy', dy + 'px');
+      } else if (kind === 'scale' && from) {
+        const sc = parseFloat(from);
+        if (Number.isFinite(sc)) el.style.setProperty('--st-scale', String(Math.max(0.1, Math.min(2, sc))));
+      } else if (kind === 'rotate' && from) {
+        const deg = parseFloat(from);
+        if (Number.isFinite(deg)) el.style.setProperty('--st-rot', Math.max(-360, Math.min(360, deg)) + 'deg');
+      }
+      el.dataset.stPrep = '1';
+    }
+    for (const { g, len } of drawPlans) {
+      g.dataset.stLen = String(len);
+      g.style.setProperty('--st-len', String(len));
+      g.classList.add('st-draw');
+    }
+  }
+
   function prepMotionIn(container) {
     if (!container || !container.querySelectorAll) return;
-    container.querySelectorAll('[data-anim], [data-motion], [data-delay], [data-dur]').forEach((el) => {
-      const kind = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
-      if (!el.dataset.stPrep) {
-        const delayMs = parseTimeMs(el.getAttribute('data-delay'), 0, 5000);
-        if (delayMs != null) el.style.setProperty('--st-delay', delayMs + 'ms');
-        const durMs = parseTimeMs(el.getAttribute('data-dur'), 50, 5000);
-        if (durMs != null) el.style.setProperty('--st-dur', durMs + 'ms');
-        const from = (el.getAttribute('data-from') || '').trim().toLowerCase();
-        if (kind === 'slide') {
-          let dx = 0, dy = 18;
-          if (from === 'left') { dx = -24; dy = 0; }
-          else if (from === 'right') { dx = 24; dy = 0; }
-          else if (from === 'up' || from === 'top') { dx = 0; dy = -20; }
-          else if (from === 'down' || from === 'bottom') { dx = 0; dy = 20; }
-          else if (/^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/.test(from)) {
-            const p = from.split(',').map((v) => Math.max(-160, Math.min(160, parseFloat(v))));
-            dx = p[0]; dy = p[1];
-          }
-          el.style.setProperty('--st-dx', dx + 'px');
-          el.style.setProperty('--st-dy', dy + 'px');
-        } else if (kind === 'scale' && from) {
-          const sc = parseFloat(from);
-          if (Number.isFinite(sc)) el.style.setProperty('--st-scale', String(Math.max(0.1, Math.min(2, sc))));
-        } else if (kind === 'rotate' && from) {
-          const deg = parseFloat(from);
-          if (Number.isFinite(deg)) el.style.setProperty('--st-rot', Math.max(-360, Math.min(360, deg)) + 'deg');
-        }
-        el.dataset.stPrep = '1';
-      }
-      if (kind === 'draw') {
-        const geoms = typeof el.getTotalLength === 'function' ? [el] : [...el.querySelectorAll('path, line, polyline, polygon, circle, ellipse, rect')];
-        for (const g of geoms) {
-          if (g.dataset.stLen) continue;
-          try {
-            const len = Math.ceil(g.getTotalLength());
-            if (len > 0 && Number.isFinite(len)) {
-              g.dataset.stLen = String(len);
-              g.style.setProperty('--st-len', String(len));
-              g.classList.add('st-draw');
-            }
-          } catch { /* 非几何元素或尚未布局 */ }
-        }
-      }
-    });
+    prepMotionInBatch([container]);
   }
 
   function getMotionTargets(container, opts) {
@@ -1280,24 +1379,39 @@
     const skipSelector = o.skipSelector === undefined ? '.st' : o.skipSelector;
     const reduced = isReducedMotion(o.reduced);
     const syncSmil = typeof o.syncSmil === 'function' ? o.syncSmil : null;
+    const eligibleDws = [];
+    // 阶段一：同步 SMIL 并筛选未跳过的独立 .dw，跨图批量准备动效参数并汇总目标节点
     root.querySelectorAll('.dw').forEach((dw) => {
       const svg = dw.querySelector(':scope > svg');
       if (svg && syncSmil) syncSmil(svg);
       if (skipSelector && dw.closest(skipSelector)) return;
-      prepMotionIn(dw);
+      eligibleDws.push(dw);
+    });
+    if (!eligibleDws.length) return;
+    prepMotionInBatch(eligibleDws);
+    const reducedDws = [];
+    const allTargets = [];
+    for (const dw of eligibleDws) {
       dw.querySelectorAll('[data-anim="pulse"], [data-motion="pulse"]').forEach((el) => {
         el.classList.toggle('st-pulse-on', !reduced);
       });
-      if (dw.dataset.dwMotionInit) return;
+      if (dw.dataset.dwMotionInit) continue;
       dw.dataset.dwMotionInit = '1';
       if (reduced) {
-        syncDrawIn(dw, true, { reduced: true });
-        return;
+        reducedDws.push(dw);
+        continue;
       }
       const targets = getMotionTargets(dw, { includePulse: false });
-      if (!targets.length) return;
-      replayMotion(targets, { reflowHost: dw, reduced: false });
-    });
+      if (targets.length) allTargets.push(...targets);
+    }
+    // 阶段二：对 reduced 场景统一落定静态终态；对非 reduced 场景合并为单次回流与单次下一帧重播
+    if (reduced) {
+      for (const dw of reducedDws) syncDrawIn(dw, true, { reduced: true });
+      return;
+    }
+    if (allTargets.length) {
+      replayMotion(allTargets, { reflowHost: root, reduced: false });
+    }
   }
 
   function maxMotionEndMs(container, opts) {
@@ -1339,6 +1453,10 @@
     sanitizeSvg,
     texFix,
     stripMathDelims,
+    isMixedOrMultiMath,
+    hasUnclosedMathDelim,
+    protectSvgMathLt,
+    scanMath,
     renderKatex,
     hasMath,
     mathOut,
@@ -1369,6 +1487,7 @@
     parseTimeMs,
     isReducedMotion,
     prepMotionIn,
+    prepMotionInBatch,
     syncDrawIn,
     onNextFrame,
     getMotionTargets,

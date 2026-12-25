@@ -153,7 +153,7 @@ export async function renderTopicAsync(dir, serve = (t) => t) {
 // 页面代码最后改动的时间：模板、回答格式或 SVG 白名单契约改了，开着的页面就刷新
 export function codeRev() {
   const m = (f) => { try { return fs.statSync(path.join(HERE, f)).mtimeMs; } catch { return 0; } };
-  return Math.max(m('template.html'), m('answer-spec.md'), m('home.html'), m('profile.html'), m('vendor/vl-theme.css'), m('vendor/vl-svg.css'), m('vendor/vl-svg.js'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js'), m('vendor/vl-upload.js'), m('visual-validator.mjs'), m('view-schema.mjs'));
+  return Math.max(m('template.html'), m('answer-spec.md'), m('home.html'), m('profile.html'), m('vendor/vl-theme.css'), m('vendor/vl-svg.css'), m('vendor/vl-math.js'), m('vendor/vl-svg.js'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js'), m('vendor/vl-upload.js'), m('visual-validator.mjs'), m('view-schema.mjs'));
 }
 const CODE_REV_TTL_MS = 10_000;
 let codeRevCache = null; // { value, expiresAt }
@@ -163,7 +163,7 @@ export async function codeRevAsync() {
   if (codeRevCache && codeRevCache.expiresAt > now) return codeRevCache.value;
   if (codeRevInflight) return codeRevInflight;
   const m = async (f) => { try { return (await fsp.stat(path.join(HERE, f))).mtimeMs; } catch { return 0; } };
-  codeRevInflight = Promise.all([m('template.html'), m('answer-spec.md'), m('home.html'), m('profile.html'), m('vendor/vl-theme.css'), m('vendor/vl-svg.css'), m('vendor/vl-svg.js'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js'), m('vendor/vl-upload.js'), m('visual-validator.mjs'), m('view-schema.mjs')])
+  codeRevInflight = Promise.all([m('template.html'), m('answer-spec.md'), m('home.html'), m('profile.html'), m('vendor/vl-theme.css'), m('vendor/vl-svg.css'), m('vendor/vl-math.js'), m('vendor/vl-svg.js'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js'), m('vendor/vl-upload.js'), m('visual-validator.mjs'), m('view-schema.mjs')])
     .then((rs) => {
       const value = Math.max(...rs);
       codeRevCache = { value, expiresAt: Date.now() + CODE_REV_TTL_MS };

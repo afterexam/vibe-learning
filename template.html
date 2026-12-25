@@ -681,6 +681,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 <script src="/_vendor/marked.min.js"></script>
 <script src="/_vendor/purify.min.js"></script>
 <script src="/_vendor/katex/katex.min.js"></script>
+<script src="/_vendor/vl-math.js"></script>
 <script src="/_vendor/vl-svg.js"></script>
 <script src="/_vendor/vl-overlay.js"></script>
 <script src="/_vendor/vl-custom-api.js"></script>
@@ -784,7 +785,6 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     } catch { /* fallback below */ }
     return VLS ? VLS.DEFAULT_SVG_POLICY : {};
   })();
-  if (VLS) VLS.init({ policy: SVG_POLICY });
   const reportedSvgStrips = new Set();
   function reportSvgStrip(payload) {
     try {
@@ -802,6 +802,24 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       }).catch(() => {});
     } catch { /* 静态导出或离线模式下静默容错 */ }
   }
+  const reportedMathErrors = new Set();
+  function reportMathError(payload) {
+    try {
+      if (!/^https?:$/.test(location.protocol)) return;
+      const sig = JSON.stringify([payload.context, payload.error, payload.tex]);
+      if (reportedMathErrors.has(sig)) return;
+      if (reportedMathErrors.size > 200) reportedMathErrors.clear();
+      reportedMathErrors.add(sig);
+      fetch('api/telemetry', {
+        method: 'POST',
+        cache: 'no-store',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, event: 'katex_error' }),
+      }).catch(() => {});
+    } catch { /* 静态导出或离线模式下静默容错 */ }
+  }
+  if (VLS) VLS.init({ policy: SVG_POLICY, onMathError: reportMathError });
   if (window.DOMPurify) {
     DOMPurify.addHook('afterSanitizeAttributes', (el) => {
       if (el.tagName === 'A' && /^https?:/i.test(el.getAttribute('href') || '')) { el.setAttribute('target', '_blank'); el.setAttribute('rel', 'noopener'); }
@@ -1020,9 +1038,16 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       return '<div class="dw">' + svg + '</div>';
     },
     formula(v) {
-      // 每一块的符号是 TeX（\operatorname、\Sigma…），照公式排出来；解释里带 $..$ 的也排
-      const symHTML = (t) => { const h = renderKatex(t, { stripDelims: true }); return h != null ? h : esc(t); };
-      const tex = renderKatex(v.tex, { displayMode: true, stripDelims: true }) ?? ('<code>' + esc(v.tex) + '</code>');
+      // 每一块的符号是 TeX（\operatorname、\Sigma…），照公式排出来；若含多符号（如 "$x$, $y$"）或中英混排（如 "权重 $w_i$"）则走 mathText
+      const isMixed = (t) => (VLS && typeof VLS.isMixedOrMultiMath === 'function' ? VLS.isMixedOrMultiMath(t) : false);
+      const symHTML = (t) => {
+        if (isMixed(t)) return mathText(t);
+        const h = renderKatex(t, { stripDelims: true, context: 'formula.sym' });
+        return h != null ? h : ('<code class="math-fallback">' + esc(t) + '</code>');
+      };
+      const tex = isMixed(v.tex)
+        ? mathText(v.tex)
+        : (renderKatex(v.tex, { displayMode: true, stripDelims: true, context: 'formula.tex' }) ?? ('<code class="math-fallback">' + esc(v.tex) + '</code>'));
       const parts = objArr(v.parts);
       return '<div class="fm">' + tex + '</div>' +
         (parts.length ? '<dl class="fm-parts">' + parts.map((p) => '<div><dt>' + symHTML(p.sym) + '</dt><dd>' + mathText(p.means) + '</dd></div>').join('') + '</dl>' : '') +
@@ -1046,7 +1071,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     return '<figure class="view-fig v-' + esc(v.kind) + '" aria-label="' + esc(v.alt || KINDS[v.kind]) + '">' + (v.title ? '<figcaption class="vt">' + mathText(v.title) + '</figcaption>' : '') + inner + '</figure>';
   }
-  // 画进页面以后：经共享 vendor/vl-svg.js 完成 KaTeX 公式替换、ID 前缀重写、无障碍标签与自适应布局（学习页开启 enforceSvgMinWidth，多步图层 .st.layer 由 setStep 统一排布）
+  // 画进页面以后：经共享 vendor/vl-svg.js 完成 KaTeX 公式替换、ID 前缀重写、无障碍标签与自适应布局（学习页开启 enforceSvgMinWidth，分步图 .st 由 applySteps/setStep 统一排布）
   let idSeq = 0;
   function fixDrawings(root) {
     if (!VLS) return;
@@ -1064,7 +1089,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           idPrefix: 'd' + seq + '-',
           titleIdPrefix: 'd' + seq + '-title-',
           enforceMinWidth: true,
-          isStepLayer: !!svg.closest('.st.layer'),
+          isStepLayer: !!svg.closest('.st'),
         },
       });
     });
@@ -1090,7 +1115,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     // 折叠块：老师原话（raw）、自测题（quiz，标题是题目，点开是答案）
     if (b.t === 'fold') {
-      return '<details class="fold' + (b.kind ? ' fold-' + esc(b.kind) : '') + '"' + (key ? ' data-fold="' + esc(key) + '"' + (S.open.has(key) ? ' open' : '') : '') + '><summary>' + esc(b.title) + '</summary><div class="md">' + md(b.md) + '</div></details>';
+      return '<details class="fold' + (b.kind ? ' fold-' + esc(b.kind) : '') + '"' + (key ? ' data-fold="' + esc(key) + '"' + (S.open.has(key) ? ' open' : '') : '') + '><summary>' + mathText(b.title) + '</summary><div class="md">' + md(b.md) + '</div></details>';
     }
     if (b.t === 'saved') {
       const name = String(b.path).replace(/^\.?\/?files\//, '');
@@ -1100,26 +1125,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
 
   // ---------- 解析 Claude 的输出：一行一个 JSON ----------
-  // 模型常把 LaTeX 在 JSON 里只写一个反斜杠：\varphi、\mu 这种是非法转义，整行解析失败；
-  // \frac、\theta、\nu 这种不报错，却被读成换页、制表、换行，公式悄悄坏掉。解析前把这两种补成两个反斜杠
-  const LATEX_BFNRT = /^(?:frac|dfrac|tfrac|beta|bar|binom|big|Big|bigg|Bigg|boldsymbol|bf|bmod|bullet|theta|tau|times|text|textbf|textit|tilde|to|top|triangle|nu|neq|ne|nabla|not|notin|newline|rho|right|rangle|rm|rfloor|rceil|forall|flat|frown)(?![a-zA-Z])/;
-  function fixEscapes(s) {
-    if (s.indexOf('\\') < 0) return s;
-    let o = '';
-    let inStr = false;
-    for (let i = 0; i < s.length; i++) {
-      const c = s[i];
-      if (!inStr) { if (c === '"') inStr = true; o += c; continue; }
-      if (c === '"') { inStr = false; o += c; continue; }
-      if (c !== '\\') { o += c; continue; }
-      const n = s[i + 1];
-      if (n === '\\' || n === '"' || n === '/') { o += c + n; i++; continue; }
-      if (n === 'u' && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 2, i + 6))) { o += c; continue; }
-      if (n && 'bfnrt'.includes(n) && !LATEX_BFNRT.test(s.slice(i + 1))) { o += c; continue; }
-      o += '\\\\';
-    }
-    return o;
-  }
+  // 复用前后端共享的 vendor/vl-math.js（window.VLMath.fixEscapes），与服务端 visual-validator.mjs 保持单一来源
+  const fixEscapes = (s) => (window.VLMath && typeof window.VLMath.fixEscapes === 'function' ? window.VLMath.fixEscapes(s) : String(s == null ? '' : s));
   function parseLoose(s) {
     try { return JSON.parse(fixEscapes(s)); } catch { return JSON.parse(s); }
   }
@@ -1391,8 +1398,40 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   const pageQAs = (t) => { const list = getQAIndex().byPage.get(t); return list ? list.slice() : []; };
   const qaById = (id) => getQAIndex().byId.get(id) || null;
-  // 回答的字：文字块，加上一步步的图每页的说明（讲的东西多半在那里）
-  const answerText = (qa) => arr(qa.blocks).map((b) => (b.t === 'text' ? b.md : b.t === 'view' && b.kind === 'steps' ? arr(b.steps).map((x) => (typeof x === 'string' ? x : x && (x.md || x.say))).filter(str).join(' ') : '')).filter(str).join(' ');
+  // 回答的字：文字块、一步步的图每页说明、非原始字幕的折叠块（标题+要点），以及其余视图块的标题与 alt 摘要
+  function viewSummary(b) {
+    const title = str(b.title) ? '「' + b.title.trim() + '」' : '';
+    const alt = str(b.alt) ? b.alt.trim() : '';
+    if (title && alt) return title + '：' + alt;
+    if (title) return title;
+    if (alt) return (KINDS[b.kind] ? KINDS[b.kind] + '：' : '') + alt;
+    return '';
+  }
+  function answerBlocks(qa) {
+    const out = [];
+    for (const b of arr(qa && qa.blocks)) {
+      if (!b) continue;
+      if (b.t === 'text' && str(b.md)) {
+        out.push({ kind: 'text', text: b.md.trim() });
+      } else if (b.t === 'view' && b.kind === 'steps') {
+        const t = arr(b.steps).map((x) => (typeof x === 'string' ? x : x && (x.md || x.say))).filter(str).join(' ');
+        const s = t || viewSummary(b);
+        if (s) out.push({ kind: 'steps', text: s });
+      } else if (b.t === 'view') {
+        const s = viewSummary(b);
+        if (s) out.push({ kind: 'view', text: s });
+      } else if (b.t === 'fold' && b.kind !== 'raw') {
+        const title = str(b.title) ? b.title.trim() : '';
+        const body = str(b.md) ? b.md.trim() : '';
+        if (title || body) out.push({ kind: 'fold', title, body });
+      }
+    }
+    return out;
+  }
+  const formatAnswerSeg = (seg) => (seg.kind === 'fold'
+    ? (seg.title ? '【' + seg.title + '】' : '') + (seg.title && seg.body ? ' ' : '') + seg.body
+    : seg.text);
+  const answerText = (qa) => answerBlocks(qa).map(formatAnswerSeg).filter(str).join(' ');
   function anchorOf(t) {
     if (!t) return null;
     if (S.draft && S.draft.t === t && S.draft.anchor) return S.draft.anchor;
@@ -1490,9 +1529,73 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const cpickHTML = (t, cls) => '<button type="button" class="' + cls + '" data-cpick="' + esc(t) + '"' + tagAttr(t) + ' title="给这一页标颜色" aria-label="给这一页标颜色">' + (cls === 'cpick' ? '颜色' : '') + '</button>';
 
   // ---------- 给 Claude 的材料 ----------
-  function qaGist(qa) {
+  const GIST_BUDGET_DEFAULT = 1200;
+  const GIST_BUDGET_LATEST = 1600;
+  const GIST_BUDGET_OLDER = 800;
+  const SUBQ_LINE_RE = /^\s*(?:[（(]\s*\d+\s*[）)]|\d+\s*[.、）)])/;
+  function clipTextKeepSubq(s, max) {
+    if (max <= 0) return '';
+    if (s.length <= max) return s;
+    const lines = s.split('\n');
+    const subqIdx = [];
+    for (let i = 0; i < lines.length; i++) if (SUBQ_LINE_RE.test(lines[i])) subqIdx.push(i);
+    if (subqIdx.length >= 2) {
+      const subqBlock = subqIdx.map((i) => lines[i].trim()).join('\n');
+      if (subqBlock.length + 2 <= max) {
+        const headBudget = max - subqBlock.length - 2;
+        const headSrc = lines.slice(0, subqIdx[0]).join('\n').trim();
+        const head = headSrc && headBudget > 20 ? (headSrc.length > headBudget ? headSrc.slice(0, headBudget - 1) + '…' : headSrc) : '';
+        return head ? head + '\n' + subqBlock : subqBlock;
+      }
+    }
+    return max > 1 ? s.slice(0, max - 1) + '…' : s.slice(0, max);
+  }
+  function formatGistBody(qa, budget) {
+    const full = answerText(qa);
+    if (full.length <= budget) return full;
+    const segs = answerBlocks(qa);
+    if (!segs.length) return '';
+    // 优先保留：fold 标题 > 正文 text（含题干与小问编号）> steps / view 摘要 > fold 正文
+    const parts = segs.map((seg) => (seg.kind === 'fold' && seg.title ? '【' + seg.title + '】' : ''));
+    let used = parts.reduce((n, p) => n + p.length, 0) + Math.max(0, segs.length - 1);
+    const fillKind = (kinds, useSubq) => {
+      const idxs = [];
+      for (let i = 0; i < segs.length; i++) if (kinds.includes(segs[i].kind)) idxs.push(i);
+      if (!idxs.length) return;
+      let rem = Math.max(0, budget - used);
+      for (let k = 0; k < idxs.length && rem > 0; k++) {
+        const i = idxs[k];
+        const seg = segs[i];
+        const txt = seg.kind === 'fold' ? seg.body : seg.text;
+        if (!txt) continue;
+        const prefix = seg.kind === 'fold' && seg.title ? ' ' : '';
+        const share = Math.max(1, Math.floor(rem / (idxs.length - k)));
+        const need = prefix.length + txt.length;
+        if (need <= rem) {
+          parts[i] += prefix + txt;
+          used += need;
+          rem -= need;
+        } else if (share > prefix.length + 1) {
+          const allow = share - prefix.length;
+          const clipped = useSubq ? clipTextKeepSubq(txt, allow) : (txt.slice(0, allow - 1) + '…');
+          if (clipped) {
+            parts[i] += prefix + clipped;
+            used += prefix.length + clipped.length;
+            rem -= prefix.length + clipped.length;
+          }
+        }
+      }
+    };
+    fillKind(['text'], true);
+    fillKind(['steps', 'view'], false);
+    fillKind(['fold'], false);
+    const joined = parts.filter(Boolean).join('\n');
+    return joined.length > budget ? joined.slice(0, budget - 1) + '…' : joined;
+  }
+  function qaGist(qa, opts) {
+    const budget = opts && typeof opts === 'object' && typeof opts.budget === 'number' ? opts.budget : GIST_BUDGET_DEFAULT;
     const views = arr(qa.blocks).filter((b) => b.t === 'view').map((b) => (b.title ? '「' + b.title + '」' : KINDS[b.kind] || '') + (b.alt ? '：' + b.alt : ''));
-    return '问：' + qa.q + '\n答：' + answerText(qa).slice(0, 400) + (views.length ? '\n配的图：' + views.join('、') : '');
+    return '问：' + qa.q + '\n答：' + formatGistBody(qa, budget) + (views.length ? '\n配的图：' + views.join('、') : '');
   }
   // 一页是怎么一路长出来的：每一步是在哪条回答里选中了哪一段
   const chainTo = (t) => pathTo(t).map((x) => {
@@ -1577,8 +1680,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     return '他选中了「' + cut + '」，然后问：' + question + '\n（他问的「这」「它」指的就是选中的这一段。）';
   }
   function buildPrompt(question, t, card, near, reveal) {
-    // 课程里预先放好的笔记不算「最近的问答」，它们在上面单独给
-    const recent = pageQAs(t).filter((q) => !isLesson(q)).slice(-5).map(qaGist).join('\n\n') || '（这一页还没有问答）';
+    // 课程里预先放好的笔记不算「最近的问答」，它们在上面单独给；最近一条问答给优先配额，保留完整多小问上下文
+    const recentQAs = pageQAs(t).filter((q) => !isLesson(q)).slice(-5);
+    const recent = recentQAs.map((q, i) => qaGist(q, { budget: i === recentQAs.length - 1 ? GIST_BUDGET_LATEST : GIST_BUDGET_OLDER })).join('\n\n') || '（这一页还没有问答）';
     const sources = arr(TOPIC.sources).map((s) => '- ' + (s.path || s.url) + (s.note ? '：' + s.note : '')).join('\n') || '（没有指定）';
     const chain = chainTo(t);
     const retell = !!retellOf(t);
@@ -3381,10 +3485,25 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const parseStepRange = (v) => /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(String(v || ''));
   const syncDrawIn = (root, immediate) => (VLS && VLS.syncDrawIn ? VLS.syncDrawIn(root, immediate, { reduced: reducedMotion() }) : undefined);
   const prepMotionIn = (container) => (VLS && VLS.prepMotionIn ? VLS.prepMotionIn(container) : undefined);
+  function prepMotionBatch(sts) {
+    if (!sts || !sts.length) return;
+    const containers = [];
+    for (const st of sts) {
+      if (!st) continue;
+      if (st.classList.contains('layer')) {
+        const pic = st.querySelector('.st-pic');
+        if (pic) containers.push(pic);
+      } else {
+        st.querySelectorAll('.st-frame .dw').forEach((dw) => containers.push(dw));
+      }
+    }
+    if (!containers.length) return;
+    if (VLS && typeof VLS.prepMotionInBatch === 'function') VLS.prepMotionInBatch(containers);
+    else containers.forEach((c) => prepMotionIn(c));
+  }
   function prepMotion(st) {
     if (!st) return;
-    if (st.classList.contains('layer')) prepMotionIn(st.querySelector('.st-pic'));
-    else st.querySelectorAll('.st-frame .dw').forEach((dw) => prepMotionIn(dw));
+    prepMotionBatch([st]);
   }
   // 共享无障碍动效控制：由 VLA11y.initMotionControl 统一管理页面内暂停按钮与 prefers-reduced-motion 变更
   function syncSmilMotion(svg) {
@@ -3442,9 +3561,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (VLS && VLS.maxMotionEndMs) {
       if (st.classList.contains('layer')) {
         maxEnd = VLS.maxMotionEndMs(st.querySelector('.st-pic'), {
-          selector: '[data-step]',
+          selector: '[data-step], [data-anim], [data-motion], [data-delay], [data-dur]',
           filter: (el) => {
-            const m = parseStepRange(el.getAttribute('data-step'));
+            if (el.closest('.st-off')) return false;
+            const host = el.hasAttribute('data-step') ? el : el.closest('[data-step]');
+            if (!host) return k === 0;
+            const m = parseStepRange(host.getAttribute('data-step'));
             return !!(m && +m[1] === k + 1);
           },
         });
@@ -3496,9 +3618,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const targets = [];
     if (st.classList.contains('layer')) {
       st.querySelectorAll('.st-pic [data-step], .st-pic [data-say], .st-pic [data-anim], .st-pic [data-motion]').forEach((el) => {
-        if (el.classList.contains('st-off')) return;
-        const sm = parseStepRange(el.getAttribute('data-step'));
-        const say = parseInt(el.getAttribute('data-say') || '', 10);
+        if (el.closest('.st-off')) return;
+        const stepHost = el.hasAttribute('data-step') ? el : el.closest('[data-step]');
+        const sm = stepHost ? parseStepRange(stepHost.getAttribute('data-step')) : null;
+        const sayHost = el.hasAttribute('data-say') ? el : el.closest('[data-say]');
+        const say = sayHost ? parseInt(sayHost.getAttribute('data-say') || '', 10) : NaN;
         const anim = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
         if ((sm && +sm[1] === k + 1) || say === k + 1 || (!sm && !say && anim && (k === 0 || anim === 'pulse')) || (anim === 'pulse' && sm && +sm[1] <= k + 1 && (sm[2] == null || +sm[2] >= k + 1))) {
           targets.push(el);
@@ -3515,21 +3639,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!targets.length) return;
     if (VLS && VLS.replayMotion) VLS.replayMotion(targets, { reflowHost: st, reduced: false });
   }
-  // 画进页面以后：统一由 setStep 初始化单图分层与多图分步状态（含隐藏帧待机复位）；再初始化独立 draw 图动效与 SMIL 无障碍策略
-  function applySteps(root) {
-    root.querySelectorAll('.st').forEach((st) => {
-      prepMotion(st);
-      const k = st.dataset.key ? S.stepAt[st.dataset.key] : 0;
-      setStep(st, k || 0, true);
-    });
-    applyDrawMotion(root);
-  }
-  function setStep(st, k, quiet, opts) {
+  function applyStepState(st, k, quiet, opts) {
     if (!(opts && opts.keepPlay)) stopPlay(st);
-    const frames = st.querySelectorAll('.st-frame');
+    const frames = [...st.querySelectorAll('.st-frame')];
     k = Math.max(0, Math.min(frames.length - 1, k));
     if (quiet) st.classList.add('st-instant');
-    prepMotion(st);
     frames.forEach((f, i) => f.classList.toggle('on', i === k));
     st.querySelectorAll('.st-dot').forEach((d, i) => {
       d.classList.toggle('on', i === k);
@@ -3547,9 +3661,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       else if (nextOff && document.activeElement === nextBtn && prevBtn && !prevOff) prevBtn.focus({ preventScroll: true });
     }
     const isLayer = st.classList.contains('layer');
+    const reduced = reducedMotion();
     if (isLayer) {
       // 图里标着 data-step 的：「2」第 2 页起出来，「2-3」只在第 2 到 3 页
       st.querySelectorAll('.st-pic [data-step]').forEach((el) => {
+        el.removeAttribute('data-st-covered');
         const m = parseStepRange(el.getAttribute('data-step'));
         if (m) el.classList.toggle('st-off', k + 1 < +m[1] || (m[2] != null && k + 1 > +m[2]));
       });
@@ -3563,7 +3679,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       // 聚焦与淡化（data-focus）：支持页码范围（"2" / "2-3"）、"dim"（翻过后淡化）、"glow"（当前页高亮）
       st.querySelectorAll('.st-pic [data-focus]').forEach((el) => {
         const f = (el.getAttribute('data-focus') || '').trim().toLowerCase();
-        const off = el.classList.contains('st-off');
+        const off = !!el.closest('.st-off');
         const fm = parseStepRange(f);
         if (fm) {
           const a = +fm[1], b = fm[2] != null ? +fm[2] : a;
@@ -3586,46 +3702,103 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       });
       // pulse 动效：当前激活步触发脉冲强调（暂停动效时不激活）
       st.querySelectorAll('.st-pic [data-anim="pulse"], .st-pic [data-motion="pulse"]').forEach((el) => {
-        const off = el.classList.contains('st-off');
-        const sm = parseStepRange(el.getAttribute('data-step'));
-        const active = !reducedMotion() && !off && (!sm || k + 1 === +sm[1]);
+        const off = !!el.closest('.st-off');
+        const host = el.hasAttribute('data-step') ? el : el.closest('[data-step]');
+        const sm = host ? parseStepRange(host.getAttribute('data-step')) : null;
+        const active = !reduced && !off && (!sm || k + 1 === +sm[1]);
         el.classList.toggle('st-pulse-on', active);
       });
     } else {
       // 多图分步：仅在当前激活帧 .st-frame.on 启用 pulse，隐藏帧关闭 pulse 并保持待机复位
       frames.forEach((f, i) => {
-        const active = !reducedMotion() && i === k;
+        const active = !reduced && i === k;
         f.querySelectorAll('.dw [data-anim="pulse"], .dw [data-motion="pulse"]').forEach((el) => {
           el.classList.toggle('st-pulse-on', active);
         });
       });
     }
     const stepSvgs = [...st.querySelectorAll('.st-pic .dw > svg, .st-frame.on .dw > svg')];
-    const settleStepSvgs = () => {
-      if (VLS && stepSvgs.length) {
-        if (typeof VLS.tightenMathFOsBatch === 'function') VLS.tightenMathFOsBatch(stepSvgs);
-        else stepSvgs.forEach((svg) => VLS.tightenMathFOs(svg));
-        if (typeof VLS.resetTextNudgesBatch === 'function') VLS.resetTextNudgesBatch(stepSvgs);
-        else stepSvgs.forEach((svg) => VLS.resetTextNudges(svg));
+    return { st, k, frames, isLayer, activeFrame: frames[k] || null, stepSvgs };
+  }
+  function settleStepSvgs(entries) {
+    if (!entries || !entries.length) return;
+    const allStepSvgs = [];
+    for (const e of entries) {
+      if (e.stepSvgs && e.stepSvgs.length) allStepSvgs.push(...e.stepSvgs);
+    }
+    if (VLS && allStepSvgs.length) {
+      if (typeof VLS.tightenMathFOsBatch === 'function') VLS.tightenMathFOsBatch(allStepSvgs);
+      else allStepSvgs.forEach((svg) => VLS.tightenMathFOs(svg));
+      if (typeof VLS.resetTextNudgesBatch === 'function') VLS.resetTextNudgesBatch(allStepSvgs);
+      else allStepSvgs.forEach((svg) => VLS.resetTextNudges(svg));
+    }
+    hideCoveredInStepsBatch(entries);
+    if (VLS && allStepSvgs.length) {
+      if (typeof VLS.resolveTextCollisionsBatch === 'function') {
+        VLS.resolveTextCollisionsBatch(allStepSvgs, { skipTighten: true });
+        VLS.fitSvgViewBoxBatch(allStepSvgs, { skipTighten: true });
+        VLS.enforceSvgMinWidthBatch(allStepSvgs);
+      } else {
+        allStepSvgs.forEach((svg) => {
+          VLS.resolveTextCollisions(svg);
+          VLS.fitSvgViewBox(svg);
+          VLS.enforceSvgMinWidth(svg);
+        });
       }
-      hideCoveredSteps(st, k);
-      hideCoveredSays(st, k);
-      if (VLS && stepSvgs.length) {
-        if (typeof VLS.resolveTextCollisionsBatch === 'function') {
-          VLS.resolveTextCollisionsBatch(stepSvgs, { skipTighten: true });
-          VLS.fitSvgViewBoxBatch(stepSvgs, { skipTighten: true });
-          VLS.enforceSvgMinWidthBatch(stepSvgs);
+    }
+  }
+  // 画进页面以后：跨图分阶段批处理所有分步图状态写入、几何排布、单次回流与共享下一帧复核；再批量初始化独立 draw 图动效与 SMIL 无障碍策略
+  function applySteps(root) {
+    const sts = [...root.querySelectorAll('.st')];
+    if (sts.length) {
+      // 阶段一：批量准备动效（每图仅一次）并统一完成纯 DOM 状态写入
+      prepMotionBatch(sts);
+      const entries = sts.map((st) => {
+        const k = st.dataset.key ? S.stepAt[st.dataset.key] : 0;
+        return applyStepState(st, k || 0, true);
+      });
+      // 阶段二：跨图批量几何排布（公式紧缩、nudges 复位、遮挡读后写、避让/扩框/最小宽）
+      settleStepSvgs(entries);
+      // 阶段三：统一同步 draw-in、单次回流清理 .st-instant、共享单帧 rAF 复核
+      for (const e of entries) {
+        if (e.isLayer) {
+          syncDrawIn(e.st.querySelector('.st-pic'), true);
         } else {
-          stepSvgs.forEach((svg) => {
-            VLS.resolveTextCollisions(svg);
-            VLS.fitSvgViewBox(svg);
-            VLS.enforceSvgMinWidth(svg);
+          e.frames.forEach((f, i) => {
+            if (i !== e.k) syncDrawIn(f, false);
           });
+          if (e.activeFrame) {
+            if (VLS && VLS.clearMotionReset) VLS.clearMotionReset(e.activeFrame);
+            syncDrawIn(e.activeFrame, true);
+          }
         }
+        if (e.st.dataset.key) S.stepAt[e.st.dataset.key] = e.k;
       }
-    };
-    settleStepSvgs();
-    const activeFrame = frames[k] || null;
+      void root.offsetWidth;
+      for (const e of entries) e.st.classList.remove('st-instant');
+      requestAnimationFrame(() => {
+        const live = entries.filter((e) => e.st.isConnected && stepOf(e.st) === e.k);
+        if (!live.length) return;
+        settleStepSvgs(live);
+        for (const e of live) {
+          if (e.isLayer) syncDrawIn(e.st.querySelector('.st-pic'), true);
+          else {
+            e.frames.forEach((f, i) => {
+              if (i !== e.k) syncDrawIn(f, false);
+            });
+            if (e.activeFrame) syncDrawIn(e.activeFrame, true);
+          }
+        }
+      }); // 刚画进页面时量不到位置，下一帧跨图统一再量一次
+    }
+    applyDrawMotion(root);
+  }
+  function setStep(st, k, quiet, opts) {
+    prepMotion(st);
+    const entry = applyStepState(st, k, quiet, opts);
+    k = entry.k;
+    const { frames, isLayer, activeFrame } = entry;
+    settleStepSvgs([entry]);
     if (isLayer) {
       syncDrawIn(st.querySelector('.st-pic'), !!quiet);
     } else {
@@ -3648,9 +3821,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     if (quiet) { void st.offsetWidth; st.classList.remove('st-instant'); }
     requestAnimationFrame(() => {
-      if (stepOf(st) !== k) return;
+      if (!st.isConnected || stepOf(st) !== k) return;
       prepMotion(st);
-      settleStepSvgs();
+      settleStepSvgs([entry]);
       if (isLayer) syncDrawIn(st.querySelector('.st-pic'), !!quiet);
       else {
         frames.forEach((f, i) => {
@@ -3663,28 +3836,100 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!quiet) scheduleLayout();
   }
   const stepOf = (st) => [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on'));
-  // 兜底：模型有时把「只想在这一页出现」的图写成 data-step="3"（没写结束页），后面几页的图又画在同一块，翻过去就叠成一团。
-  // 没写结束页的旧图，只要和后面某一页（不晚于当前页）新出来的框或字大面积重叠，就当它已被换掉，藏起来。
-  // 空心的框和圈（fill="none"，常用来圈重点）不算，它们本来就是套在旧东西上的
-  function hideCoveredSteps(st, k) {
+  // 兜底：跨图先读后写批量隐藏被后续步骤或话语大面积覆盖的旧图与旧话，避免循环内交替读写触发多次回流
+  function restoreCoveredSteps(st, k) {
+    // 先恢复上一次由遮挡逻辑藏起、但本身仍在当前步范围内的元素，支持 rAF 稳定后可逆重算
+    st.querySelectorAll('.st-pic [data-st-covered="1"]').forEach((el) => {
+      el.removeAttribute('data-st-covered');
+      const m = parseStepRange(el.getAttribute('data-step'));
+      if (m && +m[1] <= k + 1 && (m[2] == null || k + 1 <= +m[2])) el.classList.remove('st-off');
+    });
+  }
+  function collectCoveredSteps(st, k, toHide) {
     const SHAPES = 'rect,circle,ellipse,text,polygon,foreignObject';
-    const parse = (el) => /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(el.getAttribute('data-step') || '');
-    const solid = (el) => (el.getAttribute('fill') || '').trim() !== 'none' && !/fill\s*:\s*none/.test(el.getAttribute('style') || '');
-    // 半透明的底色（荧光笔那样标重点，opacity 小于 0.6）也不算：它是叠在旧式子上标出一段的，不是换掉它
+    const parse = (el) => parseStepRange(el.getAttribute('data-step'));
+    const parseAlpha = (c) => {
+      const s = String(c || '').trim().toLowerCase();
+      if (!s || s === 'none' || s === 'transparent') return 0;
+      const rgba = /^rgba\(\s*[\d.]+%?\s*,\s*[\d.]+%?\s*,\s*[\d.]+%?\s*,\s*([\d.]+)(%?)\s*\)$/.exec(s);
+      if (rgba) return rgba[2] ? parseFloat(rgba[1]) / 100 : parseFloat(rgba[1]);
+      const slash = /\/\s*([\d.]+)(%?)\s*\)$/.exec(s);
+      if (slash) return slash[2] ? parseFloat(slash[1]) / 100 : parseFloat(slash[1]);
+      return 1;
+    };
+    const isAnimHost = (e) => e.hasAttribute('data-step') || e.hasAttribute('data-say') || e.hasAttribute('data-anim') || e.hasAttribute('data-motion');
+    const solid = (x) => {
+      const attrFill = (x.getAttribute('fill') || '').trim().toLowerCase();
+      if (attrFill === 'none' || attrFill === 'transparent') return false;
+      if (/fill\s*:\s*(?:none|transparent)\b/i.test(x.getAttribute('style') || '')) return false;
+      return parseAlpha(getComputedStyle(x).fill) > 0;
+    };
+    // 半透明的底色（荧光笔那样标重点，有效透明度小于 0.6）也不算：它是叠在旧式子上标出一段的，不是换掉它
     const faint = (x, top) => {
+      const cs = getComputedStyle(x);
+      let alpha = parseAlpha(cs.fill);
+      const fo = parseFloat(cs.fillOpacity);
+      if (Number.isFinite(fo)) alpha *= fo;
+      if (alpha < 0.6) return true;
       for (let e = x; e; e = e === top ? null : e.parentElement) {
-        for (const k of ['opacity', 'fill-opacity']) {
-          const v = parseFloat(e.getAttribute(k) ?? (new RegExp('(?:^|;)\\s*' + k + '\\s*:\\s*([\\d.]+)').exec(e.getAttribute('style') || '') || [])[1]);
-          if (v < 0.6) return true;
+        const styleOp = parseFloat(e.style && e.style.opacity);
+        const attrOp = parseFloat(e.getAttribute('opacity'));
+        if (Number.isFinite(styleOp)) alpha *= styleOp;
+        else if (Number.isFinite(attrOp)) alpha *= attrOp;
+        else if (!isAnimHost(e)) {
+          const compOp = parseFloat(getComputedStyle(e).opacity);
+          if (Number.isFinite(compOp)) alpha *= compOp;
         }
+        if (alpha < 0.6) return true;
       }
       return false;
+    };
+    // 基于未受 CSS 入场 translate/scale/rotate 过渡影响的 SVG 稳态布局几何测包围盒，避免 slide 起始位移触发瞬时误隐
+    const restingRect = (x) => {
+      const svg = x.ownerSVGElement;
+      if (svg && typeof x.getBBox === 'function' && typeof svg.createSVGMatrix === 'function') {
+        try {
+          const ctm = svg.getScreenCTM();
+          const bb = ctm ? x.getBBox() : null;
+          if (ctm && bb && bb.width > 0 && bb.height > 0) {
+            let m = svg.createSVGMatrix();
+            for (let e = x; e && e !== svg; e = e.parentElement) {
+              const bv = e.transform && e.transform.baseVal;
+              if (bv && bv.numberOfItems) {
+                for (let i = bv.numberOfItems - 1; i >= 0; i--) {
+                  m = bv.getItem(i).matrix.multiply(m);
+                }
+              }
+            }
+            m = ctm.multiply(m);
+            const x0 = bb.x, y0 = bb.y, x1 = bb.x + bb.width, y1 = bb.y + bb.height;
+            const xs = [
+              m.a * x0 + m.c * y0 + m.e,
+              m.a * x1 + m.c * y0 + m.e,
+              m.a * x0 + m.c * y1 + m.e,
+              m.a * x1 + m.c * y1 + m.e,
+            ];
+            const ys = [
+              m.b * x0 + m.d * y0 + m.f,
+              m.b * x1 + m.d * y0 + m.f,
+              m.b * x0 + m.d * y1 + m.f,
+              m.b * x1 + m.d * y1 + m.f,
+            ];
+            const left = Math.min(...xs);
+            const right = Math.max(...xs);
+            const top = Math.min(...ys);
+            const bottom = Math.max(...ys);
+            return { left, top, right, bottom, width: right - left, height: bottom - top };
+          }
+        } catch { /* 回退到 shapeRect */ }
+      }
+      return shapeRect(x);
     };
     const isText = (x) => /^(text|foreignobject)$/.test(x.tagName.toLowerCase());
     const rects = (el) => {
       const leaves = el.matches(SHAPES) ? [el] : [...el.querySelectorAll(SHAPES)];
-      return leaves.filter((x) => isText(x) || (solid(x) && !faint(x, el)))
-        .map((x) => ({ r: shapeRect(x), txt: isText(x) }))
+      return leaves.filter((x) => !x.closest('.st-off') && (isText(x) || (solid(x) && !faint(x, el))))
+        .map((x) => ({ r: restingRect(x), txt: isText(x) }))
         .filter(({ r }) => r.width > 1 && r.height > 1);
     };
     const items = [];
@@ -3708,13 +3953,33 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (!old.open || old.start >= k + 1) continue;
       const mine = R(old);
       if (!mine.length) continue;
-      const hit = items.some((nw) => nw.start > old.start && R(nw).some((b) => mine.some((a) => over(a, b))));
-      if (hit) old.el.classList.add('st-off');
+      const newer = [];
+      for (const nw of items) {
+        if (nw.start > old.start) newer.push(...R(nw));
+      }
+      if (!newer.length) continue;
+      const leafCovered = (a) => newer.some((b) => over(a, b));
+      let hit = false;
+      if (mine.length === 1) {
+        hit = leafCovered(mine[0]);
+      } else {
+        let totalArea = 0;
+        let coveredArea = 0;
+        let allCovered = true;
+        for (const a of mine) {
+          const area = a.r.width * a.r.height;
+          totalArea += area;
+          if (leafCovered(a)) coveredArea += area;
+          else allCovered = false;
+        }
+        hit = allCovered || (totalArea > 0 && coveredArea / totalArea >= 0.75);
+      }
+      if (hit) toHide.push(old.el);
     }
   }
-  // 兜底：模型有时把几页的话画在同一个位置。翻过去的话和这一页的话叠在一起的，直接藏掉，不只是变淡
-  function hideCoveredSays(st, k) {
+  function collectCoveredSays(st, k, toHide) {
     const all = [...st.querySelectorAll('.st-pic [data-say]')];
+    if (!all.length) return;
     const box = (el) => { const r = shapeRect(el); return r.width > 0 && r.height > 0 ? r : null; };
     const cur = all.filter((el) => parseInt(el.getAttribute('data-say'), 10) === k + 1).map(box).filter(Boolean);
     // 从最新的往旧的排：和已经留下的话（这一页的，或更新的旧话）叠在一起就藏掉，同一位置只剩最新一句
@@ -3728,9 +3993,37 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         const h = Math.min(b.bottom, c.bottom) - Math.max(b.top, c.top);
         return w > 0 && h > Math.min(b.height, c.height) * 0.3;
       });
-      if (hit) el.classList.add('st-off');
+      if (hit) toHide.push(el);
       else kept.push(b);
     }
+  }
+  function hideCoveredInStepsBatch(entries) {
+    for (const e of entries) restoreCoveredSteps(e.st, e.k);
+    const toHideSteps = [];
+    const toHideSays = [];
+    for (const e of entries) {
+      collectCoveredSteps(e.st, e.k, toHideSteps);
+      collectCoveredSays(e.st, e.k, toHideSays);
+    }
+    for (const el of toHideSteps) {
+      el.classList.add('st-off');
+      el.setAttribute('data-st-covered', '1');
+    }
+    for (const el of toHideSays) el.classList.add('st-off');
+  }
+  function hideCoveredSteps(st, k) {
+    restoreCoveredSteps(st, k);
+    const toHide = [];
+    collectCoveredSteps(st, k, toHide);
+    for (const el of toHide) {
+      el.classList.add('st-off');
+      el.setAttribute('data-st-covered', '1');
+    }
+  }
+  function hideCoveredSays(st, k) {
+    const toHide = [];
+    collectCoveredSays(st, k, toHide);
+    for (const el of toHide) el.classList.add('st-off');
   }
 
   // 顶栏的「预习」「学」「复习」：跳到那一段；滚到哪一段，哪一个就亮
