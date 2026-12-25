@@ -99,7 +99,7 @@ const RULES_VIEW_SCHEMA_WIDE = '- 仅 draw 与 steps 视图使用 svg 字段；�
 const RULES_VIEW_SCHEMA_CARD = '- 侧栏备注卡片仅允许 draw 视图使用 svg 字段（禁用 steps 翻页图）；其余 11 类结构化视图（tree/web/flow/compare/cause/analogy/layers/instance/timeline/scale/formula）不使用 svg，必须补齐该类型对应的必填结构化字段（若需画自定义 SVG 请改用 kind: "draw"）。';
 const RULES_VIEW_COMMON = [
   '- svg 是完整的 `<svg viewBox=\'0 0 宽 高\'>…</svg>`（写 viewBox，不写 width/height），体积小于 30KB，所有标签严格闭合。',
-  '- 不用 `<style>`、`<script>`、`<image>`、`<foreignObject>`、`<a>`、外部链接和 onclick 之类的事件属性；颜色写在 style 里，用 var(--ink)、var(--accent) 这些配色变量，在 fill:var(--marker) 图形上写字必须配 fill:var(--marker-ink)，在 fill:var(--accent) 图形上写字必须配 fill:var(--accent-ink)。',
+  '- 不用 `<style>`、`<script>`、`<image>`、`<foreignObject>`、`<a>`、外部链接和 onclick 之类的事件属性；颜色写在 style 里并使用主题变量：普通文字容器底色用 var(--sheet)/var(--paper)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)/var(--ink-2)，在 fill:var(--marker) 图形上写字必须配 fill:var(--marker-ink)，在 fill:var(--accent) 图形上写字必须配 fill:var(--accent-ink)；严禁将 var(--r-causes)/var(--ok)/var(--r-contrast)/var(--err) 等亮色语义令牌、硬编码色值（#hex/rgb/rgba）、color-mix 或渐变作文字容器实心底色；若校验报告对比度不足，请直接按报错中的双主题对比度与建议令牌修正（如改用 var(--marker-ink) 或把底色改为 var(--accent-soft)/var(--paper)）。',
   `- 用位置、包含、箭头和颜色表达结构：移除平铺的纯文字矩形卡片框，补充关系连线（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的嵌套包含结构；每个标签 \`<text>\` 不超过 ${MAX_LABEL_UNITS} 字（汉字逐字计、英文按词计），整图标签合计不超过 ${MAX_LABEL_TOTAL_UNITS} 字，不写成文字幻灯片。`,
 ];
 const RULES_VIEW_STEPS = [

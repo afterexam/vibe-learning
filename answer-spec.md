@@ -27,7 +27,7 @@
 - 重点用 `--marker`（黄）或 `--accent`（蓝）突出；一图一模型，最多两张。
 - `title` 点题；`alt` 一句话记画面与比喻，供后续回答和总结延续。
 - 技术规范：完整 `<svg viewBox='0 0 720 高'>`（无 `width`/`height`，高 220–460，≤12KB）；主标签 15–16px，短注 13–14px，标题 18px，不压字、不压线、不出界；换行用 `<text>`/`<tspan>`；含 `$…$` 的 `<text>` 单行留宽；箭头用 `<marker>`。
-- 配色（写 `style`）：`--ink` 正文 · `--ink-2` 次要 · `--ink-3` 淡色 · `--rule` 浅线 · `--sheet` 白底 · `--paper` 浅灰 · `--code-bg` 灰块 · `--accent` 主蓝 · `--accent-ink` 主蓝底字 · `--accent-soft` 浅蓝 · `--marker` 黄 · `--marker-ink` 黄底字 · `--ok` 绿 · `--r-causes` 橙 · `--r-contrast` 红；在 `fill:var(--marker)`/`fill:var(--accent)` 图形上写字必须显式设 `fill:var(--marker-ink)`/`fill:var(--accent-ink)`。
+- 配色（写 `style`）：`--ink` 正文 · `--ink-2` 次要 · `--ink-3` 淡色 · `--rule` 浅线 · `--sheet` 白底 · `--paper` 浅灰 · `--code-bg` 灰块 · `--accent` 主蓝 · `--accent-ink` 主蓝底字 · `--accent-soft` 浅蓝 · `--ok-soft` 浅绿 · `--marker` 黄 · `--marker-ink` 黄底字 · `--ok` 绿 · `--r-causes` 橙 · `--r-contrast` 红 · `--err` 错红。双主题安全配对：普通文字框底色仅用 `--sheet`/`--paper`/`--code-bg`/`--accent-soft`/`--ok-soft` 配 `--ink`/`--ink-2`；高亮黄底 `fill:var(--marker)` 必须显式配 `fill:var(--marker-ink)`，主蓝底 `fill:var(--accent)` 必须显式配 `fill:var(--accent-ink)`。**严禁**将 `--r-causes`/`--ok`/`--r-contrast`/`--err` 等亮色语义令牌、硬编码色值（`#hex`/`rgb`/`rgba`）、`color-mix(...)` 或渐变直接用作文字容器实心底色（仅用于文字、描边或箭头）。
 - 安全限制：严禁 `<script>`、`<style>`、`<image>`、`<foreignObject>`、`<a>`、`<iframe>`、`<use>`、`<set>`、`<discard>`、`<mpath>`、外部链接（`href`/`xlink:href`/`url(...)` 仅限 `#id`）及内联事件（`on*`）。
 
 ## 一步步翻（steps）
@@ -41,7 +41,7 @@
 - 字号：标签 15 到 16，小注 14，标题性的大字 18，最小不要低于 13（桌面端图宽受容器 100% 限幅以保证零横向溢出，必须守住 ≥13px 下限才能在缩放后保持 ≥11px 可读；手机等窄屏上页面会按最小字号保证缩放后不低于 11px，图太宽时在图框内横向滚动）。中文一个字宽约等于字号，提前算好位置：字不压字、不压线、不出边界，框要比里面的字宽。
 - SVG 不会自动换行，换行用几个 `<text>` 或 `<tspan>`。
 - 图里公式也写 `$…$`；带公式的 `<text>` 只放一行，多留位置。
-- 颜色用页面的颜色变量，写在 style 里，比如 `style="fill:var(--accent-soft);stroke:var(--accent)"`。可用：`--ink` 正文字 · `--ink-2` 次要字 · `--ink-3` 淡字、细线 · `--rule` 浅线 · `--sheet` 白底 · `--paper` 浅灰底 · `--code-bg` 灰块 · `--accent` 主色蓝 · `--accent-ink` 主蓝底字 · `--accent-soft` 浅蓝块 · `--marker` 黄，强调 · `--marker-ink` 黄底字 · `--ok` 绿 · `--r-causes` 橙 · `--r-contrast` 红。不写颜色的字默认是 `--ink`，在 `fill:var(--marker)` 或 `fill:var(--accent)` 图形上写字必须显式设 `fill:var(--marker-ink)` 或 `fill:var(--accent-ink)`。
+- 颜色用页面的颜色变量，写在 style 里，比如 `style="fill:var(--accent-soft);stroke:var(--accent)"`。可用：`--ink` 正文字 · `--ink-2` 次要字 · `--ink-3` 淡字、细线 · `--rule` 浅线 · `--sheet` 白底 · `--paper` 浅灰底 · `--code-bg` 灰块 · `--accent` 主色蓝 · `--accent-ink` 主蓝底字 · `--accent-soft` 浅蓝块 · `--ok-soft` 浅绿块 · `--marker` 黄，强调 · `--marker-ink` 黄底字 · `--ok` 绿 · `--r-causes` 橙 · `--r-contrast` 红 · `--err` 错红。双主题对比度安全配对（浅/暗色均 ≥ 4.5:1）：容器底色 `--sheet`/`--paper`/`--code-bg`/`--accent-soft`/`--ok-soft` 配 `--ink`/`--ink-2`；`fill:var(--marker)` 必须显式配 `fill:var(--marker-ink)`；`fill:var(--accent)` 必须显式配 `fill:var(--accent-ink)`。**严禁**将 `--r-causes`、`--ok`、`--r-contrast`、`--err` 等亮色语义令牌、硬编码色值（`#hex`/`rgb`/`rgba`）、`color-mix(...)` 或渐变（`<linearGradient>`/`<radialGradient>`）直接用作文字容器实心底色（它们仅用于文字、描边或箭头）。
 - 箭头用 `<marker>`，id 随便起，页面会自动改名，不会和别的图冲突。
 - 严禁 `<script>`、`<style>`、`<image>`、`<foreignObject>`、`<a>`、`<iframe>`、`<use>`、`<set>`、`<discard>`、`<mpath>`、外部链接、内联事件属性（`on*`），会被拦截或清除。
 - svg 不要超过 12KB（一步步翻的那张也是）。
