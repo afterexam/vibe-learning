@@ -629,14 +629,10 @@ test('headless Chrome verifies computed light & dark contrast for .in-l.mk, all 
       if (proc.exitCode === null && proc.signalCode === null) {
         try { proc.kill('SIGTERM'); } catch { /* already exited */ }
         await new Promise((resolve) => {
-          const timer = setTimeout(resolve, 2000);
-          proc.once('exit', () => { clearTimeout(timer); resolve(); });
-        });
-      }
-      if (proc.exitCode === null && proc.signalCode === null) {
-        try { proc.kill('SIGKILL'); } catch { /* already exited */ }
-        await new Promise((resolve) => {
-          const timer = setTimeout(resolve, 1000);
+          const timer = setTimeout(() => {
+            try { proc.kill('SIGKILL'); } catch { /* already exited */ }
+            resolve();
+          }, 2000);
           proc.once('exit', () => { clearTimeout(timer); resolve(); });
         });
       }
@@ -646,7 +642,7 @@ test('headless Chrome verifies computed light & dark contrast for .in-l.mk, all 
     } catch { /* ignore late Chrome subprocess lock on tmp dir */ }
     try {
       fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
-    } catch { /* ignore late subprocess lock on tmp dir */ }
+    } catch { /* ignore late Chrome subprocess lock on tmp dir */ }
   });
 
   let ready = false;

@@ -249,7 +249,9 @@ process.stdin.on('end', async () => {
     try { chromeProc?.kill('SIGKILL'); } catch {}
     try { server.kill('SIGTERM'); } catch {}
     await sleep(150);
-    fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    try {
+      fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
+    } catch { /* ignore late Chrome subprocess lock on tmp dir */ }
   };
 
   try {

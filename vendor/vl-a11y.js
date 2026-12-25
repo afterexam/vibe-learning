@@ -207,7 +207,7 @@
       } else if (target && target.querySelectorAll) {
         target.querySelectorAll('.dw svg').forEach((svg) => syncSvg(svg, paused));
         target.querySelectorAll(PULSE_SEL).forEach((el) => {
-          if (el.closest('.st-pic')) {
+          if (el.closest('.st, .st-pic')) {
             if (paused) el.classList.remove('st-pulse-on');
           } else if (el.closest('.dw')) {
             el.classList.toggle('st-pulse-on', !paused);
