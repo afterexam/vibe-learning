@@ -4,6 +4,7 @@
 //
 // 上报是给人和 AI（自动诊断）看的，所以尽量带全：阶段（phase）、模式（mode）、模型、接口主机、耗时、第几次重试、
 // HTTP 状态、子进程退出码和 stderr 末尾、格式坏掉时模型输出的开头。
+// 除了出错，每次任务（回答、开题、做梦……）和里面每次调模型也各记一条，成功的也记：耗时、第几次、成没成（见下面「任务记录」）。
 // 绝不上报：学习者的问题和提示词原文、附件、任何 key/令牌/密码哈希/cookie、IP 地址。beforeSend 里再兜底刷一遍。
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,6 +16,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 let S = null;
 let stateFn = null;
 const als = new AsyncLocalStorage();
+const taskAls = new AsyncLocalStorage(); // 当前任务的记录
 const counters = { login_fail: 0, login_rate_limited: 0, events: 0 };
 const startedAt = Date.now();
 
@@ -65,6 +67,17 @@ function scrubEvent(e) {
   if (Array.isArray(e.breadcrumbs)) e.breadcrumbs = e.breadcrumbs.map(scrubCrumb);
   return e;
 }
+// 任务记录：总的一条在 contexts.trace.data，里面每一步在 spans[].data
+function scrubTransaction(e) {
+  delete e.breadcrumbs; // 控制台那几行里可能有模型输出的开头，任务记录用不上
+  scrubEvent(e);
+  if (e.contexts?.trace?.data) e.contexts.trace.data = scrubAny(e.contexts.trace.data);
+  for (const sp of e.spans || []) {
+    if (sp.description) sp.description = scrubStr(sp.description);
+    if (sp.data) sp.data = scrubAny(sp.data);
+  }
+  return e;
+}
 function scrubCrumb(b) {
   if (!b) return b;
   if (b.message) b.message = scrubStr(String(b.message)).slice(0, 600);
@@ -85,6 +98,12 @@ function runtimeContexts() {
   const out = { memory: { rss_mb: mb(m.rss), heap_used_mb: mb(m.heapUsed), heap_total_mb: mb(m.heapTotal), external_mb: mb(m.external), array_buffers_mb: mb(m.arrayBuffers), uptime_s: Math.round(process.uptime()) } };
   try { if (stateFn) out.vl_state = { ...stateFn(), ...counters }; else out.vl_state = { ...counters }; } catch { /* 状态取不到就不带 */ }
   return out;
+}
+
+// 任务记录留多少：默认全留（一天几十条）；SENTRY_TRACES_SAMPLE_RATE 写 0 到 1，0 是一条不留
+export function sampleRate(v = process.env.SENTRY_TRACES_SAMPLE_RATE) {
+  const n = v == null || String(v).trim() === '' ? 1 : Number(v);
+  return n >= 0 && n <= 1 ? n : 1;
 }
 
 export async function initSentry({ here = process.cwd() } = {}) {
@@ -123,6 +142,7 @@ export async function initSentry({ here = process.cwd() } = {}) {
       maxValueLength: 4000,
       normalizeDepth: 6,
       enableLogs: true,
+      tracesSampleRate: sampleRate(),
       initialScope: { tags: { app: 'vibe-learning', sdk_flavor: flavor, node: process.version } },
       beforeBreadcrumb: (b) => { try { return scrubCrumb(b); } catch { return null; } },
       beforeSend: (e) => {
@@ -132,6 +152,7 @@ export async function initSentry({ here = process.cwd() } = {}) {
           return scrubEvent(e);
         } catch { return null; } // 刷不干净就不发
       },
+      beforeSendTransaction: (e) => { try { return scrubTransaction(e); } catch { return null; } },
       beforeSendLog: (l) => {
         try { l.message = scrubStr(String(l.message ?? '')).slice(0, 4000); if (l.attributes) l.attributes = scrubAny(l.attributes); return l; } catch { return null; }
       },
@@ -162,9 +183,62 @@ export function inRequest(req, fn) {
     const ray = String(req.headers['cf-ray'] || '').replace(/[^\w-]/g, '').slice(0, 40);
     st = { rid: ray || crypto.randomBytes(6).toString('hex'), route: routeOf(String(req.url || '').split('?')[0]), method: req.method };
   } catch { return fn(); }
-  return als.run(st, fn);
+  // 每个请求一个自己的 trace 和面包屑；不然从开机到现在的事件全挤在同一个 trace 里
+  return als.run(st, () => guarded((go) => S.withIsolationScope(go), fn));
 }
 export const requestId = () => { try { return als.getStore()?.rid || ''; } catch { return ''; } };
+
+// ---------- 任务记录（trace）----------
+// 一次任务一条：回答、开题、问基础、整理目录、做梦。里面每次调模型、做梦的每次「要到能用的 JSON 为止」是它的一步。
+// 成功也记，所以算得出失败率、耗时，看得出重试以后成没成。没开 Sentry 时只是照常运行 fn。
+// 用 wrap 包着运行 fn：fn 一定运行、只运行一次；Sentry 自己出错就当没包
+function guarded(wrap, fn) {
+  let ran = false;
+  const go = (...a) => { ran = true; return fn(...a); };
+  try { return wrap(go); } catch (e) { if (ran) throw e; return fn(); }
+}
+const attrsOf = (o = {}) => {
+  const out = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (v == null || v === '' || (typeof v === 'number' && !Number.isFinite(v))) continue;
+    out[k.includes('.') ? k : 'vl.' + k] = typeof v === 'string' ? v.slice(0, 200) : v;
+  }
+  return out;
+};
+// outcome：ok 成了 | partial 有字但图没全过 | failed 没成 | cancelled 学习者停的、或项目删了
+function setOutcome(span, outcome, attrs) {
+  try {
+    span.setAttributes(attrsOf({ ...attrs, outcome }));
+    span.setStatus(outcome === 'failed' ? { code: 2, message: 'internal_error' } : { code: 1 });
+  } catch { /* 上报失败不影响服务 */ }
+}
+const spanOpts = (o) => ({ op: o.op, name: o.name, attributes: attrsOf({ ...o.attrs, request_id: als.getStore()?.rid }) });
+export function task(o, fn) {
+  if (!S || typeof S.startSpan !== 'function') return fn();
+  const run = (go) => S.startSpan(spanOpts(o), (span) => taskAls.run({ span, set: false }, go));
+  // 请求里起的任务用这个请求的 trace；后台自己跑的（做梦）每次一个新的
+  return guarded((go) => (als.getStore() ? run(go) : S.withIsolationScope(() => S.startNewTrace(() => run(go)))), fn);
+}
+// 在任务里的任何地方说它成没成、补几项数字。没说过的由 taskDefault 收尾
+export function taskOutcome(outcome, attrs) {
+  const t = taskAls.getStore();
+  if (t) { t.set = true; setOutcome(t.span, outcome, attrs); }
+}
+export function taskDefault(outcome, attrs) { if (taskAls.getStore()?.set === false) taskOutcome(outcome, attrs); }
+export function taskAttrs(attrs) { try { taskAls.getStore()?.span.setAttributes(attrsOf(attrs)); } catch { /* 同上 */ } }
+// 任务里的一步：fn 拿到 end(outcome, attrs)
+export function step(o, fn) {
+  if (!S || typeof S.startSpan !== 'function') return fn(() => {});
+  return guarded((go) => S.startSpan(spanOpts(o), (span) => go((outcome, attrs) => setOutcome(span, outcome, attrs))), (end = () => {}) => fn(end));
+}
+// 一次调模型：开始时调它，返回结束时调的函数
+export function startStep(o) {
+  try {
+    if (!S || typeof S.startInactiveSpan !== 'function') return () => {};
+    const span = S.startInactiveSpan(spanOpts(o));
+    return (outcome, attrs) => { setOutcome(span, outcome, attrs); try { span.end(); } catch { /* 同上 */ } };
+  } catch { return () => {}; }
+}
 
 // ---------- 上报 ----------
 // o: { level, tags, extra, fingerprint, contexts }；tags 里的值都转成短字符串
