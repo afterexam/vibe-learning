@@ -915,6 +915,133 @@ test('Strict highlight contrast whitelist: catches hardcoded colors, inherited h
   assert.ok(rCross.errors.some((e) => e.includes('错配二') && e.includes('var(--accent-ink)') && e.includes('var(--marker-ink)')), rCross.errors.join('; '));
 });
 
+test('Highlight contrast step ranges & default text coordinates: data-say isolation, cross-step occlusion subtraction, translate default (0,0), and textPath exemption', () => {
+  // 1. data-say="2" overlapping a data-step="1-1" --marker rect: never on screen together -> no false positive
+  const dataSayNoOverlap =
+    '<svg viewBox="0 0 460 160">' +
+    '<rect data-step="1-1" x="40" y="30" width="180" height="70" rx="8" style="fill:var(--marker)"/>' +
+    '<line x1="220" y1="65" x2="320" y2="65" style="stroke:var(--ink-2)"/>' +
+    '<g data-say="1"><text x="340" y="65" style="fill:var(--ink)">第一步说明</text></g>' +
+    '<g data-say="2"><text x="130" y="68" text-anchor="middle" style="fill:var(--ink)">第二步旁白</text></g>' +
+    '</svg>';
+  const rSayOk = validateSvgMarkup(dataSayNoOverlap, {
+    steps: [{ say: '第一步' }, { say: '第二步' }],
+  });
+  assert.equal(rSayOk.ok, true, rSayOk.errors.join('; '));
+  assert.equal(rSayOk.gates.svg_highlight_contrast, true);
+  assert.equal(rSayOk.metrics.highlightInkMismatches, 0);
+
+  // 1b. data-say="2" overlapping a data-step="2-2" --marker rect: visible together on step 2 -> caught
+  const dataSayOverlap = dataSayNoOverlap.replace('data-step="1-1"', 'data-step="2-2"');
+  const rSayBad = validateSvgMarkup(dataSayOverlap, {
+    steps: [{ say: '第一步' }, { say: '第二步' }],
+  });
+  assert.equal(rSayBad.ok, false);
+  assert.equal(rSayBad.gates.svg_highlight_contrast, false);
+  assert.equal(rSayBad.metrics.highlightInkMismatches, 1);
+
+  // 1c. Same element with contradictory data-step="1-1" and data-say="2" (never visible) -> skipped without false positive
+  const neverVisible =
+    '<svg viewBox="0 0 400 140">' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--marker)"/>' +
+    '<text data-step="1-1" data-say="2" x="120" y="66" text-anchor="middle" style="fill:var(--ink)">永不可见</text>' +
+    '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rNever = validateSvgMarkup(neverVisible);
+  assert.equal(rNever.ok, true, rNever.errors.join('; '));
+  assert.equal(rNever.gates.svg_highlight_contrast, true);
+
+  // 1d. Invalid data-say="0" is ignored by parseStepRange and still caught by svg_step_parity
+  const invalidSay =
+    '<svg viewBox="0 0 400 140">' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--sheet)"/>' +
+    '<g data-say="0"><text x="120" y="66" style="fill:var(--ink)">非法页码</text></g>' +
+    '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rInvalidSay = validateSvgMarkup(invalidSay, {
+    steps: [{ say: '第一步' }, { say: '第二步' }],
+  });
+  assert.equal(rInvalidSay.ok, false);
+  assert.equal(rInvalidSay.gates.svg_step_parity, false);
+
+  // 2. Step 2 --sheet covering step 1 --marker: step 1 contrast violation must NOT be masked
+  const partialOcclusion =
+    '<svg viewBox="0 0 460 160">' +
+    '<rect data-step="1" x="40" y="30" width="180" height="70" rx="8" style="fill:var(--marker)"/>' +
+    '<rect data-step="2" x="40" y="30" width="180" height="70" rx="8" style="fill:var(--sheet)"/>' +
+    '<text x="130" y="68" text-anchor="middle" style="fill:var(--ink)">第1步违例</text>' +
+    '<line x1="220" y1="65" x2="320" y2="65" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rPartial = validateSvgMarkup(partialOcclusion, {
+    steps: [{ md: '第一步' }, { md: '第二步' }],
+  });
+  assert.equal(rPartial.ok, false);
+  assert.equal(rPartial.gates.svg_highlight_contrast, false);
+  assert.equal(rPartial.metrics.highlightInkMismatches, 1);
+
+  // 2b. Middle-step --sheet (data-step="2-2") splitting [1, Infinity] still catches step 1 / step 3+ exposure
+  const splitOcclusion =
+    '<svg viewBox="0 0 460 160">' +
+    '<rect data-step="1-3" x="40" y="30" width="180" height="70" rx="8" style="fill:var(--accent)"/>' +
+    '<rect data-step="2-2" x="40" y="30" width="180" height="70" rx="8" style="fill:var(--sheet)"/>' +
+    '<text x="130" y="68" text-anchor="middle" style="fill:var(--ink)">区间拆分</text>' +
+    '<line x1="220" y1="65" x2="320" y2="65" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rSplit = validateSvgMarkup(splitOcclusion, {
+    steps: [{ md: '第一步' }, { md: '第二步' }, { md: '第三步' }],
+  });
+  assert.equal(rSplit.ok, false);
+  assert.equal(rSplit.gates.svg_highlight_contrast, false);
+  assert.equal(rSplit.metrics.highlightInkMismatches, 1);
+
+  // 3. Full-coverage --sheet from step 1 onward properly occludes underlying --marker -> passes
+  const fullOcclusion =
+    '<svg viewBox="0 0 460 160">' +
+    '<rect data-step="1" x="40" y="30" width="180" height="70" rx="8" style="fill:var(--marker)"/>' +
+    '<rect data-step="1" x="40" y="30" width="180" height="70" rx="8" style="fill:var(--sheet)"/>' +
+    '<text x="130" y="68" text-anchor="middle" style="fill:var(--ink)">全程遮挡</text>' +
+    '<line x1="220" y1="65" x2="320" y2="65" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rFull = validateSvgMarkup(fullOcclusion, {
+    steps: [{ md: '第一步' }, { md: '第二步' }],
+  });
+  assert.equal(rFull.ok, true, rFull.errors.join('; '));
+  assert.equal(rFull.gates.svg_highlight_contrast, true);
+  assert.equal(rFull.metrics.highlightInkMismatches, 0);
+
+  // 4. <text> omitting x/y inside <g transform="translate(...)"> defaults to (0, 0) + translate offset
+  const translatedDefaultBad =
+    '<svg viewBox="0 0 420 160">' +
+    '<rect x="60" y="30" width="160" height="70" rx="8" style="fill:var(--marker)"/>' +
+    '<g transform="translate(140, 68)">' +
+    '<text text-anchor="middle" style="fill:var(--ink)">省略坐标</text>' +
+    '</g>' +
+    '<line x1="220" y1="65" x2="320" y2="65" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rTransBad = validateSvgMarkup(translatedDefaultBad);
+  assert.equal(rTransBad.ok, false);
+  assert.equal(rTransBad.gates.svg_highlight_contrast, false);
+  assert.equal(rTransBad.metrics.highlightInkMismatches, 1);
+
+  const translatedDefaultGood = translatedDefaultBad.replace('style="fill:var(--ink)"', 'style="fill:var(--marker-ink)"');
+  const rTransGood = validateSvgMarkup(translatedDefaultGood);
+  assert.equal(rTransGood.ok, true, rTransGood.errors.join('; '));
+  assert.equal(rTransGood.gates.svg_highlight_contrast, true);
+
+  // 4b. <text><textPath> must NOT be falsely checked at default origin (0, 0) against an origin highlight rect
+  const textPathOriginSafe =
+    '<svg viewBox="0 0 420 160">' +
+    '<defs><path id="arc1" d="M 120 120 Q 220 40 320 120"/></defs>' +
+    '<rect x="0" y="0" width="80" height="40" rx="6" style="fill:var(--marker)"/>' +
+    '<text style="fill:var(--ink)"><textPath href="#arc1">沿路径文字</textPath></text>' +
+    '<line x1="80" y1="20" x2="180" y2="20" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rTextPath = validateSvgMarkup(textPathOriginSafe);
+  assert.equal(rTextPath.ok, true, rTextPath.errors.join('; '));
+  assert.equal(rTextPath.gates.svg_highlight_contrast, true);
+  assert.equal(rTextPath.metrics.highlightInkMismatches, 0);
+});
+
 test('Closed solid <path> highlight contrast: catches violations on polygon/curved/arc/implicitly-closed paths and avoids false positives on open, stroke-only, translucent, or <defs> paths', () => {
   // 1. Explicit Z straight-line closed path with omitted fill -> rejected with 路径 label; with --marker-ink -> passes
   const badStraightPath =
