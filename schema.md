@@ -7,7 +7,7 @@
 | `profile.json` | 学习者（可选） | `{"learner": "学习者是谁、喜欢怎么学"}`，新开的项目都带上这段；没有就用默认的 |
 | `settings.json` | 学习者（可选） | `{"readAnywhere": true}`：页面上的 AI 能读这台电脑上所有的文件；`{"approvedSourceDirs": ["/Users/me/Projects/my-site"]}`：用户明确批准给 AI 通过 `--add-dir` 读取的目录列表；`{"videoDirs": ["/Users/me/Movies/courses"]}`（或环境变量 `VIBE_LEARNING_VIDEO_DIRS`）：明确允许 `/<slug>/video` 播放的额外视频目录列表（默认只允许项目自身目录内的视频文件）。不写的话，默认只读得到项目自己的文件夹 |
 | `server.log` | 服务 | 日志 |
-| `learner-profile.json` | 服务（后台做梦） | 学习画像：`general`（学习习惯）、`subjects`（按学科）、`at`（什么时候写的，比它早的项目小结都算用过了）、`from`（这次用了哪些项目的小结），上一版在 `prev` |
+| `learner-profile.json` | 服务（后台做梦） | 学习画像：`v`（2：分了讲过、大概懂、已掌握三档；没有的是旧版本写的，提问时把里面的「已掌握」当大概懂）、`general`（学习习惯）、`subjects`（按学科）、`at`（什么时候写的，比它早的项目小结都算用过了）、`from`（这次用了哪些项目的小结），上一版在 `prev` |
 | `_dream-state.json` | 服务（后台做梦） | 做梦没做成的记录：`{"fails": {"<slug>": {"n": 连着几次, "at": "最后一次的时间"}}}`，总梦的键是空字符串，做成就删掉那一条。删掉这个文件只会让它马上再试 |
 | `feedback.jsonl` | 服务（`api/feedback`） | 回答下面的赞 / 踩，一行一条，只追加：`{ts, slug, page, answerId, questionKey, vote: "up"|"down"|null, kind: "vote"|"reason", reason?}`。`page` 是回答所在页（主线为空），`questionKey` 是服务从回答里取的问题开头（≤200 字），`vote: null` 是取消，`kind: "reason"` 是点完以后补的一句原因（≤500 字）。同一个回答以最后一行为准；页面也在 localStorage 里记一份 |
 | `<slug>/topic.json` | 首页开项目时服务写，后台开题再补全 | 项目名、学习者、资料在哪、底稿、起步问题 |
@@ -47,7 +47,16 @@
     "left": 3,                        // 上次没读完、还剩几个问答；没有这一项的是旧版本写的，下次做梦时会补读当时可能漏掉的
     "cut": { "id": "<问答 id>", "at": 29900 }, // 可选：有一个问答太长，读到第几个字
     "digest": { "subject": "数学", "text": "这个项目的小结" },
-    "olds": [{ "at": "…", "subject": "数学", "text": "还没进过学习画像的旧小结" }] // 可选
+    "olds": [{ "at": "…", "subject": "数学", "text": "还没进过学习画像的旧小结" }], // 可选
+    "since": "2026-10-28T00:00:00.000Z", // 这次做梦开始的时候：之后点的赞踩下次再看
+    "points": [{                      // 每个知识点懂到哪；没有这一项的是旧版本写的，提问时把底稿里的「已掌握」当大概懂
+      "id": "p1", "name": "导数",
+      "level": "大概懂",               // 讲过、大概懂、已掌握。已掌握要有复述讲对的依据
+      "why": "一句话依据", "stuck": "可选：现在还卡在哪",
+      "retell": "偏",                  // 可选：最后一次复述，对、偏、没讲完
+      "signs": ["复述", "选中追问", "反复问"], // 有过哪些信号
+      "qa": ["<依据的问答 id>"], "at": "最近一个依据是什么时候问的"
+    }]
   },
   "prevDream": {},                    // 上一次做梦之前的 brief、starters、scope、sources
   "preparing": true,                  // 只在刚开的项目上：后台还在起标题、写底稿；写好了就去掉
