@@ -3554,9 +3554,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (VLS && VLS.maxMotionEndMs) {
       if (st.classList.contains('layer')) {
         maxEnd = VLS.maxMotionEndMs(st.querySelector('.st-pic'), {
-          selector: '[data-step]',
+          selector: '[data-step], [data-anim], [data-motion], [data-delay], [data-dur]',
           filter: (el) => {
-            const m = parseStepRange(el.getAttribute('data-step'));
+            if (el.closest('.st-off')) return false;
+            const host = el.hasAttribute('data-step') ? el : el.closest('[data-step]');
+            if (!host) return k === 0;
+            const m = parseStepRange(host.getAttribute('data-step'));
             return !!(m && +m[1] === k + 1);
           },
         });
@@ -3608,9 +3611,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const targets = [];
     if (st.classList.contains('layer')) {
       st.querySelectorAll('.st-pic [data-step], .st-pic [data-say], .st-pic [data-anim], .st-pic [data-motion]').forEach((el) => {
-        if (el.classList.contains('st-off')) return;
-        const sm = parseStepRange(el.getAttribute('data-step'));
-        const say = parseInt(el.getAttribute('data-say') || '', 10);
+        if (el.closest('.st-off')) return;
+        const stepHost = el.hasAttribute('data-step') ? el : el.closest('[data-step]');
+        const sm = stepHost ? parseStepRange(stepHost.getAttribute('data-step')) : null;
+        const sayHost = el.hasAttribute('data-say') ? el : el.closest('[data-say]');
+        const say = sayHost ? parseInt(sayHost.getAttribute('data-say') || '', 10) : NaN;
         const anim = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
         if ((sm && +sm[1] === k + 1) || say === k + 1 || (!sm && !say && anim && (k === 0 || anim === 'pulse')) || (anim === 'pulse' && sm && +sm[1] <= k + 1 && (sm[2] == null || +sm[2] >= k + 1))) {
           targets.push(el);
@@ -3653,6 +3658,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (isLayer) {
       // 图里标着 data-step 的：「2」第 2 页起出来，「2-3」只在第 2 到 3 页
       st.querySelectorAll('.st-pic [data-step]').forEach((el) => {
+        el.removeAttribute('data-st-covered');
         const m = parseStepRange(el.getAttribute('data-step'));
         if (m) el.classList.toggle('st-off', k + 1 < +m[1] || (m[2] != null && k + 1 > +m[2]));
       });
@@ -3666,7 +3672,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       // 聚焦与淡化（data-focus）：支持页码范围（"2" / "2-3"）、"dim"（翻过后淡化）、"glow"（当前页高亮）
       st.querySelectorAll('.st-pic [data-focus]').forEach((el) => {
         const f = (el.getAttribute('data-focus') || '').trim().toLowerCase();
-        const off = el.classList.contains('st-off');
+        const off = !!el.closest('.st-off');
         const fm = parseStepRange(f);
         if (fm) {
           const a = +fm[1], b = fm[2] != null ? +fm[2] : a;
@@ -3689,8 +3695,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       });
       // pulse 动效：当前激活步触发脉冲强调（暂停动效时不激活）
       st.querySelectorAll('.st-pic [data-anim="pulse"], .st-pic [data-motion="pulse"]').forEach((el) => {
-        const off = el.classList.contains('st-off');
-        const sm = parseStepRange(el.getAttribute('data-step'));
+        const off = !!el.closest('.st-off');
+        const host = el.hasAttribute('data-step') ? el : el.closest('[data-step]');
+        const sm = host ? parseStepRange(host.getAttribute('data-step')) : null;
         const active = !reduced && !off && (!sm || k + 1 === +sm[1]);
         el.classList.toggle('st-pulse-on', active);
       });
@@ -3823,25 +3830,99 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   const stepOf = (st) => [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on'));
   // 兜底：跨图先读后写批量隐藏被后续步骤或话语大面积覆盖的旧图与旧话，避免循环内交替读写触发多次回流
+  function restoreCoveredSteps(st, k) {
+    // 先恢复上一次由遮挡逻辑藏起、但本身仍在当前步范围内的元素，支持 rAF 稳定后可逆重算
+    st.querySelectorAll('.st-pic [data-st-covered="1"]').forEach((el) => {
+      el.removeAttribute('data-st-covered');
+      const m = parseStepRange(el.getAttribute('data-step'));
+      if (m && +m[1] <= k + 1 && (m[2] == null || k + 1 <= +m[2])) el.classList.remove('st-off');
+    });
+  }
   function collectCoveredSteps(st, k, toHide) {
     const SHAPES = 'rect,circle,ellipse,text,polygon,foreignObject';
-    const parse = (el) => /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(el.getAttribute('data-step') || '');
-    const solid = (el) => (el.getAttribute('fill') || '').trim() !== 'none' && !/fill\s*:\s*none/.test(el.getAttribute('style') || '');
-    // 半透明的底色（荧光笔那样标重点，opacity 小于 0.6）也不算：它是叠在旧式子上标出一段的，不是换掉它
+    const parse = (el) => parseStepRange(el.getAttribute('data-step'));
+    const parseAlpha = (c) => {
+      const s = String(c || '').trim().toLowerCase();
+      if (!s || s === 'none' || s === 'transparent') return 0;
+      const rgba = /^rgba\(\s*[\d.]+%?\s*,\s*[\d.]+%?\s*,\s*[\d.]+%?\s*,\s*([\d.]+)(%?)\s*\)$/.exec(s);
+      if (rgba) return rgba[2] ? parseFloat(rgba[1]) / 100 : parseFloat(rgba[1]);
+      const slash = /\/\s*([\d.]+)(%?)\s*\)$/.exec(s);
+      if (slash) return slash[2] ? parseFloat(slash[1]) / 100 : parseFloat(slash[1]);
+      return 1;
+    };
+    const isAnimHost = (e) => e.hasAttribute('data-step') || e.hasAttribute('data-say') || e.hasAttribute('data-anim') || e.hasAttribute('data-motion');
+    const solid = (x) => {
+      const attrFill = (x.getAttribute('fill') || '').trim().toLowerCase();
+      if (attrFill === 'none' || attrFill === 'transparent') return false;
+      if (/fill\s*:\s*(?:none|transparent)\b/i.test(x.getAttribute('style') || '')) return false;
+      return parseAlpha(getComputedStyle(x).fill) > 0;
+    };
+    // 半透明的底色（荧光笔那样标重点，有效透明度小于 0.6）也不算：它是叠在旧式子上标出一段的，不是换掉它
     const faint = (x, top) => {
+      const cs = getComputedStyle(x);
+      let alpha = parseAlpha(cs.fill);
+      const fo = parseFloat(cs.fillOpacity);
+      if (Number.isFinite(fo)) alpha *= fo;
+      if (alpha < 0.6) return true;
       for (let e = x; e; e = e === top ? null : e.parentElement) {
-        for (const attr of ['opacity', 'fill-opacity']) {
-          const v = parseFloat(e.getAttribute(attr) ?? (new RegExp('(?:^|;)\\s*' + attr + '\\s*:\\s*([\\d.]+)').exec(e.getAttribute('style') || '') || [])[1]);
-          if (v < 0.6) return true;
+        const styleOp = parseFloat(e.style && e.style.opacity);
+        const attrOp = parseFloat(e.getAttribute('opacity'));
+        if (Number.isFinite(styleOp)) alpha *= styleOp;
+        else if (Number.isFinite(attrOp)) alpha *= attrOp;
+        else if (!isAnimHost(e)) {
+          const compOp = parseFloat(getComputedStyle(e).opacity);
+          if (Number.isFinite(compOp)) alpha *= compOp;
         }
+        if (alpha < 0.6) return true;
       }
       return false;
+    };
+    // 基于未受 CSS 入场 translate/scale/rotate 过渡影响的 SVG 稳态布局几何测包围盒，避免 slide 起始位移触发瞬时误隐
+    const restingRect = (x) => {
+      const svg = x.ownerSVGElement;
+      if (svg && typeof x.getBBox === 'function' && typeof svg.createSVGMatrix === 'function') {
+        try {
+          const ctm = svg.getScreenCTM();
+          const bb = ctm ? x.getBBox() : null;
+          if (ctm && bb && bb.width > 0 && bb.height > 0) {
+            let m = svg.createSVGMatrix();
+            for (let e = x; e && e !== svg; e = e.parentElement) {
+              const bv = e.transform && e.transform.baseVal;
+              if (bv && bv.numberOfItems) {
+                for (let i = bv.numberOfItems - 1; i >= 0; i--) {
+                  m = bv.getItem(i).matrix.multiply(m);
+                }
+              }
+            }
+            m = ctm.multiply(m);
+            const x0 = bb.x, y0 = bb.y, x1 = bb.x + bb.width, y1 = bb.y + bb.height;
+            const xs = [
+              m.a * x0 + m.c * y0 + m.e,
+              m.a * x1 + m.c * y0 + m.e,
+              m.a * x0 + m.c * y1 + m.e,
+              m.a * x1 + m.c * y1 + m.e,
+            ];
+            const ys = [
+              m.b * x0 + m.d * y0 + m.f,
+              m.b * x1 + m.d * y0 + m.f,
+              m.b * x0 + m.d * y1 + m.f,
+              m.b * x1 + m.d * y1 + m.f,
+            ];
+            const left = Math.min(...xs);
+            const right = Math.max(...xs);
+            const top = Math.min(...ys);
+            const bottom = Math.max(...ys);
+            return { left, top, right, bottom, width: right - left, height: bottom - top };
+          }
+        } catch { /* 回退到 shapeRect */ }
+      }
+      return shapeRect(x);
     };
     const isText = (x) => /^(text|foreignobject)$/.test(x.tagName.toLowerCase());
     const rects = (el) => {
       const leaves = el.matches(SHAPES) ? [el] : [...el.querySelectorAll(SHAPES)];
-      return leaves.filter((x) => isText(x) || (solid(x) && !faint(x, el)))
-        .map((x) => ({ r: shapeRect(x), txt: isText(x) }))
+      return leaves.filter((x) => !x.closest('.st-off') && (isText(x) || (solid(x) && !faint(x, el))))
+        .map((x) => ({ r: restingRect(x), txt: isText(x) }))
         .filter(({ r }) => r.width > 1 && r.height > 1);
     };
     const items = [];
@@ -3865,7 +3946,27 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (!old.open || old.start >= k + 1) continue;
       const mine = R(old);
       if (!mine.length) continue;
-      const hit = items.some((nw) => nw.start > old.start && R(nw).some((b) => mine.some((a) => over(a, b))));
+      const newer = [];
+      for (const nw of items) {
+        if (nw.start > old.start) newer.push(...R(nw));
+      }
+      if (!newer.length) continue;
+      const leafCovered = (a) => newer.some((b) => over(a, b));
+      let hit = false;
+      if (mine.length === 1) {
+        hit = leafCovered(mine[0]);
+      } else {
+        let totalArea = 0;
+        let coveredArea = 0;
+        let allCovered = true;
+        for (const a of mine) {
+          const area = a.r.width * a.r.height;
+          totalArea += area;
+          if (leafCovered(a)) coveredArea += area;
+          else allCovered = false;
+        }
+        hit = allCovered || (totalArea > 0 && coveredArea / totalArea >= 0.75);
+      }
       if (hit) toHide.push(old.el);
     }
   }
@@ -3890,17 +3991,27 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
   }
   function hideCoveredInStepsBatch(entries) {
-    const toHide = [];
+    for (const e of entries) restoreCoveredSteps(e.st, e.k);
+    const toHideSteps = [];
+    const toHideSays = [];
     for (const e of entries) {
-      collectCoveredSteps(e.st, e.k, toHide);
-      collectCoveredSays(e.st, e.k, toHide);
+      collectCoveredSteps(e.st, e.k, toHideSteps);
+      collectCoveredSays(e.st, e.k, toHideSays);
     }
-    for (const el of toHide) el.classList.add('st-off');
+    for (const el of toHideSteps) {
+      el.classList.add('st-off');
+      el.setAttribute('data-st-covered', '1');
+    }
+    for (const el of toHideSays) el.classList.add('st-off');
   }
   function hideCoveredSteps(st, k) {
+    restoreCoveredSteps(st, k);
     const toHide = [];
     collectCoveredSteps(st, k, toHide);
-    for (const el of toHide) el.classList.add('st-off');
+    for (const el of toHide) {
+      el.classList.add('st-off');
+      el.setAttribute('data-st-covered', '1');
+    }
   }
   function hideCoveredSays(st, k) {
     const toHide = [];
