@@ -98,13 +98,14 @@ const offPageDoc = {
 };
 fs.writeFileSync(path.join(qaDir, 'qa-note-1.json'), JSON.stringify(offPageDoc, null, 2) + '\n');
 
-// 启动测试服务
+// 启动测试服务（缩短兜底全量核验周期以在 5s 窗口内验证外部原地覆盖 QA 文件）
 const server = spawn(process.execPath, [path.join(HERE, 'serve.mjs'), 'run'], {
   env: {
     ...process.env,
     VIBE_LEARNING_HOME: HOME,
     VIBE_LEARNING_PORT: String(PORT),
     VIBE_LEARNING_AGENT: 'claude',
+    VIBE_LEARNING_REV_VERIFY_MS: '1500',
     PATH: `${BIN}:${process.env.PATH || ''}`,
   },
   stdio: ['ignore', 'pipe', 'pipe'],
