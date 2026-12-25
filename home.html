@@ -345,7 +345,17 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
   if (VLS) VLS.init({ policy: data.svgPolicy });
   const drawing = (src) => (VLS ? VLS.sanitizeSvg(src) : '');
   const motionCtrl = window.VLA11y && window.VLA11y.initMotionControl
-    ? window.VLA11y.initMotionControl({ button: $('btn-motion'), root: $('models'), autoHide: true })
+    ? window.VLA11y.initMotionControl({
+        button: $('btn-motion'),
+        root: $('models'),
+        autoHide: true,
+        onChange(paused) {
+          const list = $('mlist');
+          if (!list || !VLS) return;
+          if (paused && VLS.clearMotionReset) VLS.clearMotionReset(list);
+          if (VLS.syncDrawIn) VLS.syncDrawIn(list, paused, { reduced: paused });
+        },
+      })
     : null;
   function fixIds(root, models) {
     const reduce = motionCtrl ? motionCtrl.isPaused() : !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -366,6 +376,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
         try { if (typeof svg.pauseAnimations === 'function') svg.pauseAnimations(); if (typeof svg.setCurrentTime === 'function') svg.setCurrentTime(0); } catch { /* ignore */ }
       }
     });
+    if (VLS && VLS.applyDrawMotion) VLS.applyDrawMotion(root, { reduced: reduce });
     if (motionCtrl) motionCtrl.sync(root);
   }
   let modelSig = '';
