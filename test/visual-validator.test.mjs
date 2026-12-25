@@ -477,7 +477,7 @@ test('countTextUnits counts CJK per character, Latin per word, and ignores punct
   assert.equal(countTextUnits('hello world, <tspan font-weight="bold">TCP</tspan>'), 3);
 });
 
-test('Gate 8 calibration: all 13 JSON examples in answer-spec.md pass the validator', () => {
+test('Gate 8 calibration: all 14 JSON examples in answer-spec.md pass the validator', () => {
   const spec = fs.readFileSync(path.join(REPO, 'answer-spec.md'), 'utf8');
   const objs = [];
   for (const line of spec.split('\n')) {
@@ -491,7 +491,7 @@ test('Gate 8 calibration: all 13 JSON examples in answer-spec.md pass the valida
     if (o.t === 'view' && typeof o.svg === 'string' && !o.svg.includes('<svg')) continue;
     objs.push(o);
   }
-  assert.equal(objs.length, 13, `Expected 13 concrete examples in answer-spec.md, got ${objs.length}`);
+  assert.equal(objs.length, 14, `Expected 14 concrete examples in answer-spec.md, got ${objs.length}`);
   for (const o of objs) {
     const res = validateBlocks([o], { requireView: false });
     assert.equal(res.ok, true, `answer-spec example ${o.t}/${o.kind || ''}「${o.title || ''}」should pass, got: ${res.errors.join('; ')}`);
