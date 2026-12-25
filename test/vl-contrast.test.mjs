@@ -533,6 +533,30 @@ test('shared a11y layer: .ask-row:focus-within across home.html and template.htm
   }
 });
 
+test('template.html: .inv and .inv:hover borders meet WCAG 2.2 SC 1.4.11 (>= 3.0:1) in light and dark modes', () => {
+  const themeCss = fs.readFileSync(path.join(HERE, 'vendor', 'vl-theme.css'), 'utf8');
+  const tmpl = fs.readFileSync(path.join(HERE, 'template.html'), 'utf8');
+  const { light, dark } = parseThemeTokens(themeCss);
+
+  const invRule = getCssRuleBody(tmpl, '.inv');
+  assert.match(invRule, /border:\s*1px\s+solid\s+var\(--rule-ui\)\s*;/, '.inv resting border must use var(--rule-ui)');
+  assert.doesNotMatch(invRule, /var\(--rule\)|color-mix/, '.inv resting border must not regress to var(--rule) or color-mix');
+
+  const invHoverRule = getCssRuleBody(tmpl, '.inv:hover');
+  assert.match(invHoverRule, /border-color:\s*var\(--accent\)\s*;/, '.inv:hover border-color must use solid var(--accent)');
+  assert.doesNotMatch(invHoverRule, /color-mix|var\(--rule\)/, '.inv:hover border-color must not use color-mix or var(--rule)');
+
+  for (const [mode, t] of [['light', light], ['dark', dark]]) {
+    for (const [label, tok] of [['.inv', '--rule-ui'], ['.inv:hover', '--accent']]) {
+      const border = parseHex(t[tok]);
+      for (const bgName of ['--paper', '--sheet']) {
+        const cr = contrastRatio(border, parseHex(t[bgName]));
+        assert.ok(cr >= 3.0, `${mode} ${label} (${tok} ${t[tok]} on ${bgName} ${t[bgName]}) contrast ${cr.toFixed(2)}:1 < 3.0:1`);
+      }
+    }
+  }
+});
+
 async function connectCdp(chromeProc, port) {
   let wsUrl = '';
   for (let i = 0; i < 150; i++) {
@@ -626,14 +650,23 @@ test('headless Chrome verifies computed light & dark contrast for .in-l.mk, all 
   t.after(async () => {
     try { ws?.close(); } catch { /* ignore */ }
     for (const proc of [chrome, srv]) {
-      proc.kill('SIGTERM');
-      await new Promise((resolve) => {
-        const timer = setTimeout(() => { proc.kill('SIGKILL'); resolve(); }, 2000);
-        proc.once('exit', () => { clearTimeout(timer); resolve(); });
-      });
+      if (proc.exitCode === null && proc.signalCode === null) {
+        try { proc.kill('SIGTERM'); } catch { /* already exited */ }
+        await new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            try { proc.kill('SIGKILL'); } catch { /* already exited */ }
+            resolve();
+          }, 2000);
+          proc.once('exit', () => { clearTimeout(timer); resolve(); });
+        });
+      }
     }
-    fs.rmSync(chromeProfile, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-    fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    try {
+      fs.rmSync(chromeProfile, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
+    } catch { /* ignore late Chrome subprocess lock on tmp dir */ }
+    try {
+      fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
+    } catch { /* ignore late Chrome subprocess lock on tmp dir */ }
   });
 
   let ready = false;

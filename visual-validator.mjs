@@ -1,8 +1,44 @@
 // 共享的确定性可视化校验器：被 serve.mjs、render.mjs、check.mjs 共用。
-// 零外部依赖，负责 JSON 行解析、10 项视觉质量门禁校验、定向修复提示词生成与质量遥测记录。
+// 零外部依赖，负责 JSON 行解析、11 项视觉与数学公式质量门禁校验、定向修复提示词生成与质量遥测记录。
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
 import { VIEW_KINDS, SVG_VIEW_KINDS, WEB_RELATIONS, validateStructuredView } from './view-schema.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+function loadVendorUmd(relPath) {
+  const fullPath = path.join(HERE, relPath);
+  const code = fs.readFileSync(fullPath, 'utf8');
+  const mod = { exports: {} };
+  const fn = vm.runInThisContext('(function(module, exports){' + code + '\n})', { filename: fullPath });
+  fn(mod, mod.exports);
+  return mod.exports;
+}
+
+const VLMath = loadVendorUmd(path.join('vendor', 'vl-math.js'));
+let cachedServerKatex = null;
+function getServerKatex() {
+  if (!cachedServerKatex) {
+    cachedServerKatex = loadVendorUmd(path.join('vendor', 'katex', 'katex.min.js'));
+  }
+  return cachedServerKatex;
+}
+
+export const {
+  LATEX_BFNRT_COMMANDS,
+  LATEX_BFNRT_RE,
+  DISPLAY_ENV_RE,
+  fixEscapes,
+  texFix,
+  scanMath,
+  hasMath,
+  stripMathDelims,
+  isMixedOrMultiMath,
+  hasUnclosedMathDelim,
+  protectSvgMathLt,
+} = VLMath;
 
 export { VIEW_KINDS, SVG_VIEW_KINDS, WEB_RELATIONS, validateStructuredView };
 
@@ -101,6 +137,7 @@ export const QUALITY_GATES = Object.freeze([
   'svg_step_parity',
   'svg_text_density',
   'svg_highlight_contrast',
+  'math_syntax',
 ]);
 
 export const QUALITY_GATE_HINTS = Object.freeze({
@@ -114,13 +151,14 @@ export const QUALITY_GATE_HINTS = Object.freeze({
   svg_step_parity: '确保 steps 至少有 2 步，且每步的 svg 或 data-step/data-say 页码与 steps 长度一致；data-step/data-say 仅允许用于 kind: "steps" 视图，静态 draw 视图禁止使用。',
   svg_text_density: '精简图内 <text> 标签字数，避免纯文字矩形卡片网格，并补充连线/箭头或非矩形图元等结构编码。',
   svg_highlight_contrast: '高亮底色与文字前景色必须严格配对：在 fill:var(--marker) 图形内写文字必须显式声明 style="fill:var(--marker-ink)"，在 fill:var(--accent) 图形内写文字必须显式声明 style="fill:var(--accent-ink)"，不要省略 fill、使用硬编码颜色或其他语义令牌。',
+  math_syntax: '修正 LaTeX 数学公式语法错误（检查未闭合花括号、未定义命令、公式内未转义 % 改写为 \\%，SVG 数学式内未转义 < 改写为 &lt;，且不要把单个公式拆分在多个 <tspan> 中）。',
 });
 
 const SVG_QUALITY_GATES = Object.freeze(
   QUALITY_GATES.filter((g) => g.startsWith('svg_')),
 );
 const VIEW_QUALITY_GATES = Object.freeze(
-  QUALITY_GATES.filter((g) => g === 'view_schema' || g.startsWith('svg_')),
+  QUALITY_GATES.filter((g) => g === 'view_schema' || g === 'math_syntax' || g.startsWith('svg_')),
 );
 
 export function createGateMap(defaultValue = true, gateList = QUALITY_GATES) {
@@ -130,23 +168,288 @@ export function createGateMap(defaultValue = true, gateList = QUALITY_GATES) {
 }
 const str = (v) => typeof v === 'string' && v.trim().length > 0;
 const arr = (v) => (Array.isArray(v) ? v : []);
+const clipMath = (s, n = 60) => {
+  const t = String(s ?? '').replace(/\s+/g, ' ').trim();
+  return t.length > n ? t.slice(0, n) + '…' : t;
+};
 
-// 模型常把 LaTeX 的反斜杠只写一个：先按原样解析，失败时补成两个反斜杠再试一次
-export function fixEscapes(s) {
-  let o = '';
-  let inStr = false;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (!inStr) { if (c === '"') inStr = true; o += c; continue; }
-    if (c === '"') { inStr = false; o += c; continue; }
-    if (c !== '\\') { o += c; continue; }
-    const n = s[i + 1];
-    if (n === '\\' || n === '"' || n === '/') { o += c + n; i++; continue; }
-    if (n === 'u' && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 2, i + 6))) { o += c; continue; }
-    if (n && 'bfnrt'.includes(n) && !/^(?:frac|beta|bar|binom|big|boldsymbol|bf|theta|tau|times|text|tilde|to|top|nu|neq|ne|nabla|not|rho|right|rangle|rm|forall)(?![a-zA-Z])/.test(s.slice(i + 1))) { o += c; continue; }
-    o += '\\\\';
+function hasUnescapedPercent(tex) {
+  for (let i = 0; i < tex.length; i++) {
+    if (tex[i] !== '%') continue;
+    let bs = 0;
+    for (let k = i - 1; k >= 0 && tex[k] === '\\'; k--) bs++;
+    if ((bs & 1) === 0) return true;
   }
-  return o;
+  return false;
+}
+
+function decodeSvgXmlEntities(s) {
+  return String(s == null ? '' : s)
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : _;
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : _;
+    })
+    .replace(/&amp;/gi, '&');
+}
+
+// 校验单条纯 LaTeX 数学表达式（不含外层定界符）
+export function validateMathExpression(tex, opts = {}) {
+  const { displayMode = false, where = '公式' } = opts;
+  const src = texFix(String(tex == null ? '' : tex)).trim();
+  if (!src) return { ok: true, error: null };
+  if (hasUnescapedPercent(src)) {
+    return {
+      ok: false,
+      error: `${where}：数学公式「${clipMath(src)}」包含未转义的 %（LaTeX 中 % 会注释掉后续内容），请改写为 \\%`,
+    };
+  }
+  const effectiveDisplay = Boolean(displayMode) || DISPLAY_ENV_RE.test(src);
+  try {
+    getServerKatex().renderToString(src, {
+      throwOnError: true,
+      displayMode: effectiveDisplay,
+      output: 'html',
+      strict: (code) => (code === 'unicodeTextInMathMode' || code === 'newLineInDisplayMode' ? 'ignore' : 'error'),
+    });
+    return { ok: true, error: null };
+  } catch (err) {
+    const detail = String(err && err.message || err).replace(/^KaTeX parse error:\s*/i, '').slice(0, 160);
+    return {
+      ok: false,
+      error: `${where}：LaTeX 公式语法错误「${clipMath(src)}」（${detail}）`,
+    };
+  }
+}
+
+// 校验包含 $...$/$$...$$/\(...\)/\[...\] 的文本字段
+export function validateMathText(text, opts = {}) {
+  const { where = '文本', preserveCode = true, allowDisplay = true } = opts;
+  const raw = String(text == null ? '' : text);
+  if (!raw || (raw.indexOf('$') < 0 && raw.indexOf('\\(') < 0 && raw.indexOf('\\[') < 0 && raw.indexOf('\\begin{') < 0)) {
+    return { ok: true, errors: [] };
+  }
+  const errors = [];
+  const tokens = scanMath(raw, { preserveCode });
+  for (const tk of tokens) {
+    if (tk.type !== 'math') continue;
+    const r = validateMathExpression(tk.tex, {
+      displayMode: allowDisplay && tk.display,
+      where,
+    });
+    if (!r.ok) errors.push(r.error);
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+// 校验 SVG <text>/<tspan> 中的数学公式、未转义 < 与跨 <tspan> 拆分的孤立定界符
+export function validateSvgMath(svg, opts = {}) {
+  const { where = 'SVG' } = opts;
+  const src = String(svg == null ? '' : svg);
+  if (!src || (src.indexOf('<text') < 0 && src.indexOf('<TEXT') < 0)) {
+    return { ok: true, errors: [] };
+  }
+  const errors = [];
+  const textRe = /<text\b[^>]*>([\s\S]*?)<\/text>/gi;
+  let m;
+  while ((m = textRe.exec(src)) !== null) {
+    const inner = m[1];
+    if (!inner || (inner.indexOf('$') < 0 && inner.indexOf('\\(') < 0 && inner.indexOf('\\[') < 0 && inner.indexOf('\\begin{') < 0)) {
+      continue;
+    }
+    // 1. 按 <tspan>/<textPath>/<tref> 切分，保留原始段检测未转义 < 与跨 tspan 拆分
+    const parts = inner.split(/(<\/?(?:tspan|textPath|tref)\b[^>]*>)/i);
+    const rawTextSegs = [];
+    for (let i = 0; i < parts.length; i += 2) {
+      if (parts[i]) rawTextSegs.push(parts[i]);
+    }
+    for (const seg of rawTextSegs) {
+      if (seg.indexOf('<') < 0) continue;
+      const segTokens = scanMath(seg, { preserveCode: false });
+      for (const tk of segTokens) {
+        if (tk.type === 'math' && tk.raw.indexOf('<') >= 0) {
+          errors.push(`${where}：SVG 数学公式「${clipMath(tk.raw)}」包含未转义的小于号 <，会被 DOMPurify 截断，请改写为 &lt;`);
+        }
+      }
+    }
+    const decodedSegs = rawTextSegs.map((seg) => decodeSvgXmlEntities(seg));
+    const combined = decodedSegs.join('');
+    if (decodedSegs.length > 1 && hasMath(combined, { preserveCode: false })) {
+      const hasSplitDelim = decodedSegs.some((seg) => hasUnclosedMathDelim(seg));
+      if (hasSplitDelim) {
+        errors.push(`${where}：SVG <text> 中的数学公式被拆分在多个 <tspan> 内（含孤立的 $ 定界符），请将完整公式写在同一个 <text> 或单个 <tspan> 中`);
+      }
+    }
+    const mr = validateMathText(combined, { where, preserveCode: false, allowDisplay: false });
+    if (!mr.ok) errors.push(...mr.errors);
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+function validateStructuredViewMath(b, where) {
+  const errors = [];
+  const checkText = (v, field) => {
+    if (typeof v !== 'string' || !v) return;
+    const r = validateMathText(v, { where: `${where}.${field}`, preserveCode: false, allowDisplay: false });
+    if (!r.ok) errors.push(...r.errors);
+  };
+  if (typeof b.title === 'string') checkText(b.title, 'title');
+  const k = b.kind;
+  if (k === 'formula') {
+    if (typeof b.tex === 'string' && b.tex.trim()) {
+      if (isMixedOrMultiMath(b.tex)) {
+        const r = validateMathText(b.tex, { where: `${where}.tex`, preserveCode: false, allowDisplay: true });
+        if (!r.ok) errors.push(...r.errors);
+      } else {
+        const r = validateMathExpression(stripMathDelims(b.tex), { displayMode: true, where: `${where}.tex` });
+        if (!r.ok) errors.push(r.error);
+      }
+    }
+    for (let i = 0; i < arr(b.parts).length; i++) {
+      const p = b.parts[i];
+      if (!p || typeof p !== 'object') continue;
+      if (typeof p.sym === 'string' && p.sym.trim()) {
+        if (isMixedOrMultiMath(p.sym)) {
+          const r = validateMathText(p.sym, { where: `${where}.parts[${i}].sym`, preserveCode: false, allowDisplay: false });
+          if (!r.ok) errors.push(...r.errors);
+        } else {
+          const r = validateMathExpression(stripMathDelims(p.sym), { displayMode: false, where: `${where}.parts[${i}].sym` });
+          if (!r.ok) errors.push(r.error);
+        }
+      }
+      checkText(p.means, `parts[${i}].means`);
+    }
+    checkText(b.read, 'read');
+  } else if (k === 'tree') {
+    const walk = (node, p, depth) => {
+      if (!node || typeof node !== 'object' || depth > 12) return;
+      checkText(node.name, `${p}.name`);
+      checkText(node.note, `${p}.note`);
+      arr(node.children).forEach((c, i) => walk(c, `${p}.children[${i}]`, depth + 1));
+    };
+    walk(b.root, 'root', 0);
+  } else if (k === 'web') {
+    if (b.center && typeof b.center === 'object') {
+      checkText(b.center.name, 'center.name');
+      checkText(b.center.note, 'center.note');
+    }
+    arr(b.links).forEach((l, i) => {
+      if (!l || typeof l !== 'object') return;
+      checkText(l.name, `links[${i}].name`);
+      checkText(l.note, `links[${i}].note`);
+    });
+  } else if (k === 'flow') {
+    arr(b.actors).forEach((a, i) => { if (a && typeof a === 'object') checkText(a.name, `actors[${i}].name`); });
+    arr(b.steps).forEach((s, i) => {
+      if (!s || typeof s !== 'object') return;
+      checkText(s.title, `steps[${i}].title`);
+      checkText(s.body, `steps[${i}].body`);
+    });
+  } else if (k === 'compare') {
+    arr(b.items).forEach((it, i) => { if (it && typeof it === 'object') checkText(it.name, `items[${i}].name`); });
+    arr(b.rows).forEach((r, i) => {
+      if (!r || typeof r !== 'object') return;
+      checkText(r.aspect, `rows[${i}].aspect`);
+      arr(r.values).forEach((val, j) => checkText(val, `rows[${i}].values[${j}]`));
+    });
+    checkText(b.bottom, 'bottom');
+  } else if (k === 'cause') {
+    arr(b.chain).forEach((c, i) => { if (c && typeof c === 'object') checkText(c.text, `chain[${i}].text`); });
+    checkText(b.flip, 'flip');
+  } else if (k === 'analogy') {
+    checkText(b.source, 'source');
+    arr(b.pairs).forEach((p, i) => {
+      if (!p || typeof p !== 'object') return;
+      checkText(p.real, `pairs[${i}].real`);
+      checkText(p.like, `pairs[${i}].like`);
+    });
+    checkText(b.breaks, 'breaks');
+  } else if (k === 'layers') {
+    checkText(b.label, 'label');
+    arr(b.layers).forEach((l, i) => {
+      if (!l || typeof l !== 'object') return;
+      checkText(l.name, `layers[${i}].name`);
+      checkText(l.note, `layers[${i}].note`);
+    });
+  } else if (k === 'instance') {
+    // 注意：v.code 为代码片段，不渲染数学公式，不参与公式校验
+    arr(b.marks).forEach((mk, i) => { if (mk && typeof mk === 'object') checkText(mk.note, `marks[${i}].note`); });
+    arr(b.rows).forEach((r, i) => {
+      if (!r || typeof r !== 'object') return;
+      checkText(r.label, `rows[${i}].label`);
+      checkText(r.value, `rows[${i}].value`);
+    });
+  } else if (k === 'timeline') {
+    arr(b.events).forEach((ev, i) => {
+      if (!ev || typeof ev !== 'object') return;
+      checkText(ev.when, `events[${i}].when`);
+      checkText(ev.what, `events[${i}].what`);
+      checkText(ev.note, `events[${i}].note`);
+    });
+  } else if (k === 'scale') {
+    arr(b.items).forEach((it, i) => {
+      if (!it || typeof it !== 'object') return;
+      checkText(it.name, `items[${i}].name`);
+      checkText(it.label, `items[${i}].label`);
+    });
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+// 校验任意单个块（text / fold / view）内的数学公式语法
+export function validateBlockMath(b, opts = {}) {
+  const { where = '块' } = opts;
+  if (!b || typeof b !== 'object') return { ok: true, errors: [] };
+  const errors = [];
+  if (b.t === 'text') {
+    const r = validateMathText(b.md, { where: `${where}(text.md)`, preserveCode: true, allowDisplay: true });
+    if (!r.ok) errors.push(...r.errors);
+  } else if (b.t === 'fold') {
+    const rt = validateMathText(b.title, { where: `${where}(fold.title)`, preserveCode: false, allowDisplay: false });
+    if (!rt.ok) errors.push(...rt.errors);
+    const rm = validateMathText(b.md, { where: `${where}(fold.md)`, preserveCode: true, allowDisplay: true });
+    if (!rm.ok) errors.push(...rm.errors);
+  } else if (b.t === 'view') {
+    if (b.kind === 'draw') {
+      if (typeof b.title === 'string') {
+        const rt = validateMathText(b.title, { where: `${where}(draw.title)`, preserveCode: false, allowDisplay: false });
+        if (!rt.ok) errors.push(...rt.errors);
+      }
+      const rs = validateSvgMath(b.svg, { where: `${where}(draw)` });
+      if (!rs.ok) errors.push(...rs.errors);
+    } else if (b.kind === 'steps') {
+      if (typeof b.title === 'string') {
+        const rt = validateMathText(b.title, { where: `${where}(steps.title)`, preserveCode: false, allowDisplay: false });
+        if (!rt.ok) errors.push(...rt.errors);
+      }
+      if (typeof b.svg === 'string') {
+        const rs = validateSvgMath(b.svg, { where: `${where}(steps)` });
+        if (!rs.ok) errors.push(...rs.errors);
+      }
+      arr(b.steps).forEach((s, i) => {
+        if (!s || typeof s !== 'object') return;
+        if (typeof s.md === 'string') {
+          const rm = validateMathText(s.md, { where: `${where}(steps[${i}].md)`, preserveCode: true, allowDisplay: true });
+          if (!rm.ok) errors.push(...rm.errors);
+        }
+        if (typeof s.svg === 'string') {
+          const rs = validateSvgMath(s.svg, { where: `${where}(steps[${i}].svg)` });
+          if (!rs.ok) errors.push(...rs.errors);
+        }
+      });
+    } else if (VIEW_KINDS.includes(b.kind)) {
+      const rs = validateStructuredViewMath(b, `${where}(${b.kind})`);
+      if (!rs.ok) errors.push(...rs.errors);
+    }
+  }
+  return { ok: errors.length === 0, errors };
 }
 
 // 按大括号切出回答里的每个 JSON 对象（与前端 template.html 保持一致）
@@ -1877,6 +2180,12 @@ export function validateViewBlock(b, opts = {}) {
     }
   }
 
+  const mr = validateBlockMath(b, { where });
+  if (!mr.ok) {
+    gates.math_syntax = false;
+    errors.push(...mr.errors);
+  }
+
   return { ok: errors.length === 0, errors, warnings, gates };
 }
 
@@ -1916,6 +2225,16 @@ export function validateBlocks(blocks, opts = {}) {
     for (const k of Object.keys(r.gates)) if (r.gates[k] === false) gates[k] = false;
     errors.push(...r.errors);
     if (r.warnings?.length) warnings.push(...r.warnings);
+  });
+
+  // 校验非 view 块（text / fold）中的数学公式语法
+  list.forEach((b, idx) => {
+    if (!b || (b.t !== 'text' && b.t !== 'fold')) return;
+    const r = validateBlockMath(b, { where: `第 ${idx + 1} 块` });
+    if (!r.ok) {
+      gates.math_syntax = false;
+      errors.push(...r.errors);
+    }
   });
 
   return { ok: errors.length === 0, errors, warnings, gates, viewCount: views.length };
@@ -1970,6 +2289,7 @@ export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt 
     '- 严禁使用平铺的纯文字矩形卡片框做文字幻灯片：请移除纯文字卡片框，每个标签 <text> 缩短到 ' + MAX_LABEL_UNITS + ' 字以内（汉字逐字计、英文按词计），整图标签合计不超过 ' + MAX_LABEL_TOTAL_UNITS + ' 字。\n' +
     '- 必须补充有效的视觉结构编码：至少包含关系连线/箭头（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的层级嵌套 <rect> 包含结构。\n' +
     '- 高亮底色与文字前景色必须配对：在 fill:var(--marker) 图形上写文字必须显式声明 style="fill:var(--marker-ink)"，在 fill:var(--accent) 图形上写文字必须显式声明 style="fill:var(--accent-ink)"，不要省略 fill 或使用 var(--ink)/var(--ink-2)/var(--ink-3)。\n' +
+    '- 数学公式必须符合 KaTeX 语法：花括号严格配对，JSON 中反斜杠写两个（\\\\），公式里的 % 必须转义为 \\%；SVG <text> 数学式里的小于号 < 必须写成 &lt;（如 $0 &lt; p &lt; 1$），且不要把同一个公式拆分在多个 <tspan> 中；formula 视图的 parts[].sym 仅写纯 LaTeX。\n' +
     (snippet ? `\n【你上一次的无效输出（供参考定位问题）】\n${snippet}` : '')
   );
 }
@@ -2035,6 +2355,28 @@ export function appendSvgStripTelemetry(dir, entry) {
   return record;
 }
 
+export function appendMathErrorTelemetry(dir, entry) {
+  if (!dir) return null;
+  const error = String(entry?.error || '').trim().slice(0, 300);
+  const tex = String(entry?.tex || '').trim().slice(0, 300);
+  if (!error && !tex) return null;
+  const record = {
+    at: new Date().toISOString(),
+    event: 'katex_error',
+    endpoint: 'client_render',
+    context: String(entry?.context || 'unknown').trim().slice(0, 64) || 'unknown',
+    displayMode: !!entry?.displayMode,
+    error,
+    tex,
+  };
+  try {
+    const file = telemetryFilePath(dir);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, JSON.stringify(record) + '\n', 'utf8');
+  } catch { /* 写遥测失败不影响主流程 */ }
+  return record;
+}
+
 export function summarizeTelemetry(dir) {
   const file = telemetryFilePath(dir);
   const gates = {};
@@ -2044,6 +2386,11 @@ export function summarizeTelemetry(dir) {
     removedNodesTotal: 0,
     byTag: {},
     byAttr: {},
+    recent: [],
+  };
+  const mathErrors = {
+    total: 0,
+    byContext: {},
     recent: [],
   };
   const summary = {
@@ -2061,6 +2408,7 @@ export function summarizeTelemetry(dir) {
     gates,
     byMode: {},
     svgStrips,
+    mathErrors,
   };
   if (!dir || !fs.existsSync(file)) return summary;
   let latencySum = 0;
@@ -2086,6 +2434,20 @@ export function summarizeTelemetry(dir) {
         removedAttrs: arr(rec.removedAttrs),
       });
       if (svgStrips.recent.length > 10) svgStrips.recent.shift();
+      continue;
+    }
+    if (rec.event === 'katex_error') {
+      mathErrors.total++;
+      const ctx = rec.context || 'unknown';
+      mathErrors.byContext[ctx] = (mathErrors.byContext[ctx] || 0) + 1;
+      mathErrors.recent.push({
+        at: rec.at,
+        context: ctx,
+        error: rec.error || '',
+        tex: rec.tex || '',
+        displayMode: !!rec.displayMode,
+      });
+      if (mathErrors.recent.length > 10) mathErrors.recent.shift();
       continue;
     }
     summary.total++;

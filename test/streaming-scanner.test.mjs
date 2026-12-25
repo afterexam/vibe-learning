@@ -25,7 +25,8 @@ const TEMPLATE_PATH = path.join(ROOT, 'template.html');
 
 function loadScannerContext() {
   const html = fs.readFileSync(TEMPLATE_PATH, 'utf8');
-  const sIdx = html.indexOf('const LATEX_BFNRT =');
+  const mathJs = fs.readFileSync(path.join(ROOT, 'vendor', 'vl-math.js'), 'utf8');
+  const sIdx = html.indexOf('const fixEscapes =');
   const eIdx = html.indexOf('function toBlocks(objs, raw)');
   assert(sIdx >= 0 && eIdx >= 0, 'Scanner functions not found in template.html');
   let brace = 0;
@@ -43,6 +44,7 @@ function loadScannerContext() {
   let jsonParseCount = 0;
   const origParse = JSON.parse;
   const ctx = vm.createContext({
+    window: {},
     JSON: {
       parse(s, ...rest) {
         jsonParseCount++;
@@ -54,6 +56,8 @@ function loadScannerContext() {
     str: (x) => typeof x === 'string' && x.trim().length > 0,
     RENDER: { draw: () => '', steps: () => '', formula: () => '' },
   });
+  ctx.globalThis = ctx.window;
+  vm.runInContext(mathJs, ctx);
   vm.runInContext(snippet, ctx);
   return {
     ctx,
@@ -249,7 +253,9 @@ process.stdin.on('end', async () => {
     try { chromeProc?.kill('SIGKILL'); } catch {}
     try { server.kill('SIGTERM'); } catch {}
     await sleep(150);
-    fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    try {
+      fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 8, retryDelay: 200 });
+    } catch { /* ignore late Chrome subprocess lock on tmp dir */ }
   };
 
   try {

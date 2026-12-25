@@ -20,6 +20,16 @@
 .dw > svg .vlm .katex {
   font-size: 1.08em;
 }
+.math-fallback {
+  font-family: var(--f-mono);
+  font-size: .88em;
+  background: var(--code-bg);
+  color: var(--ink);
+  padding: .1em .35em;
+  border-radius: 4px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .dw > svg .vlm {
   flex: 0 0 auto;
   pointer-events: auto;
@@ -104,6 +114,9 @@
 .st-pic .st-off .st-draw,
 .st-pic .st-draw.st-replay-reset,
 .st-pic .st-replay-reset .st-draw,
+.st-frame:not(.on) .dw .st-draw,
+.st-replay-reset .dw .st-draw,
+.st-replay-reset .st-draw,
 .dw .st-draw.st-off,
 .dw .st-off .st-draw,
 .dw .st-draw.st-replay-reset,
@@ -117,6 +130,12 @@
 .st-pic [data-motion="slide"].st-off,
 .st-pic [data-anim="slide"].st-replay-reset,
 .st-pic [data-motion="slide"].st-replay-reset,
+.st-frame:not(.on) .dw [data-anim="slide"],
+.st-frame:not(.on) .dw [data-motion="slide"],
+.st-replay-reset .dw [data-anim="slide"],
+.st-replay-reset .dw [data-motion="slide"],
+.st-replay-reset [data-anim="slide"],
+.st-replay-reset [data-motion="slide"],
 .dw [data-anim="slide"].st-off,
 .dw [data-motion="slide"].st-off,
 .dw [data-anim="slide"].st-replay-reset,
@@ -127,6 +146,12 @@
 .st-pic [data-motion="scale"].st-off,
 .st-pic [data-anim="scale"].st-replay-reset,
 .st-pic [data-motion="scale"].st-replay-reset,
+.st-frame:not(.on) .dw [data-anim="scale"],
+.st-frame:not(.on) .dw [data-motion="scale"],
+.st-replay-reset .dw [data-anim="scale"],
+.st-replay-reset .dw [data-motion="scale"],
+.st-replay-reset [data-anim="scale"],
+.st-replay-reset [data-motion="scale"],
 .dw [data-anim="scale"].st-off,
 .dw [data-motion="scale"].st-off,
 .dw [data-anim="scale"].st-replay-reset,
@@ -137,6 +162,12 @@
 .st-pic [data-motion="rotate"].st-off,
 .st-pic [data-anim="rotate"].st-replay-reset,
 .st-pic [data-motion="rotate"].st-replay-reset,
+.st-frame:not(.on) .dw [data-anim="rotate"],
+.st-frame:not(.on) .dw [data-motion="rotate"],
+.st-replay-reset .dw [data-anim="rotate"],
+.st-replay-reset .dw [data-motion="rotate"],
+.st-replay-reset [data-anim="rotate"],
+.st-replay-reset [data-motion="rotate"],
 .dw [data-anim="rotate"].st-off,
 .dw [data-motion="rotate"].st-off,
 .dw [data-anim="rotate"].st-replay-reset,
@@ -144,14 +175,29 @@
   rotate: var(--st-rot, -12deg);
 }
 .st-pic .st-replay-reset,
-.dw .st-replay-reset {
+.dw .st-replay-reset,
+.st-frame.st-replay-reset {
   opacity: 0 !important;
   transition: none !important;
   animation: none !important;
 }
+.st-replay-reset [data-anim],
+.st-replay-reset [data-motion],
+.st-replay-reset .st-draw,
+.st-replay-reset .st-pulse-on {
+  transition: none !important;
+  animation: none !important;
+}
 @media (prefers-reduced-motion: reduce) {
+  .st-pic [data-step],
+  .st-pic [data-anim],
+  .st-pic [data-motion],
+  .st-pic [data-focus],
+  .st-pic .st-draw,
+  .st-pic .st-pulse-on,
   .dw [data-anim],
   .dw [data-motion],
+  .dw .st-draw,
   .dw .st-pulse-on {
     transition: none !important;
     animation: none !important;

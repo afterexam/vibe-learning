@@ -225,3 +225,179 @@ test('same-position long text replaced by short text still hides old text with s
   assert.equal(res.oldOff, true, 'old long text should be hidden with st-off when replaced by shorter text at same position');
   assert.equal(res.newOff, false, 'new short text should remain visible at step 3');
 });
+
+test('multi-bar step-3 group stays visible when step-4 highlight box only covers one bar', { skip: !CHROME }, () => {
+  const res = runStepScenario({
+    slug: 'multi-bar-single-highlight',
+    steps: [
+      { md: '第一步：坐标轴' },
+      { md: '第二步：标题' },
+      { md: '第三步：三根柱子分组' },
+      { md: '第四步：单柱实心高亮框' },
+    ],
+    svg: '<svg viewBox="0 0 600 260">' +
+      '<line x1="60" y1="210" x2="540" y2="210" style="stroke:var(--ink);stroke-width:2"/>' +
+      '<text data-step="2" x="60" y="36" style="fill:var(--ink);font-size:15px">销量对比</text>' +
+      '<g id="bars-s3" data-step="3">' +
+        '<rect x="100" y="110" width="80" height="100" rx="6" style="fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.5"/>' +
+        '<text x="124" y="232" style="fill:var(--ink);font-size:13px">柱一</text>' +
+        '<rect x="240" y="80" width="80" height="130" rx="6" style="fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.5"/>' +
+        '<text x="264" y="232" style="fill:var(--ink);font-size:13px">柱二</text>' +
+        '<rect x="380" y="130" width="80" height="80" rx="6" style="fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.5"/>' +
+        '<text x="404" y="232" style="fill:var(--ink);font-size:13px">柱三</text>' +
+      '</g>' +
+      '<g id="bar-highlight-s4" data-step="4">' +
+        '<rect x="236" y="76" width="88" height="138" rx="8" style="fill:var(--marker);stroke:var(--accent);stroke-width:2"/>' +
+        '<text x="256" y="66" style="fill:var(--ink);font-size:13px">最高柱</text>' +
+      '</g>' +
+      '</svg>',
+    runnerBody: `
+      st.querySelector('[data-stmove="1"]').click(); // step 2
+      st.querySelector('[data-stmove="1"]').click(); // step 3
+      st.querySelector('[data-stmove="1"]').click(); // step 4
+      setTimeout(() => {
+        const bars = st.querySelector('[id$="bars-s3"]');
+        const hl = st.querySelector('[id$="bar-highlight-s4"]');
+        finish({
+          barsFound: !!bars,
+          hlFound: !!hl,
+          barsOff: bars ? bars.classList.contains('st-off') : null,
+          barsCovered: bars ? bars.getAttribute('data-st-covered') : null,
+          hlOff: hl ? hl.classList.contains('st-off') : null,
+        });
+      }, 250);
+    `,
+  });
+  assert.deepEqual(res.errors, []);
+  assert.equal(res.barsFound, true);
+  assert.equal(res.hlFound, true);
+  assert.equal(res.barsOff, false, 'multi-bar group should stay visible when only 1 of 3 bars is covered');
+  assert.equal(res.barsCovered, null);
+  assert.equal(res.hlOff, false);
+});
+
+test('bounded badge data-step="4-4" covering a single label does not hide multi-element step-3 group', { skip: !CHROME }, () => {
+  const res = runStepScenario({
+    slug: 'bounded-badge-single-label',
+    steps: [
+      { md: '第一步：起点' },
+      { md: '第二步：说明' },
+      { md: '第三步：多元素分组' },
+      { md: '第四步：单标签有界徽章' },
+    ],
+    svg: '<svg viewBox="0 0 600 240">' +
+      '<rect x="20" y="20" width="70" height="36" rx="6" style="fill:var(--accent-soft)"/>' +
+      '<text data-step="2" x="110" y="42" style="fill:var(--ink);font-size:14px">步骤二标题</text>' +
+      '<g id="group-s3" data-step="3">' +
+        '<rect x="80" y="80" width="160" height="90" rx="10" style="fill:var(--sheet);stroke:var(--accent);stroke-width:2"/>' +
+        '<rect x="300" y="80" width="160" height="90" rx="10" style="fill:var(--sheet);stroke:var(--accent);stroke-width:2"/>' +
+        '<text x="120" y="130" style="fill:var(--ink);font-size:14px">左侧标签</text>' +
+        '<text x="340" y="130" style="fill:var(--ink);font-size:14px">右侧标签</text>' +
+      '</g>' +
+      '<g id="badge-s4" data-step="4-4">' +
+        '<rect x="112" y="110" width="76" height="28" rx="6" style="fill:var(--marker);stroke:var(--accent);stroke-width:1.5"/>' +
+        '<text x="124" y="129" style="fill:var(--ink);font-size:13px">重点徽章</text>' +
+      '</g>' +
+      '</svg>',
+    runnerBody: `
+      st.querySelector('[data-stmove="1"]').click(); // step 2
+      st.querySelector('[data-stmove="1"]').click(); // step 3
+      st.querySelector('[data-stmove="1"]').click(); // step 4
+      setTimeout(() => {
+        const grp = st.querySelector('[id$="group-s3"]');
+        const badge = st.querySelector('[id$="badge-s4"]');
+        finish({
+          grpOff: grp ? grp.classList.contains('st-off') : null,
+          badgeOff: badge ? badge.classList.contains('st-off') : null,
+        });
+      }, 250);
+    `,
+  });
+  assert.deepEqual(res.errors, []);
+  assert.equal(res.grpOff, false, 'multi-element step-3 group should stay visible when bounded badge covers only one label');
+  assert.equal(res.badgeOff, false, 'bounded badge data-step="4-4" should be visible at step 4');
+});
+
+test('data-anim="slide" entering 4px away from previous step does not falsely occlude it', { skip: !CHROME }, () => {
+  const res = runStepScenario({
+    slug: 'slide-4px-gap',
+    steps: [
+      { md: '第一步：画布' },
+      { md: '第二步：窄柱元素' },
+      { md: '第三步：右侧 4px 间距滑入元素' },
+    ],
+    svg: '<svg viewBox="0 0 600 220">' +
+      '<rect x="20" y="20" width="60" height="30" rx="6" style="fill:var(--accent-soft)"/>' +
+      '<rect id="prev-box" data-step="2" x="208" y="80" width="32" height="80" rx="6" style="fill:var(--sheet);stroke:var(--accent);stroke-width:2"/>' +
+      '<g id="slide-box" data-step="3" data-anim="slide" data-from="left">' +
+        '<rect x="244" y="80" width="90" height="80" rx="6" style="fill:var(--marker);stroke:var(--accent);stroke-width:2"/>' +
+      '</g>' +
+      '</svg>',
+    runnerBody: `
+      st.querySelector('[data-stmove="1"]').click(); // step 2
+      st.querySelector('[data-stmove="1"]').click(); // step 3
+      const prevSyncOff = st.querySelector('[id$="prev-box"]').classList.contains('st-off');
+      setTimeout(() => {
+        const prev = st.querySelector('[id$="prev-box"]');
+        const slide = st.querySelector('[id$="slide-box"]');
+        finish({
+          prevSyncOff,
+          prevOff: prev ? prev.classList.contains('st-off') : null,
+          prevCovered: prev ? prev.getAttribute('data-st-covered') : null,
+          slideOff: slide ? slide.classList.contains('st-off') : null,
+        });
+      }, 250);
+    `,
+  });
+  assert.deepEqual(res.errors, []);
+  assert.equal(res.prevSyncOff, false, 'previous element 4px away must not be hidden synchronously during slide-in start');
+  assert.equal(res.prevOff, false, 'previous element 4px away must remain visible after rAF');
+  assert.equal(res.prevCovered, null);
+  assert.equal(res.slideOff, false);
+});
+
+test('transparent fills, translucent overlays, and nested .st-off children do not occlude previous step', { skip: !CHROME }, () => {
+  const res = runStepScenario({
+    slug: 'transparent-and-nested-off',
+    steps: [
+      { md: '第一步：画布' },
+      { md: '第二步：前序卡片' },
+      { md: '第三步：透明叠层与未激活子节点' },
+      { md: '第四步：收尾' },
+    ],
+    svg: '<svg viewBox="0 0 640 240">' +
+      '<rect x="20" y="20" width="60" height="30" rx="6" style="fill:var(--accent-soft)"/>' +
+      '<rect id="card-trans" data-step="2" x="40" y="90" width="120" height="80" rx="8" style="fill:var(--sheet);stroke:var(--accent);stroke-width:2"/>' +
+      '<rect id="card-alpha0" data-step="2" x="190" y="90" width="120" height="80" rx="8" style="fill:var(--sheet);stroke:var(--accent);stroke-width:2"/>' +
+      '<rect id="card-translucent" data-step="2" x="340" y="90" width="120" height="80" rx="8" style="fill:var(--sheet);stroke:var(--accent);stroke-width:2"/>' +
+      '<rect id="card-nested-off" data-step="2" x="490" y="90" width="120" height="80" rx="8" style="fill:var(--sheet);stroke:var(--accent);stroke-width:2"/>' +
+      '<rect data-step="3" x="40" y="90" width="120" height="80" rx="8" fill="transparent" style="stroke:var(--accent);stroke-width:2"/>' +
+      '<rect data-step="3" x="190" y="90" width="120" height="80" rx="8" style="fill:rgba(46, 68, 198, 0);stroke:var(--accent);stroke-width:2"/>' +
+      '<rect data-step="3" x="340" y="90" width="120" height="80" rx="8" style="fill:var(--sel);stroke:var(--accent);stroke-width:2"/>' +
+      '<g data-step="3">' +
+        '<rect x="490" y="40" width="40" height="24" rx="4" style="fill:var(--accent-soft)"/>' +
+        '<g data-step="4">' +
+          '<rect x="490" y="90" width="120" height="80" rx="8" style="fill:var(--marker);stroke:var(--accent);stroke-width:2"/>' +
+        '</g>' +
+      '</g>' +
+      '</svg>',
+    runnerBody: `
+      st.querySelector('[data-stmove="1"]').click(); // step 2
+      st.querySelector('[data-stmove="1"]').click(); // step 3
+      setTimeout(() => {
+        const isOff = (id) => st.querySelector('[id$="' + id + '"]').classList.contains('st-off');
+        finish({
+          transOff: isOff('card-trans'),
+          alpha0Off: isOff('card-alpha0'),
+          translucentOff: isOff('card-translucent'),
+          nestedOff: isOff('card-nested-off'),
+        });
+      }, 250);
+    `,
+  });
+  assert.deepEqual(res.errors, []);
+  assert.equal(res.transOff, false, 'fill="transparent" overlay must not hide previous card');
+  assert.equal(res.alpha0Off, false, 'rgba(..., 0) overlay must not hide previous card');
+  assert.equal(res.translucentOff, false, 'translucent var(--sel) overlay (alpha < 0.6) must not hide previous card');
+  assert.equal(res.nestedOff, false, 'hidden nested data-step="4" child inside step-3 group must not hide previous card at step 3');
+});

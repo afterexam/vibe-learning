@@ -24,8 +24,8 @@ test('template.html defines all 6 declarative motion primitives and keeps DOMPur
   // 1. Smooth exit fades & crossfades (no transition: none on .st-off)
   assert.doesNotMatch(combined, /\.st-pic\s+\.st-off\s*\{[^}]*transition:\s*none/);
   assert.match(html, /\.st-frame:not\(\.on\)\s*\{[^}]*opacity:\s*0/);
-  // 2. Path draw-on via getTotalLength + stroke-dashoffset
-  assert.match(html, /getTotalLength/);
+  // 2. Path draw-on via getTotalLength + stroke-dashoffset (extracted to shared vendor/vl-svg.js)
+  assert.match(svgJs, /getTotalLength/);
   assert.match(combined, /stroke-dashoffset/);
   // 3. Transform choreography (slide, scale, rotate, pulse) via individual CSS transform properties
   assert.match(combined, /data-anim="slide"/);
@@ -51,9 +51,9 @@ test('template.html defines all 6 declarative motion primitives and keeps DOMPur
   assert.match(html, /data-stplay/);
   assert.match(html, /data-streplay/);
   assert.match(html, /prefers-reduced-motion:\s*reduce/);
-  const cleanupDeclIdx = html.indexOf('const stDrawCleanup = new WeakMap()');
-  const motionInitIdx = html.indexOf('initMotionControl(');
-  assert.ok(cleanupDeclIdx > 0 && motionInitIdx > 0 && cleanupDeclIdx < motionInitIdx, 'stDrawCleanup must be declared before initMotionControl');
+  assert.match(svgJs, /const stDrawCleanup = new WeakMap\(\)/, 'stDrawCleanup must live in shared vendor/vl-svg.js');
+  assert.doesNotMatch(html, /function\s+prepMotionIn\b/, 'template.html must not duplicate prepMotionIn');
+  assert.doesNotMatch(html, /function\s+syncDrawGeom\b/, 'template.html must not duplicate syncDrawGeom');
   assert.match(html, /onChange\s*\(\s*paused\s*\)\s*\{[\s\S]*?syncDrawIn\(document,\s*true\)/);
   // Security guardrail: DOMPurify uses unified SVG_POLICY.forbidTags (including all 5 original forbidden tags + use/set/discard/mpath/iframe)
   assert.match(svgJs, /FORBID_TAGS:\s*SVG_POLICY\.forbidTags/);
@@ -450,6 +450,319 @@ setTimeout(() => {
     // Returning to hidden step re-arms .st-draw
     assert.equal(res.backOffHasDraw, true);
     assert.equal(res.backChildOffHasDraw, true);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('headless Chrome verifies multi-SVG steps standby reset, step entrance, replay reset, and dynamic autoplay delay', { skip: !CHROME }, () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-multi-svg-steps-'));
+  try {
+    const topicDir = path.join(tmpRoot, 'multi-svg-steps');
+    fs.mkdirSync(path.join(topicDir, 'data', 'qa'), { recursive: true });
+    fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({
+      slug: 'multi-svg-steps',
+      title: '多图分步动效回归测试',
+      scope: '验证非 .st.layer 每步独立 SVG 的隐藏帧待机复位、切步入场、单步重播与动态自动播放步长',
+      learner: '测试学习者',
+      starters: ['测试问题'],
+    }));
+    const qa = {
+      id: 'qa-multi-svg',
+      at: '2026-12-24T00:00:00Z',
+      q: '多图分步动效回归测试',
+      blocks: [{
+        t: 'view',
+        kind: 'steps',
+        title: '多图分步编排',
+        alt: '三步独立 SVG 动效',
+        steps: [
+          {
+            md: '第一步：初始帧',
+            svg: '<svg viewBox="0 0 420 140">' +
+              '<path data-role="f1-draw" data-anim="draw" data-dur="220ms" stroke-dasharray="6 4" d="M20 40 L220 40" style="fill:none;stroke:var(--accent);stroke-width:3"/>' +
+              '<circle data-role="f1-pulse" data-anim="pulse" cx="300" cy="40" r="14" style="fill:var(--ok)"/>' +
+              '</svg>',
+          },
+          {
+            md: '第二步：含长时延绘制与变换',
+            svg: '<svg viewBox="0 0 420 180">' +
+              '<path data-role="f2-draw" data-anim="draw" data-delay="800ms" data-dur="1200ms" stroke-dasharray="6 4" d="M20 40 L220 40" style="fill:none;stroke:var(--accent);stroke-width:3"/>' +
+              '<g data-role="f2-slide" data-anim="slide" data-from="left" data-dur="220ms"><rect x="20" y="70" width="90" height="36" rx="6" style="fill:var(--accent-soft)"/></g>' +
+              '<g data-role="f2-scale" data-anim="scale" data-from="0.7" data-dur="220ms"><rect x="140" y="70" width="90" height="36" rx="6" style="fill:var(--sheet)"/></g>' +
+              '<g data-role="f2-rotate" data-anim="rotate" data-from="-18" data-dur="220ms"><rect x="260" y="70" width="90" height="36" rx="6" style="fill:var(--marker)"/></g>' +
+              '<circle data-role="f2-pulse" data-anim="pulse" cx="380" cy="88" r="12" style="fill:var(--ok)"/>' +
+              '</svg>',
+          },
+          {
+            md: '第三步：收尾帧',
+            svg: '<svg viewBox="0 0 420 120">' +
+              '<path data-role="f3-draw" data-anim="draw" data-dur="200ms" d="M20 60 L200 60" style="fill:none;stroke:var(--accent);stroke-width:3"/>' +
+              '</svg>',
+          },
+        ],
+      }],
+    };
+    const baseHtml = renderTopic(topicDir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
+    const dataJson = JSON.stringify({ qa: [qa] }).replace(/</g, '\\u003c');
+    const probe = `<script>try{localStorage.removeItem('vl-motion-paused');}catch{} window.__VL_DATA = ${dataJson}; window.__VL_ERRORS = []; window.addEventListener('error', (e) => window.__VL_ERRORS.push(String(e.message || e)));</script>`;
+    const runner = `<script>
+setTimeout(() => {
+  const res = {};
+  const st = document.querySelector('.st:not(.layer)');
+  const frames = [...st.querySelectorAll('.st-frame')];
+  const q = (role) => st.querySelector('[data-role="' + role + '"]');
+  const f1Draw = q('f1-draw');
+  const f1Pulse = q('f1-pulse');
+  const f2Draw = q('f2-draw');
+  const f2Slide = q('f2-slide');
+  const f2Scale = q('f2-scale');
+  const f2Rotate = q('f2-rotate');
+  const f2Pulse = q('f2-pulse');
+
+  // 1. Initial render: frame 1 quiet final state, hidden frame 2 standby reset
+  res.isNonLayer = !!st && !st.classList.contains('layer');
+  res.f1HasDraw = f1Draw.classList.contains('st-draw');
+  res.f1Dash = getComputedStyle(f1Draw).strokeDasharray;
+  res.f1PulseOn = f1Pulse.classList.contains('st-pulse-on');
+  res.f2InitLen = parseFloat(f2Draw.style.getPropertyValue('--st-len'));
+  res.f2InitHasDraw = f2Draw.classList.contains('st-draw');
+  res.f2InitDashoffset = parseFloat(getComputedStyle(f2Draw).strokeDashoffset);
+  res.f2InitPulseOn = f2Pulse.classList.contains('st-pulse-on');
+  res.f2InitSlideTranslate = getComputedStyle(f2Slide).translate;
+  res.f2InitScale = getComputedStyle(f2Scale).scale;
+  res.f2InitRotate = getComputedStyle(f2Rotate).rotate;
+
+  // 2. Step to frame 2: activates frame 2 entrance & pulse, disables frame 1 pulse and re-arms frame 1 draw
+  st.querySelector('[data-stmove="1"]').click();
+  res.afterStepF1PulseOn = f1Pulse.classList.contains('st-pulse-on');
+  res.afterStepF1HasDraw = f1Draw.classList.contains('st-draw');
+  res.afterStepF2PulseOn = f2Pulse.classList.contains('st-pulse-on');
+  res.afterStepF2ResetHasDraw = f2Draw.classList.contains('st-draw');
+  res.afterStepF2ResetDashoffset = parseFloat(getComputedStyle(f2Draw).strokeDashoffset);
+
+  // 3. Container-level .st-frame.st-replay-reset CSS verification
+  frames[1].classList.add('st-replay-reset');
+  res.frameResetDashoffset = parseFloat(getComputedStyle(f2Draw).strokeDashoffset);
+  res.frameResetTranslate = getComputedStyle(f2Slide).translate;
+  res.frameResetScale = getComputedStyle(f2Scale).scale;
+  res.frameResetRotate = getComputedStyle(f2Rotate).rotate;
+  frames[1].classList.remove('st-replay-reset');
+
+  // 4. Click replay on frame 2: instant reset values must match initial transform/dashoffset
+  setTimeout(() => {
+    st.querySelector('[data-streplay]').click();
+    res.replayResetHasDraw = f2Draw.classList.contains('st-draw');
+    res.replayResetDashoffset = parseFloat(getComputedStyle(f2Draw).strokeDashoffset);
+    res.replayResetTranslate = getComputedStyle(f2Slide).translate;
+    res.replayResetScale = getComputedStyle(f2Scale).scale;
+    res.replayResetRotate = getComputedStyle(f2Rotate).rotate;
+
+    // Next frame after replay: .st-replay-reset cleared and targets transition toward final state
+    setTimeout(() => {
+      res.replayActiveResetCleared = !f2Slide.classList.contains('st-replay-reset') && !f2Draw.classList.contains('st-replay-reset');
+
+      // 5. Autoplay delay on frame 2 (data-delay="800ms" + data-dur="1200ms" => >= 2900ms)
+      const origSetTimeout = window.setTimeout;
+      const delays = [];
+      window.setTimeout = function(fn, delay) {
+        delays.push(Number(delay));
+        return origSetTimeout.apply(this, arguments);
+      };
+      st.querySelector('[data-stplay]').click();
+      window.setTimeout = origSetTimeout;
+      res.playDelays = delays;
+      st.querySelector('[data-stplay]').click();
+
+      // 6. Pause motion mid-draw on frame 2 clears .st-draw and restores dashed stroke-dasharray
+      const btnMotion = document.getElementById('btn-motion');
+      btnMotion.click();
+      res.pauseClearedDraw = !f2Draw.classList.contains('st-draw');
+      res.pauseRestoredDash = getComputedStyle(f2Draw).strokeDasharray;
+      res.pauseStoppedPulse = !f2Pulse.classList.contains('st-pulse-on');
+      btnMotion.click();
+      res.resumeRestoredPulse = f2Pulse.classList.contains('st-pulse-on');
+      res.resumeHiddenF1Pulse = f1Pulse.classList.contains('st-pulse-on');
+      res.errors = window.__VL_ERRORS;
+
+      const pre = document.createElement('pre');
+      pre.id = 'multi-svg-result';
+      pre.textContent = JSON.stringify(res);
+      document.body.appendChild(pre);
+    }, 120);
+  }, 150);
+}, 900);
+</script>`;
+    const file = path.join(tmpRoot, 'index.html');
+    fs.writeFileSync(file, baseHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
+    const dom = execFileSync(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1280,900', '--virtual-time-budget=6000', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+    const m = dom.match(/<pre id="multi-svg-result">([\s\S]*?)<\/pre>/);
+    assert.ok(m, 'multi-svg-result element should be rendered');
+    const res = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+    assert.deepEqual(res.errors, []);
+    assert.equal(res.isNonLayer, true);
+    // Initial render
+    assert.equal(res.f1HasDraw, false, 'active frame 1 quiet render should clear .st-draw');
+    assert.equal(res.f1Dash, '6px, 4px', 'active frame 1 should restore dashed stroke-dasharray');
+    assert.equal(res.f1PulseOn, true, 'active frame 1 pulse should be enabled');
+    assert.ok(res.f2InitLen >= 200, `expected --st-len >= 200, got ${res.f2InitLen}`);
+    assert.equal(res.f2InitHasDraw, true, 'hidden frame 2 must keep .st-draw armed');
+    assert.equal(res.f2InitDashoffset, res.f2InitLen, 'hidden frame 2 draw path must stay at stroke-dashoffset === --st-len');
+    assert.equal(res.f2InitPulseOn, false, 'hidden frame 2 pulse must not be active');
+    assert.equal(res.f2InitSlideTranslate, '-24px');
+    assert.equal(res.f2InitScale, '0.7');
+    assert.equal(res.f2InitRotate, '-18deg');
+    // After stepping to frame 2
+    assert.equal(res.afterStepF1PulseOn, false, 'hidden frame 1 pulse must turn off');
+    assert.equal(res.afterStepF1HasDraw, true, 'hidden frame 1 must re-arm .st-draw');
+    assert.equal(res.afterStepF2PulseOn, true, 'active frame 2 pulse must activate');
+    assert.equal(res.afterStepF2ResetHasDraw, true, 'frame 2 entrance should start with .st-draw armed');
+    assert.equal(res.afterStepF2ResetDashoffset, res.f2InitLen);
+    // Container-level .st-frame.st-replay-reset
+    assert.equal(res.frameResetDashoffset, res.f2InitLen);
+    assert.equal(res.frameResetTranslate, '-24px');
+    assert.equal(res.frameResetScale, '0.7');
+    assert.equal(res.frameResetRotate, '-18deg');
+    // Replay button on frame 2
+    assert.equal(res.replayResetHasDraw, true);
+    assert.equal(res.replayResetDashoffset, res.f2InitLen);
+    assert.equal(res.replayResetTranslate, '-24px');
+    assert.equal(res.replayResetScale, '0.7');
+    assert.equal(res.replayResetRotate, '-18deg');
+    assert.equal(res.replayActiveResetCleared, true);
+    // Dynamic autoplay delay (>= 2900ms for 800ms delay + 1200ms dur + 900ms reading buffer)
+    assert.ok(res.playDelays.some((d) => d >= 2900), `expected autoplay delay >= 2900ms, got ${JSON.stringify(res.playDelays)}`);
+    // Pause & resume motion
+    assert.equal(res.pauseClearedDraw, true);
+    assert.equal(res.pauseRestoredDash, '6px, 4px');
+    assert.equal(res.pauseStoppedPulse, true);
+    assert.equal(res.resumeRestoredPulse, true);
+    assert.equal(res.resumeHiddenF1Pulse, false, 'resuming motion must not activate pulse on hidden frames');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('headless Chrome scopes nested pulse, focus, replay, and autoplay delay inside layered <g data-step="N">', { skip: !CHROME }, () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-layered-nested-motion-'));
+  try {
+    const topicDir = path.join(tmpRoot, 'layered-nested-motion');
+    fs.mkdirSync(path.join(topicDir, 'data', 'qa'), { recursive: true });
+    fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({
+      slug: 'layered-nested-motion',
+      title: '分层嵌套动效回归测试',
+      scope: '验证分层 steps 中嵌套 pulse、focus、replay 与 stepPlayDelay 沿祖先链查询',
+      learner: '测试学习者',
+      starters: ['测试问题'],
+    }));
+    const qa = {
+      id: 'qa-layered-nested',
+      at: '2026-12-25T00:00:00Z',
+      q: '分层嵌套动效回归测试',
+      blocks: [{
+        t: 'view',
+        kind: 'steps',
+        title: '分层嵌套动效',
+        alt: '四步分层嵌套动效图',
+        steps: [
+          { md: '第一步：起点' },
+          { md: '第二步：嵌套长时延绘制' },
+          { md: '第三步：嵌套脉冲与聚焦' },
+          { md: '第四步：收尾' },
+        ],
+        svg: '<svg viewBox="0 0 600 180">' +
+          '<rect x="20" y="60" width="90" height="50" rx="8" style="fill:var(--accent-soft)"/>' +
+          '<g id="grp-s2" data-step="2">' +
+            '<path data-role="nested-draw-s2" data-anim="draw" data-delay="800ms" data-dur="1200ms" d="M120 85 L260 85" style="fill:none;stroke:var(--accent);stroke-width:3"/>' +
+          '</g>' +
+          '<g id="grp-s3" data-step="3">' +
+            '<rect data-role="nested-focus-glow" data-focus="glow" x="280" y="55" width="120" height="60" rx="10" style="fill:var(--sheet);stroke:var(--accent);stroke-width:2"/>' +
+            '<rect data-role="nested-focus-dim" data-focus="dim" x="280" y="125" width="120" height="36" rx="6" style="fill:var(--accent-soft)"/>' +
+            '<circle data-role="nested-pulse" data-anim="pulse" cx="390" cy="65" r="8" style="fill:var(--ok)"/>' +
+            '<path data-role="nested-draw-s3" data-anim="draw" data-delay="1800ms" data-dur="1400ms" d="M410 85 L520 85" style="fill:none;stroke:var(--marker);stroke-width:3"/>' +
+          '</g>' +
+          '<rect data-step="4" x="530" y="60" width="50" height="50" rx="8" style="fill:var(--marker)"/>' +
+          '</svg>',
+      }],
+    };
+    const baseHtml = renderTopic(topicDir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
+    const dataJson = JSON.stringify({ qa: [qa] }).replace(/</g, '\\u003c');
+    const probe = `<script>try{localStorage.removeItem('vl-motion-paused');}catch{} window.__VL_DATA = ${dataJson}; window.__VL_ERRORS = []; window.addEventListener('error', (e) => window.__VL_ERRORS.push(String(e.message || e)));</script>`;
+    const runner = `<script>
+setTimeout(() => {
+  const res = {};
+  const st = document.querySelector('.st.layer');
+  const q = (role) => st.querySelector('[data-role="' + role + '"]');
+  const pulse = q('nested-pulse');
+  const fGlow = q('nested-focus-glow');
+  const fDim = q('nested-focus-dim');
+  const drawS3 = q('nested-draw-s3');
+
+  // Step 1: nested pulse & focus inside hidden <g data-step="3"> must NOT activate
+  res.s1PulseOn = pulse.classList.contains('st-pulse-on');
+  res.s1GlowFocus = fGlow.classList.contains('st-focus');
+  res.s1Dim = fDim.classList.contains('st-dim');
+
+  // Step 2: still hidden for step-3 group; autoplay delay on step 2 must reflect nested 800ms + 1200ms (>= 2900ms) and NOT include hidden step-3 (1800+1400+900=4100ms)
+  st.querySelector('[data-stmove="1"]').click();
+  res.s2PulseOn = pulse.classList.contains('st-pulse-on');
+  res.s2GlowFocus = fGlow.classList.contains('st-focus');
+  const origSetTimeout = window.setTimeout;
+  const delays = [];
+  window.setTimeout = function(fn, delay) {
+    delays.push(Number(delay));
+    return origSetTimeout.apply(this, arguments);
+  };
+  st.querySelector('[data-stplay]').click();
+  window.setTimeout = origSetTimeout;
+  res.s2PlayDelays = delays;
+  st.querySelector('[data-stplay]').click();
+
+  // Step 3: nested pulse & focus glow activate; replay re-arms nested draw
+  st.querySelector('[data-stmove="1"]').click();
+  res.s3PulseOn = pulse.classList.contains('st-pulse-on');
+  res.s3GlowFocus = fGlow.classList.contains('st-focus');
+  res.s3Dim = fDim.classList.contains('st-dim');
+  st.querySelector('[data-streplay]').click();
+  res.s3ReplayDrawArmed = drawS3.classList.contains('st-draw');
+
+  // Step 4: step-3 pulse turns off, focus="dim" dims
+  st.querySelector('[data-stmove="1"]').click();
+  res.s4PulseOn = pulse.classList.contains('st-pulse-on');
+  res.s4GlowFocus = fGlow.classList.contains('st-focus');
+  res.s4Dim = fDim.classList.contains('st-dim');
+  res.errors = window.__VL_ERRORS;
+
+  const pre = document.createElement('pre');
+  pre.id = 'layered-nested-result';
+  pre.textContent = JSON.stringify(res);
+  document.body.appendChild(pre);
+}, 1200);
+</script>`;
+    const file = path.join(tmpRoot, 'index.html');
+    fs.writeFileSync(file, baseHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
+    const dom = execFileSync(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1280,900', '--virtual-time-budget=6000', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+    const m = dom.match(/<pre id="layered-nested-result">([\s\S]*?)<\/pre>/);
+    assert.ok(m, 'layered-nested-result element should be rendered');
+    const res = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+    assert.deepEqual(res.errors, []);
+    // Step 1: hidden <g data-step="3"> children must not activate prematurely
+    assert.equal(res.s1PulseOn, false, 'nested pulse inside <g data-step="3"> must not activate on step 1');
+    assert.equal(res.s1GlowFocus, false, 'nested focus inside <g data-step="3"> must not activate on step 1');
+    assert.equal(res.s1Dim, false, 'nested focus="dim" inside <g data-step="3"> must not dim on step 1');
+    // Step 2: still inactive for step-3 children, and autoplay delay >= 2900ms (800 + 1200 + 900)
+    assert.equal(res.s2PulseOn, false, 'nested pulse inside <g data-step="3"> must not activate on step 2');
+    assert.equal(res.s2GlowFocus, false, 'nested focus inside <g data-step="3"> must not activate on step 2');
+    assert.ok(res.s2PlayDelays.some((d) => d >= 2900 && d < 4000), `expected step-2 autoplay delay >= 2900ms and < 4000ms, got ${JSON.stringify(res.s2PlayDelays)}`);
+    // Step 3: active & replayable
+    assert.equal(res.s3PulseOn, true, 'nested pulse inside <g data-step="3"> should activate on step 3');
+    assert.equal(res.s3GlowFocus, true, 'nested focus="glow" inside <g data-step="3"> should activate on step 3');
+    assert.equal(res.s3Dim, false);
+    assert.equal(res.s3ReplayDrawArmed, true, 'replaying step 3 should re-arm nested draw path');
+    // Step 4: step-3 pulse off, focus="dim" on
+    assert.equal(res.s4PulseOn, false, 'nested pulse inside <g data-step="3"> should stop on step 4');
+    assert.equal(res.s4GlowFocus, false, 'nested focus="glow" inside <g data-step="3"> should clear on step 4');
+    assert.equal(res.s4Dim, true, 'nested focus="dim" inside <g data-step="3"> should dim on step 4');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
