@@ -250,7 +250,7 @@ async function handle(req, res) {
     case 'POST title':
       return titleRun(req, res, dir);
     case 'GET at':
-      return json(res, 200, readJson(path.join(dir, 'last.json')) || {});
+      return json(res, 200, (await readJsonAsync(path.join(dir, 'last.json'))) || {});
     case 'POST at':
       return saveAt(req, res, dir);
     // 回答下面的赞 / 踩（和可选的原因）：追加进数据目录的 feedback.jsonl，赞、踩各报一条 Sentry
@@ -261,28 +261,30 @@ async function handle(req, res) {
       return json(res, r.code, r.body);
     }
     case 'GET topic':
-      return json(res, 200, { topic: servedTopic(readJson(path.join(dir, 'topic.json')), dir) });
+      return json(res, 200, { topic: await servedTopicAsync(await readJsonAsync(path.join(dir, 'topic.json')), dir) });
     case 'GET doc': {
       const f = docFile(data, p.get('path'));
-      return f ? json(res, 200, { data: readJson(f) }) : json(res, 400, { error: 'path' });
+      return f ? json(res, 200, { data: await readJsonAsync(f) }) : json(res, 400, { error: 'path' });
     }
     case 'PUT doc': {
       const f = docFile(data, p.get('path'));
       if (!f) return json(res, 400, { error: 'path' });
       const body = await readBody(req, res);
       if (body === undefined) return;
-      writeJson(f, body);
+      await writeJsonAsync(f, body);
       return json(res, 200, { ok: true });
     }
     case 'DELETE doc': {
       // 学习页上删掉的备注：不真删，挪进数据目录的 _deleted/<项目>-备注/，删错了挪回 <项目>/data/ 就回来了（和删项目一样）
       const f = docFile(data, p.get('path'));
       if (!f) return json(res, 400, { error: 'path' });
-      if (fs.existsSync(f)) {
-        const to = path.join(ROOT, '_deleted', slug + '-备注', path.relative(data, f));
-        fs.mkdirSync(path.dirname(to), { recursive: true });
-        fs.renameSync(f, to);
+      const to = path.join(ROOT, '_deleted', slug + '-备注', path.relative(data, f));
+      try {
+        await fsp.mkdir(path.dirname(to), { recursive: true });
+        await fsp.rename(f, to);
         markTopicDirtyForPath(f);
+      } catch (e) {
+        if (e?.code !== 'ENOENT') throw e;
       }
       return json(res, 200, { ok: true });
     }
@@ -297,7 +299,7 @@ async function handle(req, res) {
       const body = await readBody(req, res);
       if (body === undefined) return;
       const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-      writeJson(path.join(data, col, id + '.json'), body);
+      await writeJsonAsync(path.join(data, col, id + '.json'), body);
       return json(res, 200, { id });
     }
     case 'POST ask':
@@ -319,11 +321,18 @@ async function handle(req, res) {
     case 'GET files':
       return json(res, 200, { files: await listFilesAsync(dir) });
     case 'GET file': {
-      const f = filePath(dir, p.get('name'));
-      if (!f || !fs.existsSync(f)) return json(res, 404, { error: 'not_found' });
-      const st = fs.statSync(f);
-      if (!st.isFile() || st.size > MAX_FILE) return json(res, 413, { error: 'too_large' });
-      return json(res, 200, { name: p.get('name'), text: fs.readFileSync(f, 'utf8'), mtime: st.mtimeMs });
+      const f = await filePathAsync(dir, p.get('name'));
+      if (!f) return json(res, 404, { error: 'not_found' });
+      let st, text;
+      try {
+        st = await fsp.stat(f);
+        if (!st.isFile() || st.size > MAX_FILE) return json(res, 413, { error: 'too_large' });
+        text = await fsp.readFile(f, 'utf8');
+      } catch (e) {
+        if (e?.code === 'ENOENT') return json(res, 404, { error: 'not_found' });
+        throw e;
+      }
+      return json(res, 200, { name: p.get('name'), text, mtime: st.mtimeMs });
     }
   }
   return json(res, 404, { error: 'not_found' });
@@ -702,7 +711,7 @@ async function saveAt(req, res, dir) {
   if (body === undefined) return;
   const t = String(body?.t ?? '');
   if (!/^[\w~:.-]{0,80}$/.test(t)) return json(res, 400, { error: 'bad' });
-  writeJson(path.join(dir, 'last.json'), { t, at: Date.now() });
+  await writeJsonAsync(path.join(dir, 'last.json'), { t, at: Date.now() });
   return json(res, 200, { ok: true });
 }
 async function probeTopic(dir, q, images = []) {
@@ -1750,8 +1759,8 @@ async function profileView() {
   };
 }
 // 删掉的画像和删项目一样不真删，挪进 _deleted/画像/
-function keepDeleted(what) {
-  writeJson(path.join(ROOT, '_deleted', '画像', new Date().toISOString().replace(/[:.]/g, '-') + '-' + Math.random().toString(36).slice(2, 6) + '.json'), what);
+async function keepDeleted(what) {
+  await writeJsonAsync(path.join(ROOT, '_deleted', '画像', new Date().toISOString().replace(/[:.]/g, '-') + '-' + Math.random().toString(36).slice(2, 6) + '.json'), what);
 }
 async function editProfile(req, res) {
   const b = await readBody(req, res, 32 << 10);
@@ -1762,28 +1771,27 @@ async function editProfile(req, res) {
   if (b.op === 'level' || b.op === 'drop') {
     if (!SLUG.test(String(b.slug ?? '')) || (b.op === 'level' && !LEVELS.includes(b.level))) return bad('point');
     const f = path.join(ROOT, b.slug, 'topic.json');
-    const topic = readJson(f);
+    const topic = await readJsonAsync(f);
     const was = livePoints(topic?.dream?.points).find((p) => p.id === b.id);
     if (!was) return bad('not_found', 404);
-    if (b.op === 'drop') keepDeleted({ slug: b.slug, point: was });
+    if (b.op === 'drop') await keepDeleted({ slug: b.slug, point: was });
     topic.dream.points = editPoint(topic.dream.points, b.id, b.op === 'drop' ? { gone: true } : { level: b.level }, at);
-    writeJson(f, topic);
+    await writeJsonAsync(f, topic);
     return json(res, 200, await profileView());
   }
   const general = b.key === 'general';
   const name = general ? '' : cut(b.name, 20);
   if (!general && (b.key !== 'subject' || !name || name === '__proto__')) return bad('key');
-  const edits = readEdits();
-  const p = readProfile();
-  const setEdit = (e) => {
+  const [edits, p] = await Promise.all([readEditsAsync(), readProfileAsync()]);
+  const setEdit = async (e) => {
     if (general) edits.general = e; else if (e) edits.subjects[name] = e; else delete edits.subjects[name];
-    writeJson(EDITS_FILE, edits);
+    await writeJsonAsync(EDITS_FILE, edits);
   };
   // 做梦写的那份里对应的一段清掉：改的时候他已经看过、并进自己写的了；删的时候就是要删掉它
-  const clearDreamed = (prevToo) => {
+  const clearDreamed = async (prevToo) => {
     if (!p) return;
     for (const x of prevToo && p.prev ? [p, p.prev] : [p]) { if (general) x.general = ''; else if (x.subjects) delete x.subjects[name]; }
-    writeJson(PROFILE_FILE, p);
+    await writeJsonAsync(PROFILE_FILE, p);
   };
   if (b.op === 'text') {
     const text = cut(b.text, Infinity);
@@ -1791,18 +1799,18 @@ async function editProfile(req, res) {
     if (text.length > TEXT_MAX[general ? 'general' : 'subject']) return bad('too_long');
     // 他打开页面以后又整理过一次：先让他看到新的，别把没看过的盖掉
     if (String(b.at ?? '') !== (p?.at || '')) return json(res, 409, { error: 'changed', view: await profileView() });
-    setEdit({ text, at });
-    clearDreamed(false);
+    await setEdit({ text, at });
+    await clearDreamed(false);
   } else if (b.op === 'del') {
     const all = composeProfile(p, edits);
     const was = general ? all.general : all.subjects.find((x) => x.name === name);
     if (!was) return bad('not_found', 404);
-    keepDeleted({ key: b.key, ...was });
-    setEdit({ off: true, at });
-    clearDreamed(true);
+    await keepDeleted({ key: b.key, ...was });
+    await setEdit({ off: true, at });
+    await clearDreamed(true);
   } else if (b.op === 'restore') {
     if (!(general ? edits.general : edits.subjects[name])?.off) return bad('not_found', 404);
-    setEdit(null);
+    await setEdit(null);
   } else return bad('op');
   return json(res, 200, await profileView());
 }
@@ -1825,6 +1833,19 @@ function writeJson(f, v) {
   const tmp = `${f}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(v, null, 2) + '\n');
   fs.renameSync(tmp, f);
+  markTopicDirtyForPath(f);
+}
+let writeJsonAsyncSeq = 0;
+async function writeJsonAsync(f, v) {
+  await fsp.mkdir(path.dirname(f), { recursive: true });
+  const tmp = `${f}.${process.pid}.${++writeJsonAsyncSeq}.tmp`;
+  try {
+    await fsp.writeFile(tmp, JSON.stringify(v, null, 2) + '\n');
+    await fsp.rename(tmp, f);
+  } catch (e) {
+    await fsp.unlink(tmp).catch(() => {});
+    throw e;
+  }
   markTopicDirtyForPath(f);
 }
 
@@ -1991,6 +2012,21 @@ function filePath(dir, name) {
     const realBase = fs.realpathSync(base);
     if (!realBase.startsWith(realDir + path.sep)) return null;
     const realFile = fs.realpathSync(f);
+    if (!realFile.startsWith(realBase + path.sep)) return null;
+    return realFile;
+  } catch {
+    return null;
+  }
+}
+async function filePathAsync(dir, name) {
+  if (!name) return null;
+  const base = path.resolve(dir, 'files');
+  const f = path.resolve(base, String(name));
+  if (!f.startsWith(base + path.sep)) return null;
+  try {
+    const [realDir, realBase] = await Promise.all([fsp.realpath(dir), fsp.realpath(base)]);
+    if (!realBase.startsWith(realDir + path.sep)) return null;
+    const realFile = await fsp.realpath(f);
     if (!realFile.startsWith(realBase + path.sep)) return null;
     return realFile;
   } catch {
@@ -2189,7 +2225,7 @@ function sendVendor(res, rel) {
 
 // ---------- 课程：截图和视频 ----------
 const MEDIA_TYPES = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
-function sendMedia(req, res, dir, raw) {
+async function sendMedia(req, res, dir, raw) {
   raw = String(raw ?? '');
   // 提问附的图和文件：整段原样（不解码）必须是 up-<24 位十六进制>.<白名单后缀>，别的一律不认
   let name, fm = null;
@@ -2210,18 +2246,17 @@ function sendMedia(req, res, dir, raw) {
   // 解开符号链接以后还得在这个项目自己的 media/ 里（media/ 本身也不能链到项目外面）
   let real, st;
   try {
-    const realDir = fs.realpathSync(dir);
-    const realBase = fs.realpathSync(base);
+    const [realDir, realBase] = await Promise.all([fsp.realpath(dir), fsp.realpath(base)]);
     if (!realBase.startsWith(realDir + path.sep)) return json(res, 404, { error: 'not_found' });
-    real = fs.realpathSync(f);
+    real = await fsp.realpath(f);
     if (path.dirname(real) !== realBase) return json(res, 404, { error: 'not_found' });
-    st = fs.statSync(real);
+    st = await fsp.stat(real);
   } catch { return json(res, 404, { error: 'not_found' }); }
   if (!st.isFile()) return json(res, 404, { error: 'not_found' });
   const head = { 'Content-Type': type, 'Content-Length': st.size, 'Cache-Control': 'max-age=3600', 'X-Content-Type-Options': 'nosniff' };
   if (fm) {
     // 原名只当显示用的文字：RFC 5987 编码进 filename*，filename 用服务端起的随机名（只有 [0-9a-z.-]）
-    head['Content-Disposition'] = 'attachment; filename="' + name + '"; filename*=UTF-8\'\'' + rfc5987(upOrigName(real) || name);
+    head['Content-Disposition'] = 'attachment; filename="' + name + '"; filename*=UTF-8\'\'' + rfc5987((await upOrigNameAsync(real)) || name);
     head['Content-Security-Policy'] = "default-src 'none'; sandbox";
   }
   res.writeHead(200, head);
@@ -2276,19 +2311,19 @@ async function allowedVideoRootsAsync(realDir) {
   return roots;
 }
 // 视频要能拖进度条：浏览器按段（Range）来要，就只给那一段
-function sendVideo(req, res, dir) {
-  const topic = readJson(path.join(dir, 'topic.json'));
+async function sendVideo(req, res, dir) {
+  const topic = await readJsonAsync(path.join(dir, 'topic.json'));
   const f = typeof topic?.course?.video === 'string' ? topic.course.video : '';
   if (!f) return json(res, 404, { error: 'not_found' });
   const candidate = path.isAbsolute(f) ? f : path.resolve(dir, f);
   let real, st;
   try {
-    const realDir = fs.realpathSync(dir);
-    real = fs.realpathSync(candidate);
+    const [realDir, realCandidate] = await Promise.all([fsp.realpath(dir), fsp.realpath(candidate)]);
+    real = realCandidate;
     if (!VIDEO_EXT_OK.test(real)) return json(res, 404, { error: 'not_found' });
-    const roots = allowedVideoRoots(realDir);
+    const roots = await allowedVideoRootsAsync(realDir);
     if (!roots.some((root) => isPathInsideDir(real, root))) return json(res, 404, { error: 'not_found' });
-    st = fs.statSync(real);
+    st = await fsp.stat(real);
   } catch { return json(res, 404, { error: 'not_found' }); }
   if (!st.isFile()) return json(res, 404, { error: 'not_found' });
   const type = VIDEO_TYPES[path.extname(real).toLowerCase()];
@@ -2405,8 +2440,8 @@ async function resolveCaptionsAsync(dir, topicObj = null) {
   }
   return null;
 }
-function sendCaptions(req, res, dir) {
-  const cap = resolveCaptions(dir);
+async function sendCaptions(req, res, dir) {
+  const cap = await resolveCaptionsAsync(dir);
   if (!cap) return json(res, 404, { error: 'not_found' });
   res.writeHead(200, {
     'Content-Type': 'text/vtt; charset=utf-8',
@@ -2647,6 +2682,9 @@ function cleanFnames(v, names) {
 }
 function upOrigName(file) {
   try { return cleanFname(JSON.parse(fs.readFileSync(file + '.meta', 'utf8')).name); } catch { return ''; }
+}
+async function upOrigNameAsync(file) {
+  try { return cleanFname(JSON.parse(await fsp.readFile(file + '.meta', 'utf8')).name); } catch { return ''; }
 }
 // 附件写进的目录：<项目>/media/，解开链接后必须还在这个项目里
 function uploadDir(dir) {
