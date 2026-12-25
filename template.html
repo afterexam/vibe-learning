@@ -960,7 +960,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     // 一步步的图：「上一步」「下一步」翻，每一步上面一两句说明。两种：
     // 课程笔记里一步一张图（steps 里每步有 svg）；页面上 AI 的回答只画一张完整的图（v.svg），
     // 图里的东西标着 data-step="2"（第 2 页起出来）或 "2-3"（只在第 2 到 3 页），翻到哪页亮到哪（setStep）
-    steps(v) {
+    steps(v, live) {
       // 有的模型把每页的话直接写成字符串（不是 { say } / { md }）：图里画了 data-say 就当 say，没画就当 md 显示在图上面。
       // 不这样认，就一页也认不出来，退成把整张图一次画出来，所有页的字和图全叠在一起
       if (arr(v.steps).some((x) => typeof x === 'string')) {
@@ -972,17 +972,18 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       // 每页的话写在 md（显示在图上面）或 say（话已经画在图里，页面上不另显示）
       const ss = arr(v.steps).filter((x) => x && (layer ? str(x.md) || str(x.say) : str(x.svg))).slice(0, 16);
       const says = layer && ss.length && ss.every((x) => !str(x.md));
-      if (layer && !ss.length) return RENDER.draw(v); // 还在写，说明还没到
+      if (layer && !ss.length) return RENDER.draw(v, live); // 还在写，说明还没到
       // 像幻灯片：先一两句话，下面是这一步的图
-      const frames = ss.map((x, i) => '<div class="st-frame' + (i ? '' : ' on') + '">' + (x.md ? '<div class="md st-cap">' + md(x.md) + '</div>' : '') + (layer ? '' : RENDER.draw(x)) + '</div>').join('');
+      const frames = ss.map((x, i) => '<div class="st-frame' + (i ? '' : ' on') + '">' + (x.md ? '<div class="md st-cap">' + md(x.md) + '</div>' : '') + (layer ? '' : RENDER.draw(x, live)) + '</div>').join('');
       const dots = ss.map((_, i) => '<button type="button" class="st-dot' + (i ? '' : ' on') + '" data-stgo="' + i + '" aria-label="第 ' + (i + 1) + ' 步"' + (i ? '' : ' aria-current="step"') + '></button>').join('');
       const multi = ss.length > 1;
       const ctl = '<span class="st-ctl"><button type="button" class="btn sm st-play" data-stplay aria-label="播放" aria-pressed="false" title="自动播放"' + (multi ? '' : ' disabled') + '>▶ 播放</button><button type="button" class="btn sm st-replay" data-streplay aria-label="重播" title="重播这一步">↻ 重播</button></span>';
-      return '<div class="st' + (layer ? ' layer' : '') + (says ? ' says' : '') + '">' + frames + (layer ? '<div class="st-pic">' + RENDER.draw(v) + '</div>' : '') + '<div class="st-bar"><button type="button" class="btn sm" data-stmove="-1" aria-disabled="true">上一步</button>' + ctl + '<span class="st-dots">' + dots + '</span><button type="button" class="btn sm" data-stmove="1" aria-disabled="' + (multi ? 'false' : 'true') + '">下一步</button></div></div>';
+      return '<div class="st' + (layer ? ' layer' : '') + (says ? ' says' : '') + '">' + frames + (layer ? '<div class="st-pic">' + RENDER.draw(v, live) + '</div>' : '') + '<div class="st-bar"><button type="button" class="btn sm" data-stmove="-1" aria-disabled="true">上一步</button>' + ctl + '<span class="st-dots">' + dots + '</span><button type="button" class="btn sm" data-stmove="1" aria-disabled="' + (multi ? 'false' : 'true') + '">下一步</button></div></div>';
     },
-    // 自己画的图：经共享 vendor/vl-svg.js 剥离前导头、按 SVG_POLICY 净化，并保留学习页剥离遥测
-    draw(v) {
-      if (!VLS) return '';
+    // 自己画的图：经共享 vendor/vl-svg.js 剥离前导头、按 SVG_POLICY 净化，并保留学习页剥离遥测与非流式回退提示
+    draw(v, live) {
+      const fail = () => (live ? '' : VIEW_FALLBACK_HTML);
+      if (!VLS) return fail();
       const raw = String(v.svg || '');
       const svg = VLS.sanitizeSvg(raw, {
         onInvalid: (text) => console.warn('SVG 格式不对，已跳过', text.slice(0, 120)),
@@ -998,7 +999,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           });
         },
       });
-      if (!svg) return '';
+      const cleaned = String(svg || '').trim();
+      if (!cleaned || /^<svg\b[^>]*>\s*(?:<\/svg>)?$/i.test(cleaned)) {
+        if (cleaned) console.warn('SVG 清理后为空，已跳过', raw.slice(0, 120));
+        return fail();
+      }
       return '<div class="dw">' + svg + '</div>';
     },
     formula(v) {
@@ -1010,14 +1015,19 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         (v.read ? '<p class="v-bottom">' + mathText(v.read) + '</p>' : '');
     },
   };
+  const VIEW_FALLBACK_HTML = '<p class="hint view-fallback">这张图没画出来。</p>';
   function viewHTML(v, live) {
     const R = RENDER[v.kind];
     if (!R) return '';
     let inner;
-    try { inner = R(v); } catch (e) {
+    try { inner = R(v, !!live); } catch (e) {
       if (live) return ''; // 还没写完的图，缺东西画不出来是正常的，等下一段
       console.warn('图没画出来', e);
-      inner = '<p class="hint view-fallback">这张图没画出来。</p>';
+      inner = VIEW_FALLBACK_HTML;
+    }
+    if (!String(inner || '').trim()) {
+      if (live) return '';
+      inner = VIEW_FALLBACK_HTML;
     }
     return '<figure class="view-fig v-' + esc(v.kind) + '" aria-label="' + esc(v.alt || KINDS[v.kind]) + '">' + (v.title ? '<figcaption class="vt">' + mathText(v.title) + '</figcaption>' : '') + inner + '</figure>';
   }
