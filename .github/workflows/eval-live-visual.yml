@@ -1,6 +1,6 @@
 # 真模型出图评测：用 live-eval environment 里的密钥，让模型答几道固定的题，渲染、截图、打客观分。
 # 结果写进本次运行的 Summary、artifact「live-visual-eval」，PR 上更新同一条评论（标记 <!-- live-visual-eval -->）。
-# 密钥只在 environment「live-eval」里。Stitch Loop 的 PR 白名单自动跑，environment 不设审批人，所以只放专用低额度 Key。见 docs/ci.md。
+# 前置 gate 作业无密钥、不检出 PR 代码，按白名单与视觉路径过滤非视觉 Stitch PR；密钥只在 environment「live-eval」里的 live-eval 作业使用，不设审批人，所以只放专用低额度 Key。汇总 eval 作业保留检查名兼容自动合并。见 docs/ci.md。
 name: eval-live-visual
 
 on:
@@ -28,16 +28,113 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  eval:
-    # Stitch Loop 的 PR（google-labs-stitch[bot]、stitch/* 分支）白名单：开 PR、每次 push 自动跑，不用标签。
-    # 其他 PR 只有带了 live-eval 标签才跑；加别的标签不触发；从 fork 来的 PR 不跑（拿不到密钥，也不该拿）
-    if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository &&
-       ((github.event.pull_request.user.login == 'google-labs-stitch[bot]' &&
-         startsWith(github.head_ref, 'stitch/') && github.event.action != 'labeled') ||
-        (contains(github.event.pull_request.labels.*.name, 'live-eval') &&
-         (github.event.action != 'labeled' || github.event.label.name == 'live-eval'))))
+  # 无密钥前置门禁：不声明 environment、不检出 PR 代码，只读 GitHub API 判定是否需要进入 live-eval
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      eligible: ${{ steps.check.outputs.eligible }}
+      should_run: ${{ steps.check.outputs.should_run }}
+      reason: ${{ steps.check.outputs.reason }}
+      changed_count: ${{ steps.check.outputs.changed_count }}
+    steps:
+      - name: Evaluate eligibility and visual path gate
+        id: check
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const VISUAL_EXACT = new Set([
+              'template.html',
+              'home.html',
+              'answer-spec.md',
+              'topic-spec.md',
+              'schema.md',
+              'render.mjs',
+              'answer-repair.mjs',
+              'view-schema.mjs',
+              'visual-validator.mjs',
+              'check.mjs',
+              'serve.mjs',
+              'package.json',
+              'package-lock.json',
+              '.github/workflows/eval-live-visual.yml',
+            ]);
+            const VISUAL_PREFIXES = ['vendor/', 'assets/', 'eval/'];
+            const isVisualPath = (p) =>
+              Boolean(p) && (VISUAL_EXACT.has(p) || VISUAL_PREFIXES.some((prefix) => p.startsWith(prefix)));
+
+            const finish = (eligible, shouldRun, reason, changedCount = 0) => {
+              core.setOutput('eligible', String(eligible));
+              core.setOutput('should_run', String(shouldRun));
+              core.setOutput('reason', reason);
+              core.setOutput('changed_count', String(changedCount));
+              core.info(`gate: eligible=${eligible}, should_run=${shouldRun}, reason=${reason}, changed_count=${changedCount}`);
+            };
+
+            if (context.eventName !== 'pull_request') {
+              finish(true, true, context.eventName);
+              return;
+            }
+
+            const pr = context.payload.pull_request;
+            const action = context.payload.action;
+            const repoFullName = `${context.repo.owner}/${context.repo.repo}`;
+            const sameRepo = pr?.head?.repo?.full_name === repoFullName;
+            const isStitch =
+              pr?.user?.login === 'google-labs-stitch[bot]' &&
+              typeof pr?.head?.ref === 'string' &&
+              pr.head.ref.startsWith('stitch/') &&
+              action !== 'labeled';
+            const hasLiveEvalLabel =
+              Array.isArray(pr?.labels) && pr.labels.some((l) => l?.name === 'live-eval');
+            const isLabeledTrigger =
+              hasLiveEvalLabel &&
+              (action !== 'labeled' || context.payload.label?.name === 'live-eval');
+            const eligible = Boolean(sameRepo && (isStitch || isLabeledTrigger));
+
+            if (!eligible) {
+              finish(false, false, 'not-eligible');
+              return;
+            }
+
+            if (hasLiveEvalLabel) {
+              finish(true, true, 'live-eval-label', pr.changed_files ?? 0);
+              return;
+            }
+
+            const files = await github.paginate(github.rest.pulls.listFiles, {
+              ...context.repo,
+              pull_number: pr.number,
+              per_page: 100,
+            });
+            const changedCount = typeof pr.changed_files === 'number' ? pr.changed_files : files.length;
+
+            if (typeof pr.changed_files !== 'number' || files.length !== pr.changed_files) {
+              core.warning(`PR file list incomplete (got ${files.length}, expected ${pr.changed_files}); failing open.`);
+              finish(true, true, 'incomplete-file-list', changedCount);
+              return;
+            }
+
+            const matched = [];
+            for (const f of files) {
+              if (isVisualPath(f.filename)) matched.push(f.filename);
+              if (f.previous_filename && isVisualPath(f.previous_filename)) matched.push(f.previous_filename);
+            }
+
+            if (matched.length > 0) {
+              core.info(`Matched visual paths: ${[...new Set(matched)].join(', ')}`);
+              finish(true, true, 'visual-path-match', changedCount);
+              return;
+            }
+
+            finish(true, false, 'non-visual-paths-only', changedCount);
+
+  live-eval:
+    needs: gate
+    if: needs.gate.outputs.should_run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     environment: live-eval
@@ -144,3 +241,55 @@ jobs:
             const mine = comments.find((c) => c.body && c.body.includes(marker) && c.user && c.user.type === 'Bot');
             if (mine) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
             else await github.rest.issues.createComment({ owner, repo, issue_number: number, body });
+
+  # 轻量汇总作业：保留 eval 检查名与 success 语义，兼容 stitch-auto-merge 与分支保护；无密钥、不检出代码
+  eval:
+    needs: [gate, live-eval]
+    if: always() && (needs.gate.result != 'success' || needs.gate.outputs.eligible == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Summarize eval result
+        env:
+          GATE_RESULT: ${{ needs.gate.result }}
+          LIVE_RESULT: ${{ needs.live-eval.result }}
+          SHOULD_RUN: ${{ needs.gate.outputs.should_run }}
+          GATE_REASON: ${{ needs.gate.outputs.reason }}
+          CHANGED_COUNT: ${{ needs.gate.outputs.changed_count }}
+        run: |
+          if [ "$GATE_RESULT" != "success" ]; then
+            {
+              echo "### Live visual eval：前置门禁失败"
+              echo
+              echo "- \`gate\` 作业结果：\`${GATE_RESULT}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          if [ "$SHOULD_RUN" = "true" ]; then
+            if [ "$LIVE_RESULT" = "success" ]; then
+              {
+                echo "### Live visual eval：已通过"
+                echo
+                echo "- 触发原因：\`${GATE_REASON}\`"
+                echo "- \`live-eval\` 作业结果：\`${LIVE_RESULT}\`"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            {
+              echo "### Live visual eval：失败"
+              echo
+              echo "- 触发原因：\`${GATE_REASON}\`"
+              echo "- \`live-eval\` 作业结果：\`${LIVE_RESULT}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          {
+            echo "### Live visual eval：已跳过（非视觉改动）"
+            echo
+            echo "- 跳过原因：变更文件未命中视觉或评测影响路径白名单（\`${GATE_REASON}\`），未访问 \`live-eval\` 密钥。"
+            echo "- 变更文件数：${CHANGED_COUNT:-0}"
+            echo "- 如需强制执行真实视觉评测，请为本 PR 添加 \`live-eval\` 标签，或在 Actions 中手动触发 \`eval-live-visual\`。"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
