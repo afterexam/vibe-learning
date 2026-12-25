@@ -31,7 +31,7 @@ if (caRes.error || !caRes.repaired || !caRes.objs?.length) {
 // 使用共享视觉校验器汇总项目内已保存问答的 SVG 质量门禁状态
 for (const qa of (() => { try { return fs.readdirSync(path.join(dir, 'data', 'qa')).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(fs.readFileSync(path.join(dir, 'data', 'qa', n), 'utf8'))).filter(Boolean); } catch { return []; } })()) {
   if (!Array.isArray(qa.blocks) || qa.lesson) continue;
-  const vr = validateBlocks(qa.blocks, { requireView: false });
+  const vr = validateBlocks(qa.blocks, { requireView: false, card: qa.card === true });
   if (!vr.ok) for (const err of vr.errors) console.warn(`视觉校验提醒（${qa.id}）：${err}`);}
 // 页面从本机服务的 /_vendor/ 取开源库；这里用 file:// 打开，换成 vendor/ 的文件地址
 const pageHtml = renderTopic(dir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
