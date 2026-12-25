@@ -1090,7 +1090,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     // 折叠块：老师原话（raw）、自测题（quiz，标题是题目，点开是答案）
     if (b.t === 'fold') {
-      return '<details class="fold' + (b.kind ? ' fold-' + esc(b.kind) : '') + '"' + (key ? ' data-fold="' + esc(key) + '"' + (S.open.has(key) ? ' open' : '') : '') + '><summary>' + esc(b.title) + '</summary><div class="md">' + md(b.md) + '</div></details>';
+      return '<details class="fold' + (b.kind ? ' fold-' + esc(b.kind) : '') + '"' + (key ? ' data-fold="' + esc(key) + '"' + (S.open.has(key) ? ' open' : '') : '') + '><summary>' + mathText(b.title) + '</summary><div class="md">' + md(b.md) + '</div></details>';
     }
     if (b.t === 'saved') {
       const name = String(b.path).replace(/^\.?\/?files\//, '');
@@ -1391,8 +1391,40 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   const pageQAs = (t) => { const list = getQAIndex().byPage.get(t); return list ? list.slice() : []; };
   const qaById = (id) => getQAIndex().byId.get(id) || null;
-  // 回答的字：文字块，加上一步步的图每页的说明（讲的东西多半在那里）
-  const answerText = (qa) => arr(qa.blocks).map((b) => (b.t === 'text' ? b.md : b.t === 'view' && b.kind === 'steps' ? arr(b.steps).map((x) => (typeof x === 'string' ? x : x && (x.md || x.say))).filter(str).join(' ') : '')).filter(str).join(' ');
+  // 回答的字：文字块、一步步的图每页说明、非原始字幕的折叠块（标题+要点），以及其余视图块的标题与 alt 摘要
+  function viewSummary(b) {
+    const title = str(b.title) ? '「' + b.title.trim() + '」' : '';
+    const alt = str(b.alt) ? b.alt.trim() : '';
+    if (title && alt) return title + '：' + alt;
+    if (title) return title;
+    if (alt) return (KINDS[b.kind] ? KINDS[b.kind] + '：' : '') + alt;
+    return '';
+  }
+  function answerBlocks(qa) {
+    const out = [];
+    for (const b of arr(qa && qa.blocks)) {
+      if (!b) continue;
+      if (b.t === 'text' && str(b.md)) {
+        out.push({ kind: 'text', text: b.md.trim() });
+      } else if (b.t === 'view' && b.kind === 'steps') {
+        const t = arr(b.steps).map((x) => (typeof x === 'string' ? x : x && (x.md || x.say))).filter(str).join(' ');
+        const s = t || viewSummary(b);
+        if (s) out.push({ kind: 'steps', text: s });
+      } else if (b.t === 'view') {
+        const s = viewSummary(b);
+        if (s) out.push({ kind: 'view', text: s });
+      } else if (b.t === 'fold' && b.kind !== 'raw') {
+        const title = str(b.title) ? b.title.trim() : '';
+        const body = str(b.md) ? b.md.trim() : '';
+        if (title || body) out.push({ kind: 'fold', title, body });
+      }
+    }
+    return out;
+  }
+  const formatAnswerSeg = (seg) => (seg.kind === 'fold'
+    ? (seg.title ? '【' + seg.title + '】' : '') + (seg.title && seg.body ? ' ' : '') + seg.body
+    : seg.text);
+  const answerText = (qa) => answerBlocks(qa).map(formatAnswerSeg).filter(str).join(' ');
   function anchorOf(t) {
     if (!t) return null;
     if (S.draft && S.draft.t === t && S.draft.anchor) return S.draft.anchor;
@@ -1490,9 +1522,73 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const cpickHTML = (t, cls) => '<button type="button" class="' + cls + '" data-cpick="' + esc(t) + '"' + tagAttr(t) + ' title="给这一页标颜色" aria-label="给这一页标颜色">' + (cls === 'cpick' ? '颜色' : '') + '</button>';
 
   // ---------- 给 Claude 的材料 ----------
-  function qaGist(qa) {
+  const GIST_BUDGET_DEFAULT = 1200;
+  const GIST_BUDGET_LATEST = 1600;
+  const GIST_BUDGET_OLDER = 800;
+  const SUBQ_LINE_RE = /^\s*(?:[（(]\s*\d+\s*[）)]|\d+\s*[.、）)])/;
+  function clipTextKeepSubq(s, max) {
+    if (max <= 0) return '';
+    if (s.length <= max) return s;
+    const lines = s.split('\n');
+    const subqIdx = [];
+    for (let i = 0; i < lines.length; i++) if (SUBQ_LINE_RE.test(lines[i])) subqIdx.push(i);
+    if (subqIdx.length >= 2) {
+      const subqBlock = subqIdx.map((i) => lines[i].trim()).join('\n');
+      if (subqBlock.length + 2 <= max) {
+        const headBudget = max - subqBlock.length - 2;
+        const headSrc = lines.slice(0, subqIdx[0]).join('\n').trim();
+        const head = headSrc && headBudget > 20 ? (headSrc.length > headBudget ? headSrc.slice(0, headBudget - 1) + '…' : headSrc) : '';
+        return head ? head + '\n' + subqBlock : subqBlock;
+      }
+    }
+    return max > 1 ? s.slice(0, max - 1) + '…' : s.slice(0, max);
+  }
+  function formatGistBody(qa, budget) {
+    const full = answerText(qa);
+    if (full.length <= budget) return full;
+    const segs = answerBlocks(qa);
+    if (!segs.length) return '';
+    // 优先保留：fold 标题 > 正文 text（含题干与小问编号）> steps / view 摘要 > fold 正文
+    const parts = segs.map((seg) => (seg.kind === 'fold' && seg.title ? '【' + seg.title + '】' : ''));
+    let used = parts.reduce((n, p) => n + p.length, 0) + Math.max(0, segs.length - 1);
+    const fillKind = (kinds, useSubq) => {
+      const idxs = [];
+      for (let i = 0; i < segs.length; i++) if (kinds.includes(segs[i].kind)) idxs.push(i);
+      if (!idxs.length) return;
+      let rem = Math.max(0, budget - used);
+      for (let k = 0; k < idxs.length && rem > 0; k++) {
+        const i = idxs[k];
+        const seg = segs[i];
+        const txt = seg.kind === 'fold' ? seg.body : seg.text;
+        if (!txt) continue;
+        const prefix = seg.kind === 'fold' && seg.title ? ' ' : '';
+        const share = Math.max(1, Math.floor(rem / (idxs.length - k)));
+        const need = prefix.length + txt.length;
+        if (need <= rem) {
+          parts[i] += prefix + txt;
+          used += need;
+          rem -= need;
+        } else if (share > prefix.length + 1) {
+          const allow = share - prefix.length;
+          const clipped = useSubq ? clipTextKeepSubq(txt, allow) : (txt.slice(0, allow - 1) + '…');
+          if (clipped) {
+            parts[i] += prefix + clipped;
+            used += prefix.length + clipped.length;
+            rem -= prefix.length + clipped.length;
+          }
+        }
+      }
+    };
+    fillKind(['text'], true);
+    fillKind(['steps', 'view'], false);
+    fillKind(['fold'], false);
+    const joined = parts.filter(Boolean).join('\n');
+    return joined.length > budget ? joined.slice(0, budget - 1) + '…' : joined;
+  }
+  function qaGist(qa, opts) {
+    const budget = opts && typeof opts === 'object' && typeof opts.budget === 'number' ? opts.budget : GIST_BUDGET_DEFAULT;
     const views = arr(qa.blocks).filter((b) => b.t === 'view').map((b) => (b.title ? '「' + b.title + '」' : KINDS[b.kind] || '') + (b.alt ? '：' + b.alt : ''));
-    return '问：' + qa.q + '\n答：' + answerText(qa).slice(0, 400) + (views.length ? '\n配的图：' + views.join('、') : '');
+    return '问：' + qa.q + '\n答：' + formatGistBody(qa, budget) + (views.length ? '\n配的图：' + views.join('、') : '');
   }
   // 一页是怎么一路长出来的：每一步是在哪条回答里选中了哪一段
   const chainTo = (t) => pathTo(t).map((x) => {
@@ -1577,8 +1673,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     return '他选中了「' + cut + '」，然后问：' + question + '\n（他问的「这」「它」指的就是选中的这一段。）';
   }
   function buildPrompt(question, t, card, near, reveal) {
-    // 课程里预先放好的笔记不算「最近的问答」，它们在上面单独给
-    const recent = pageQAs(t).filter((q) => !isLesson(q)).slice(-5).map(qaGist).join('\n\n') || '（这一页还没有问答）';
+    // 课程里预先放好的笔记不算「最近的问答」，它们在上面单独给；最近一条问答给优先配额，保留完整多小问上下文
+    const recentQAs = pageQAs(t).filter((q) => !isLesson(q)).slice(-5);
+    const recent = recentQAs.map((q, i) => qaGist(q, { budget: i === recentQAs.length - 1 ? GIST_BUDGET_LATEST : GIST_BUDGET_OLDER })).join('\n\n') || '（这一页还没有问答）';
     const sources = arr(TOPIC.sources).map((s) => '- ' + (s.path || s.url) + (s.note ? '：' + s.note : '')).join('\n') || '（没有指定）';
     const chain = chainTo(t);
     const retell = !!retellOf(t);
