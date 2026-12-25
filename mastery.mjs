@@ -47,7 +47,7 @@ export function askSignals(qas) {
     const of = String((head.retell || head.anchor).qa ?? '');
     out.set(q.id, {
       kind: head.retell ? (q.id === head.id ? 'retell' : 'retold') : q.id === head.id ? 'note' : 'more',
-      of, ofQ: short(byId.get(of)?.q, 40), text: head.retell ? '' : short(head.anchor.text, 80), n,
+      of, ofQ: short(byId.get(of)?.q, 40), text: head.retell ? '' : short(head.anchor.text, 80), point: head.retell ? short(head.retell.name, 40) : '', n,
     });
   }
   return out;
@@ -58,7 +58,7 @@ const inRetell = (sig) => sig?.kind === 'retell' || sig?.kind === 'retold';
 export function signalNote(sig, react) {
   const of = sig?.of ? '问答 ' + sig.of + (sig.ofQ ? '「' + sig.ofQ + '」' : '') : '';
   const out = [];
-  if (sig?.kind === 'retell') out.push('他在复述' + (of ? '：' + of : ''));
+  if (sig?.kind === 'retell') out.push('他在复述' + (sig.point ? '「' + sig.point + '」' : '') + (of ? '：' + of : ''));
   else if (sig?.kind === 'retold') out.push('在复述页里接着说的，可能又讲了一遍，也可能是在问' + (of ? '：' + of : ''));
   else if (sig?.kind === 'note') out.push('他在' + of + '的回答里选中「' + sig.text + '」来问');
   else if (sig?.kind === 'more') out.push('接着追问选中的「' + sig.text + '」，第 ' + sig.n + ' 次');
@@ -127,6 +127,19 @@ export function mergePoints(old, changes, { known, sigs, times }) {
     points.splice(plain[0].i, 1);
   }
   return { points, lowered };
+}
+
+// 隔几天可以邀请他讲一讲的点：上次讲偏了、没讲完的；或者停在「大概懂」、又反复问过或选中追问过的。
+// 没有这些信号的不邀请：没去复述多半是简单或者不要紧。每个点只邀请一次，由页面照问答里的记录去掉邀请过的
+const INVITE_AFTER_MS = 3 * 24 * 3600 * 1000;
+export function invitesFor(points, now = Date.now()) {
+  const off = (p) => (p.retell === '偏' || p.retell === '没讲完' ? 1 : 0);
+  return list(points)
+    .filter((p) => p.level !== '已掌握' && (off(p) || (p.level === '大概懂' && p.signs?.some((x) => x === '反复问' || x === '选中追问'))))
+    .filter((p) => p.qa?.length && now - (Date.parse(p.at) || now) >= INVITE_AFTER_MS)
+    .sort((a, b) => off(b) - off(a) || String(b.at).localeCompare(String(a.at)))
+    .slice(0, 12)
+    .map((p) => ({ p: p.id, name: p.name, qa: p.qa }));
 }
 
 const list = (points) => (Array.isArray(points) ? points : []).filter((p) => p && one(p.name, 40) && LEVELS.includes(p.level));

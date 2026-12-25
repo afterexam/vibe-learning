@@ -23,7 +23,7 @@ import { SVG_POLICY, createGateMap, fixEscapes, validateAnswer, validateBlocks, 
 import { repairAnswer } from './answer-repair.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, reportFeedback, crumb, inRequest, routeOf, count, head, tail, hostOf, task, taskOutcome, taskDefault, taskAttrs, step, startStep } from './sentry.mjs';
 import { recordFeedback, FEEDBACK_MAX_BODY } from './feedback.mjs';
-import { readReactions, askSignals, signalNote, askedBefore, reactedSince, mergePoints, levelCounts, pointsForDream, pointsForProfile, pointsForTutor } from './mastery.mjs';
+import { readReactions, askSignals, signalNote, askedBefore, reactedSince, mergePoints, levelCounts, pointsForDream, pointsForProfile, pointsForTutor, invitesFor } from './mastery.mjs';
 
 // 报错上报：只在前台跑服务（run）且设了 SENTRY_DSN 时才加载 @sentry/node；没设或没装这个包都照常启动
 if (process.argv[2] === 'run') await initSentry({ here: HERE });
@@ -1198,7 +1198,7 @@ async function doneQAs(dir, opts = {}) {
     if (q.lesson) continue;
     if (!(Array.isArray(q.blocks) && q.blocks.length) && !(typeof q.raw === 'string' && q.raw.trim())) continue;
     const rec = { id: item.id, mtime: item.mtimeMs, at: qaTime(q.at) || item.mtimeMs };
-    if (opts.asks) Object.assign(rec, { q: q.q.slice(0, 200), thread: typeof q.thread === 'string' ? q.thread : '', anchor: q.anchor && typeof q.anchor === 'object' ? { qa: q.anchor.qa, text: String(q.anchor.text ?? '').slice(0, 200) } : null, retell: q.retell && typeof q.retell === 'object' ? { qa: q.retell.qa } : null });
+    if (opts.asks) Object.assign(rec, { q: q.q.slice(0, 200), thread: typeof q.thread === 'string' ? q.thread : '', anchor: q.anchor && typeof q.anchor === 'object' ? { qa: q.anchor.qa, text: String(q.anchor.text ?? '').slice(0, 200) } : null, retell: q.retell && typeof q.retell === 'object' ? { qa: q.retell.qa, name: q.retell.name } : null });
     done.push(rec);
   }
   done.sort((a, b) => a.at - b.at || a.mtime - b.mtime);
@@ -1656,6 +1656,8 @@ function servedTopic(topic, dir = null) {
   if (!topic || typeof topic !== 'object') return topic;
   const { prevDream, ...t } = topic;
   const levels = levelsFor(topic);
+  const invites = invitesFor(topic.dream?.points); // 只有点的 id、名字和依据的问答 id，页面拿它决定要不要邀请他讲一讲
+  if (invites.length) t.invites = invites;
   if (t.dream) t.dream = Object.fromEntries(['at', 'mode', 'qaCount', 'digest'].filter((k) => k in t.dream).map((k) => [k, t.dream[k]]));
   const extra = profileFor(t.dream?.digest?.subject);
   if (extra || levels) t.learner = (typeof t.learner === 'string' && t.learner.trim() ? t.learner.trim() : learner()) + learnerNotes(extra, levels);
@@ -1681,6 +1683,8 @@ async function servedTopicAsync(topic, dir = null) {
     hasCourse ? resolveCaptionsAsync(dir, t) : null,
   ]);
   const levels = levelsFor(topic);
+  const invites = invitesFor(topic.dream?.points); // 只有点的 id、名字和依据的问答 id，页面拿它决定要不要邀请他讲一讲
+  if (invites.length) t.invites = invites;
   if (extra || levels) {
     const baseLearner = hasLearner ? t.learner.trim() : await learnerAsync();
     t.learner = baseLearner + learnerNotes(extra, levels);
