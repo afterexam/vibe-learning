@@ -266,14 +266,14 @@ async function handle(req, res) {
         const to = path.join(ROOT, '_deleted', slug + '-备注', path.relative(data, f));
         fs.mkdirSync(path.dirname(to), { recursive: true });
         fs.renameSync(f, to);
-        markTopicDirty(slug);
+        markTopicDirtyForPath(f);
       }
       return json(res, 200, { ok: true });
     }
     case 'GET col': {
       const col = p.get('col');
       if (!COLS.includes(col)) return json(res, 400, { error: 'col' });
-      return json(res, 200, { docs: listCol(data, col, p.get('orderBy')) });
+      return json(res, 200, { docs: await listColAsync(data, col, p.get('orderBy')) });
     }
     case 'POST add': {
       const col = p.get('col');
@@ -320,20 +320,28 @@ let homeMutationGen = 0;
 let homeInflight = null;
 let homeSnap = null;
 
-function markTopicDirty(slug) {
+function markTopicDirty(slug, { skipColCache = false } = {}) {
   if (!slug || !SLUG.test(slug)) return;
   HOME_DIRTY.add(slug);
-  DREAM_CACHE.delete(path.join(ROOT, slug));
+  const dir = path.join(ROOT, slug);
+  DREAM_CACHE.delete(dir);
   homeMutationGen++;
-  invalidateRevCache(path.join(ROOT, slug));
+  invalidateRevCache(dir);
+  if (!skipColCache) invalidateTopicColCaches(dir);
 }
 function markTopicDirtyForPath(filePath) {
   const rel = path.relative(ROOT, filePath);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return;
   const segs = rel.split(path.sep);
   if (!SLUG.test(segs[0])) return;
-  if (segs[1] === 'topic.json' || (segs[1] === 'data' && segs[2] === 'qa')) markTopicDirty(segs[0]);
-  else if (segs[1] === 'files') invalidateRevCache(path.join(ROOT, segs[0]));
+  if (segs[1] === 'topic.json') {
+    markTopicDirty(segs[0], { skipColCache: true });
+  } else if (segs[1] === 'data' && COLS.includes(segs[2])) {
+    invalidateColCache(path.join(ROOT, segs[0], 'data', segs[2]), segs.length === 4 ? segs[3] : undefined);
+    markTopicDirty(segs[0], { skipColCache: true });
+  } else if (segs[1] === 'files') {
+    invalidateRevCache(path.join(ROOT, segs[0]));
+  }
 }
 async function homeMapLimit(items, limit, fn) {
   const out = new Array(items.length);
@@ -1624,13 +1632,116 @@ function writeJson(f, v) {
   markTopicDirtyForPath(f);
 }
 
-function listCol(data, col, orderBy) {
-  let names = [];
-  try { names = fs.readdirSync(path.join(data, col)); } catch { /* 还没有 */ }
-  const docs = names
-    .filter((n) => n.endsWith('.json'))
-    .map((n) => ({ id: n.slice(0, -5), data: readJson(path.join(data, col, n)) }))
-    .filter((d) => d.data && typeof d.data === 'object');
+// 按集合目录缓存已解析文档（mtimeMs + size 文件指纹），合并并发扫描，代际号防旧快照回填
+const COL_CACHE_MAX_DIRS = 32;
+const COL_CACHE = new Map(); // resolved colDir -> Map<filename, { mtimeMs, size, id, data }>
+const COL_INFLIGHT = new Map(); // resolved colDir -> Promise<{ docs, gen }>
+const COL_GEN = new Map(); // resolved colDir -> number
+
+function invalidateColCache(colDir, fileName) {
+  if (!colDir) return;
+  const key = path.resolve(colDir);
+  if (COL_CACHE.has(key) || COL_INFLIGHT.has(key)) {
+    COL_GEN.set(key, (COL_GEN.get(key) || 0) + 1);
+  }
+  if (fileName) {
+    COL_CACHE.get(key)?.delete(fileName);
+  } else {
+    COL_CACHE.delete(key);
+  }
+}
+
+function invalidateTopicColCaches(dir) {
+  if (!dir) return;
+  for (const col of COLS) invalidateColCache(path.join(dir, 'data', col));
+}
+
+async function scanColDirAsync(colDir, prevEntries) {
+  let names;
+  try {
+    names = await fsp.readdir(colDir);
+  } catch {
+    return { exists: false, entries: null, docs: [] };
+  }
+  const jsonNames = names.filter((n) => n.endsWith('.json'));
+  const items = await homeMapLimit(jsonNames, REV_STAT_CONCURRENCY, async (n) => {
+    const full = path.join(colDir, n);
+    let st;
+    try {
+      st = await fsp.stat(full);
+    } catch {
+      return null;
+    }
+    const prev = prevEntries?.get(n);
+    if (prev && prev.mtimeMs === st.mtimeMs && prev.size === st.size) {
+      return { name: n, entry: prev };
+    }
+    const parsed = await readJsonAsync(full);
+    const valid = !!(parsed && typeof parsed === 'object');
+    return {
+      name: n,
+      entry: {
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        id: n.slice(0, -5),
+        data: valid ? parsed : null,
+      },
+    };
+  });
+  const nextEntries = new Map();
+  const docs = [];
+  for (const item of items) {
+    if (!item) continue;
+    nextEntries.set(item.name, item.entry);
+    if (item.entry.data && typeof item.entry.data === 'object') {
+      docs.push({ id: item.entry.id, data: item.entry.data });
+    }
+  }
+  return { exists: true, entries: nextEntries, docs };
+}
+
+async function loadColSnapshot(colDir) {
+  const key = path.resolve(colDir);
+  const wantGen = COL_GEN.get(key) || 0;
+  const startScan = () => {
+    const startGen = COL_GEN.get(key) || 0;
+    const prevEntries = COL_CACHE.get(key);
+    const p = scanColDirAsync(key, prevEntries)
+      .then(({ exists, entries, docs }) => {
+        if ((COL_GEN.get(key) || 0) === startGen) {
+          if (exists) {
+            COL_CACHE.delete(key);
+            COL_CACHE.set(key, entries);
+            while (COL_CACHE.size > COL_CACHE_MAX_DIRS) {
+              const oldestKey = COL_CACHE.keys().next().value;
+              COL_CACHE.delete(oldestKey);
+            }
+            if (COL_GEN.size > COL_CACHE_MAX_DIRS * 4) {
+              for (const k of COL_GEN.keys()) {
+                if (!COL_CACHE.has(k) && !COL_INFLIGHT.has(k)) COL_GEN.delete(k);
+              }
+            }
+          } else {
+            COL_CACHE.delete(key);
+          }
+        }
+        return { docs, gen: startGen };
+      })
+      .finally(() => {
+        if (COL_INFLIGHT.get(key) === p) COL_INFLIGHT.delete(key);
+      });
+    COL_INFLIGHT.set(key, p);
+    return p;
+  };
+  let res = await (COL_INFLIGHT.get(key) || startScan());
+  if (res.gen < wantGen) {
+    res = await (COL_INFLIGHT.get(key) || startScan());
+  }
+  return res.docs;
+}
+
+async function listColAsync(data, col, orderBy) {
+  const docs = (await loadColSnapshot(path.join(data, col))).map((d) => ({ id: d.id, data: d.data }));
   if (orderBy) docs.sort((a, b) => String(a.data[orderBy] ?? '').localeCompare(String(b.data[orderBy] ?? '')));
   return docs;
 }
@@ -3628,6 +3739,8 @@ export {
   revAsync,
   listFilesAsync,
   invalidateRevCache,
+  listColAsync,
+  invalidateColCache,
   dreamSlugs,
   doneQAs,
   topicDreamGate,
