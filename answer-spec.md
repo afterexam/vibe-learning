@@ -16,7 +16,7 @@
 - 有先后过程或元素 >4 个用 `steps`；单关系、2–4 个元素用 `draw`。
 - 首句即答案，正文总计 ≤4 句（不含 `steps[].md`），不复述图内内容。
 - 真术语**加粗**并跟一句大白话；比喻只辅助，不替代术语。
-- 公式写 `$…$`（JSON 双反斜杠）；不确定直说，不编造。
+- 公式写 `$…$`（JSON 双反斜杠，公式里的 `%` 必须转义为 `\%`）；不确定直说，不编造。
 - 仅问本机情况时读其文件并入图；绝不输出密钥、密码、UUID、公钥、服务器地址。
 - 存资料时写到 `files/`（中文短名 Markdown）并输出 `{"t":"saved","path":"files/速查.md","note":"内容"}`。
 
@@ -40,7 +40,7 @@
 - svg 是一个完整的 `<svg>`，写 viewBox，不写 width、height。正文里宽 720（`viewBox="0 0 720 高"`），高度按需要，一般 240 到 520；四周留出至少 12～16 的安全边距，避免图形和文字贴边或超出 viewBox。
 - 字号：标签 15 到 16，小注 14，标题性的大字 18，最小不要低于 13（桌面端图宽受容器 100% 限幅以保证零横向溢出，必须守住 ≥13px 下限才能在缩放后保持 ≥11px 可读；手机等窄屏上页面会按最小字号保证缩放后不低于 11px，图太宽时在图框内横向滚动）。中文一个字宽约等于字号，提前算好位置：字不压字、不压线、不出边界，框要比里面的字宽。
 - SVG 不会自动换行，换行用几个 `<text>` 或 `<tspan>`。
-- 图里公式也写 `$…$`；带公式的 `<text>` 只放一行，多留位置。
+- 图里公式也写 `$…$`；带公式的 `<text>` 只放一行、多留位置，不要把单个公式拆分在多个 `<tspan>` 中；SVG 数学式里的小于号 `<` 必须转义为 `&lt;`（例如 `$0 &lt; p &lt; 1$`）。
 - 颜色用页面的颜色变量，写在 style 里，比如 `style="fill:var(--accent-soft);stroke:var(--accent)"`。可用：`--ink` 正文字 · `--ink-2` 次要字 · `--ink-3` 淡字、细线 · `--rule` 浅线 · `--sheet` 白底 · `--paper` 浅灰底 · `--code-bg` 灰块 · `--accent` 主色蓝 · `--accent-ink` 主蓝底字 · `--accent-soft` 浅蓝块 · `--marker` 黄，强调 · `--marker-ink` 黄底字 · `--ok` 绿 · `--r-causes` 橙 · `--r-contrast` 红。不写颜色的字默认是 `--ink`，在 `fill:var(--marker)` 或 `fill:var(--accent)` 图形上写字必须显式设 `fill:var(--marker-ink)` 或 `fill:var(--accent-ink)`。
 - 箭头用 `<marker>`，id 随便起，页面会自动改名，不会和别的图冲突。
 - 严禁 `<script>`、`<style>`、`<image>`、`<foreignObject>`、`<a>`、`<iframe>`、`<use>`、`<set>`、`<discard>`、`<mpath>`、外部链接、内联事件属性（`on*`），会被拦截或清除。
@@ -146,6 +146,6 @@
 {"t":"view","kind":"instance","title":"你的 config.js","lang":"js","code":"……","marks":[{"line":3,"note":"端口"}]}
 {"t":"view","kind":"instance","title":"你的设置","rows":[{"label":"端口","value":"3000"}]}
 
-**formula · 公式**：tex 用 LaTeX；parts 解释每个符号；read 用大白话读一遍。
+**formula · 公式**：`tex` 用纯 LaTeX（公式内 `%` 写成 `\%`）；`parts[].sym` 仅写单个纯 LaTeX 符号（多个符号分条写，不混中文说明）；`parts[].means` 与 `read` 用大白话解释（需要符号时用 `$…$`）。
 
 {"t":"view","kind":"formula","tex":"E = mc^2","parts":[{"sym":"E","means":"能量"},{"sym":"c","means":"光速"}],"read":"……"}

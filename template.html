@@ -681,6 +681,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 <script src="/_vendor/marked.min.js"></script>
 <script src="/_vendor/purify.min.js"></script>
 <script src="/_vendor/katex/katex.min.js"></script>
+<script src="/_vendor/vl-math.js"></script>
 <script src="/_vendor/vl-svg.js"></script>
 <script src="/_vendor/vl-overlay.js"></script>
 <script src="/_vendor/vl-custom-api.js"></script>
@@ -784,7 +785,6 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     } catch { /* fallback below */ }
     return VLS ? VLS.DEFAULT_SVG_POLICY : {};
   })();
-  if (VLS) VLS.init({ policy: SVG_POLICY });
   const reportedSvgStrips = new Set();
   function reportSvgStrip(payload) {
     try {
@@ -802,6 +802,24 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       }).catch(() => {});
     } catch { /* 静态导出或离线模式下静默容错 */ }
   }
+  const reportedMathErrors = new Set();
+  function reportMathError(payload) {
+    try {
+      if (!/^https?:$/.test(location.protocol)) return;
+      const sig = JSON.stringify([payload.context, payload.error, payload.tex]);
+      if (reportedMathErrors.has(sig)) return;
+      if (reportedMathErrors.size > 200) reportedMathErrors.clear();
+      reportedMathErrors.add(sig);
+      fetch('api/telemetry', {
+        method: 'POST',
+        cache: 'no-store',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, event: 'katex_error' }),
+      }).catch(() => {});
+    } catch { /* 静态导出或离线模式下静默容错 */ }
+  }
+  if (VLS) VLS.init({ policy: SVG_POLICY, onMathError: reportMathError });
   if (window.DOMPurify) {
     DOMPurify.addHook('afterSanitizeAttributes', (el) => {
       if (el.tagName === 'A' && /^https?:/i.test(el.getAttribute('href') || '')) { el.setAttribute('target', '_blank'); el.setAttribute('rel', 'noopener'); }
@@ -1020,9 +1038,16 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       return '<div class="dw">' + svg + '</div>';
     },
     formula(v) {
-      // 每一块的符号是 TeX（\operatorname、\Sigma…），照公式排出来；解释里带 $..$ 的也排
-      const symHTML = (t) => { const h = renderKatex(t, { stripDelims: true }); return h != null ? h : esc(t); };
-      const tex = renderKatex(v.tex, { displayMode: true, stripDelims: true }) ?? ('<code>' + esc(v.tex) + '</code>');
+      // 每一块的符号是 TeX（\operatorname、\Sigma…），照公式排出来；若含多符号（如 "$x$, $y$"）或中英混排（如 "权重 $w_i$"）则走 mathText
+      const isMixed = (t) => (VLS && typeof VLS.isMixedOrMultiMath === 'function' ? VLS.isMixedOrMultiMath(t) : false);
+      const symHTML = (t) => {
+        if (isMixed(t)) return mathText(t);
+        const h = renderKatex(t, { stripDelims: true, context: 'formula.sym' });
+        return h != null ? h : ('<code class="math-fallback">' + esc(t) + '</code>');
+      };
+      const tex = isMixed(v.tex)
+        ? mathText(v.tex)
+        : (renderKatex(v.tex, { displayMode: true, stripDelims: true, context: 'formula.tex' }) ?? ('<code class="math-fallback">' + esc(v.tex) + '</code>'));
       const parts = objArr(v.parts);
       return '<div class="fm">' + tex + '</div>' +
         (parts.length ? '<dl class="fm-parts">' + parts.map((p) => '<div><dt>' + symHTML(p.sym) + '</dt><dd>' + mathText(p.means) + '</dd></div>').join('') + '</dl>' : '') +
@@ -1090,7 +1115,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     // 折叠块：老师原话（raw）、自测题（quiz，标题是题目，点开是答案）
     if (b.t === 'fold') {
-      return '<details class="fold' + (b.kind ? ' fold-' + esc(b.kind) : '') + '"' + (key ? ' data-fold="' + esc(key) + '"' + (S.open.has(key) ? ' open' : '') : '') + '><summary>' + esc(b.title) + '</summary><div class="md">' + md(b.md) + '</div></details>';
+      return '<details class="fold' + (b.kind ? ' fold-' + esc(b.kind) : '') + '"' + (key ? ' data-fold="' + esc(key) + '"' + (S.open.has(key) ? ' open' : '') : '') + '><summary>' + mathText(b.title) + '</summary><div class="md">' + md(b.md) + '</div></details>';
     }
     if (b.t === 'saved') {
       const name = String(b.path).replace(/^\.?\/?files\//, '');
@@ -1100,26 +1125,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
 
   // ---------- 解析 Claude 的输出：一行一个 JSON ----------
-  // 模型常把 LaTeX 在 JSON 里只写一个反斜杠：\varphi、\mu 这种是非法转义，整行解析失败；
-  // \frac、\theta、\nu 这种不报错，却被读成换页、制表、换行，公式悄悄坏掉。解析前把这两种补成两个反斜杠
-  const LATEX_BFNRT = /^(?:frac|dfrac|tfrac|beta|bar|binom|big|Big|bigg|Bigg|boldsymbol|bf|bmod|bullet|theta|tau|times|text|textbf|textit|tilde|to|top|triangle|nu|neq|ne|nabla|not|notin|newline|rho|right|rangle|rm|rfloor|rceil|forall|flat|frown)(?![a-zA-Z])/;
-  function fixEscapes(s) {
-    if (s.indexOf('\\') < 0) return s;
-    let o = '';
-    let inStr = false;
-    for (let i = 0; i < s.length; i++) {
-      const c = s[i];
-      if (!inStr) { if (c === '"') inStr = true; o += c; continue; }
-      if (c === '"') { inStr = false; o += c; continue; }
-      if (c !== '\\') { o += c; continue; }
-      const n = s[i + 1];
-      if (n === '\\' || n === '"' || n === '/') { o += c + n; i++; continue; }
-      if (n === 'u' && /^[0-9a-fA-F]{4}$/.test(s.slice(i + 2, i + 6))) { o += c; continue; }
-      if (n && 'bfnrt'.includes(n) && !LATEX_BFNRT.test(s.slice(i + 1))) { o += c; continue; }
-      o += '\\\\';
-    }
-    return o;
-  }
+  // 复用前后端共享的 vendor/vl-math.js（window.VLMath.fixEscapes），与服务端 visual-validator.mjs 保持单一来源
+  const fixEscapes = (s) => (window.VLMath && typeof window.VLMath.fixEscapes === 'function' ? window.VLMath.fixEscapes(s) : String(s == null ? '' : s));
   function parseLoose(s) {
     try { return JSON.parse(fixEscapes(s)); } catch { return JSON.parse(s); }
   }
