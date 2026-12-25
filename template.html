@@ -3,6 +3,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="stylesheet" href="/_vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/_vendor/vl-theme.css">
+<link rel="stylesheet" href="/_vendor/vl-svg.css">
 <style>
 /* 学习页：一问一答。学习者问，Claude 答，每个回答配一张图。别的都不要。 */
 :root {
@@ -239,7 +240,7 @@ tspan.cm.on { fill: var(--accent); }
 .card-quote { border-left: 3px solid var(--marker); padding-left: 8px; color: var(--ink-3); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .card-body { max-height: 240px; overflow: hidden; }
 .card-body.clip { -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
-.card.on .card-body { max-height: none; -webkit-mask-image: none; mask-image: none; }
+.card.on .card-body { max-height: none; overflow: visible; -webkit-mask-image: none; mask-image: none; }
 .card:not(.on) .dw { overflow-x: hidden; }
 .card:not(.on) .dw > svg { width: auto; max-width: 100%; max-height: 140px; min-width: 0 !important; }
 .cq { font-weight: 650; margin: 8px 0 4px; overflow-wrap: anywhere; }
@@ -283,19 +284,17 @@ tspan.cm.on { fill: var(--accent); }
 @media (hover: none) { .rt, .keep, .undo { opacity: 1; } }
 /* 回答下面的赞 / 踩：小、淡，不抢回答的眼；点过的亮起来。点完可以顺手写一句原因（可选） */
 .fb { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 6px 0 0 6px; }
-.fb-b { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ink-3); opacity: .6; cursor: pointer; transition: opacity .12s, color .12s, background-color .12s; }
+.fb-b { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ink-3); cursor: pointer; transition: color .12s, background-color .12s; }
 .fb-b svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.qa:hover .fb-b, .card .fb-b, .fb-b:hover, .fb-b:focus-visible { opacity: 1; }
 .fb-b:hover { color: var(--accent); }
-.fb-b[aria-pressed="true"] { opacity: 1; color: var(--accent); background: var(--accent-soft); }
+.fb-b[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
 .fb-b[aria-pressed="true"] svg { fill: color-mix(in srgb, var(--accent) 22%, transparent); }
 .fb-r { display: inline-flex; align-items: center; gap: 2px; flex: 1 1 180px; max-width: 360px; margin: 0 0 0 6px; }
 .fb-in { flex: 1; min-width: 0; height: 26px; padding: 2px 8px; border: 1px solid var(--rule-ui); border-radius: 6px; background: var(--paper); color: var(--ink); font: inherit; font-size: 13px; }
 .fb-in::placeholder { color: var(--ink-3); }
-.fb-in:focus { outline: none; border-color: var(--accent); }
+.fb-in:focus { border-color: var(--accent); }
 .card .fb { margin: 2px 0 0; }
 .card:not(.on) .fb-r { display: none; }
-@media (hover: none) { .fb-b { opacity: 1; } }
 .rt-head { margin: 0 0 28px; }
 .rt-title { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font: 700 22px/1.35 var(--f-display); overflow-wrap: anywhere; }
 .rt-title svg { flex: none; width: 20px; height: 20px; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -368,14 +367,7 @@ tspan.cm.on { fill: var(--accent); }
 .v-bottom { margin: 0; font-size: 14px; color: var(--ink-2); }
 small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5; font-weight: 400; }
 
-/* draw：Claude 自己画的图（SVG）。颜色、字体从页面继承，图里写 style="fill:var(--accent)" 这样的颜色变量 */
-.dw { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
-.dw > svg foreignObject.vlm-fo { overflow: visible; pointer-events: none; }
-.dw > svg .vlm-box { display: flex; align-items: center; white-space: nowrap; overflow: visible; }
-.dw > svg .vlm .katex { font-size: 1.08em; }
-.dw > svg .vlm { flex: 0 0 auto; pointer-events: auto; line-height: normal; display: inline-block; vertical-align: baseline; }
-/* 只管画的那张图：KaTeX 根号自带的小 svg 不能被撑成整宽 */
-.dw > svg { display: block; width: 100%; height: auto; margin: 0 auto; overflow: hidden; color: var(--ink); fill: var(--ink); font-family: var(--f-body); font-size: 14px; }
+/* draw：共享 SVG 与公式容器样式由 vendor/vl-svg.css 提供，此处仅保留学习页侧栏卡片缩放手势 */
 .card .dw { cursor: zoom-in; }
 
 /* tree：组成 */
@@ -570,99 +562,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 /* 一张图分几页亮出来：说明叠在第一格，图在第二格只有一张，图里标着 data-step / data-anim 的东西翻到那一页才按动效出来，藏起时平滑淡出 */
 .st.layer .st-pic { grid-area: 2 / 1; }
 .st.layer .st-bar { grid-area: 3 / 1; }
-.st-pic [data-step],
-.st-pic [data-anim],
-.st-pic [data-motion],
-.st-pic [data-focus],
-.dw [data-anim],
-.dw [data-motion] {
-  transition: opacity var(--st-dur, .38s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
-              translate var(--st-dur, .38s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
-              scale var(--st-dur, .38s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
-              rotate var(--st-dur, .38s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
-              filter .28s ease,
-              visibility 0s linear 0s;
-}
-.st-pic [data-anim],
-.st-pic [data-motion],
-.dw [data-anim],
-.dw [data-motion] {
-  transform-box: fill-box;
-  transform-origin: center;
-  will-change: translate, scale, rotate, opacity;
-}
-.st-pic .st-draw,
-.dw .st-draw {
-  stroke-dasharray: var(--st-len);
-  stroke-dashoffset: 0;
-  transition: opacity var(--st-dur, .55s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
-              stroke-dashoffset var(--st-dur, .55s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
-              visibility 0s linear 0s;
-}
+/* 声明式动效基础规则（@keyframes st-pulse、[data-anim]、[data-motion]、.st-draw、.st-off）由 vendor/vl-svg.css 提供 */
 .st-pic .st-dim:not(.st-off):not([opacity]) { opacity: .72; }
 .st-pic .st-focus { filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 45%, transparent)); }
-@keyframes st-pulse {
-  0%, 100% { scale: 1; }
-  50% { scale: 1.06; }
-}
-.st-pic .st-pulse-on:not(.st-off),
-.dw .st-pulse-on:not(.st-off) { animation: st-pulse var(--st-dur, 1.4s) ease-in-out var(--st-delay, 0s) 2; }
-.st-pic .st-off,
-.dw .st-off {
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transition: opacity var(--st-exit, .24s) ease,
-              translate var(--st-exit, .24s) ease,
-              scale var(--st-exit, .24s) ease,
-              rotate var(--st-exit, .24s) ease,
-              visibility 0s linear var(--st-exit, .24s);
-}
-.st-pic .st-draw.st-off,
-.st-pic .st-off .st-draw,
-.st-pic .st-draw.st-replay-reset,
-.st-pic .st-replay-reset .st-draw,
-.dw .st-draw.st-off,
-.dw .st-off .st-draw,
-.dw .st-draw.st-replay-reset,
-.dw .st-replay-reset .st-draw {
-  stroke-dashoffset: var(--st-len);
-  transition: opacity var(--st-exit, .22s) ease,
-              stroke-dashoffset var(--st-exit, .22s) ease,
-              visibility 0s linear var(--st-exit, .22s);
-}
-.st-pic [data-anim="slide"].st-off,
-.st-pic [data-motion="slide"].st-off,
-.st-pic [data-anim="slide"].st-replay-reset,
-.st-pic [data-motion="slide"].st-replay-reset,
-.dw [data-anim="slide"].st-off,
-.dw [data-motion="slide"].st-off,
-.dw [data-anim="slide"].st-replay-reset,
-.dw [data-motion="slide"].st-replay-reset {
-  translate: var(--st-dx, 0px) var(--st-dy, 18px);
-}
-.st-pic [data-anim="scale"].st-off,
-.st-pic [data-motion="scale"].st-off,
-.st-pic [data-anim="scale"].st-replay-reset,
-.st-pic [data-motion="scale"].st-replay-reset,
-.dw [data-anim="scale"].st-off,
-.dw [data-motion="scale"].st-off,
-.dw [data-anim="scale"].st-replay-reset,
-.dw [data-motion="scale"].st-replay-reset {
-  scale: var(--st-scale, .84);
-}
-.st-pic [data-anim="rotate"].st-off,
-.st-pic [data-motion="rotate"].st-off,
-.st-pic [data-anim="rotate"].st-replay-reset,
-.st-pic [data-motion="rotate"].st-replay-reset,
-.dw [data-anim="rotate"].st-off,
-.dw [data-motion="rotate"].st-off,
-.dw [data-anim="rotate"].st-replay-reset,
-.dw [data-motion="rotate"].st-replay-reset {
-  rotate: var(--st-rot, -12deg);
-}
-.st-pic .st-replay-reset,
-.dw .st-replay-reset,
 .st-frame.st-replay-reset {
   opacity: 0 !important;
   transition: none !important;
@@ -772,6 +674,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 <script src="/_vendor/marked.min.js"></script>
 <script src="/_vendor/purify.min.js"></script>
 <script src="/_vendor/katex/katex.min.js"></script>
+<script src="/_vendor/vl-svg.js"></script>
 <script src="/_vendor/vl-overlay.js"></script>
 <script src="/_vendor/vl-custom-api.js"></script>
 <script src="/_vendor/vl-a11y.js"></script>
@@ -862,55 +765,17 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     network_agy: '连不上 Antigravity。先看看终端里的 agy 能不能用；上网要开代理的话，打开代理再问一次。',
   };
 
-  const SVG_NS = 'http://www.w3.org/2000/svg';
-  const XHTML_NS = 'http://www.w3.org/1999/xhtml';
+  const VLS = window.VLSvg;
+  const SVG_NS = (VLS && VLS.SVG_NS) || 'http://www.w3.org/2000/svg';
+  const shapeRect = (el) => (VLS ? VLS.shapeRect(el) : el.getBoundingClientRect());
   const SVG_POLICY = (() => {
     try {
       const el = $('svg-policy-data');
       if (el && el.textContent && el.textContent.trim().startsWith('{')) return JSON.parse(el.textContent);
     } catch { /* fallback below */ }
-    return {
-      forbidTags: ['style', 'image', 'foreignObject', 'a', 'script', 'iframe', 'use', 'set', 'discard', 'mpath', 'animateMotion', 'animateColor'],
-      smilTags: ['animate', 'animateTransform'],
-      addTags: ['animate'],
-      smilAttrs: ['attributeName', 'type', 'from', 'to', 'values', 'dur', 'begin', 'repeatCount', 'keyTimes', 'calcMode', 'fill'],
-      addAttrs: ['from', 'to', 'calcMode'],
-      allowedAttributeNames: ['opacity', 'fill-opacity', 'stroke-opacity', 'transform', 'stroke-dashoffset', 'stroke-width', 'cx', 'cy', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'r', 'rx', 'ry', 'width', 'height', 'fill', 'stroke', 'd', 'points'],
-      allowedTransformTypes: ['translate', 'scale', 'rotate', 'skewX', 'skewY'],
-      allowedSmilFills: ['freeze', 'remove'],
-      allowedCalcModes: ['discrete', 'linear', 'paced', 'spline'],
-      allowedDataAnims: ['draw', 'slide', 'scale', 'rotate', 'pulse'],
-      maxSmilNodes: 20,
-      minSmilDurMs: 200,
-    };
+    return VLS ? VLS.DEFAULT_SVG_POLICY : {};
   })();
-  const SMIL_TAG_SET = new Set((SVG_POLICY.smilTags || []).map((t) => t.toLowerCase()));
-  const SMIL_ATTR_SET = new Set((SVG_POLICY.smilAttrs || []).map((a) => a.toLowerCase()));
-  const ALLOWED_SMIL_ATTR_NAME_SET = new Set((SVG_POLICY.allowedAttributeNames || []).map((a) => a.toLowerCase()));
-  const ALLOWED_TRANSFORM_TYPE_SET = new Set((SVG_POLICY.allowedTransformTypes || []).map((t) => t.toLowerCase()));
-  const ALLOWED_SMIL_FILL_SET = new Set((SVG_POLICY.allowedSmilFills || []).map((f) => f.toLowerCase()));
-  const ALLOWED_CALC_MODE_SET = new Set((SVG_POLICY.allowedCalcModes || []).map((c) => c.toLowerCase()));
-  const ALLOWED_DATA_ANIM_SET = new Set((SVG_POLICY.allowedDataAnims || []).map((a) => a.toLowerCase()));
-  const SAFE_SMIL_BEGIN_RE = /^(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?)(?:\s*;\s*(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?))*$/i;
-  function parseSmilDurMs(raw) {
-    const s = String(raw == null ? '' : raw).trim().toLowerCase();
-    if (!s) return null;
-    if (s === 'indefinite') return Infinity;
-    const m = /^(\d+(?:\.\d+)?|\.\d+)\s*(ms|s|min|h)?$/.exec(s);
-    if (m) {
-      const n = parseFloat(m[1]);
-      if (!Number.isFinite(n) || n <= 0) return null;
-      const u = m[2] || 's';
-      return u === 'ms' ? n : u === 's' ? n * 1000 : u === 'min' ? n * 60000 : n * 3600000;
-    }
-    const clk = /^(?:(\d+):)?(\d{1,2}):(\d{1,2}(?:\.\d+)?)$/.exec(s);
-    if (clk) {
-      const ms = ((clk[1] ? Number(clk[1]) : 0) * 3600 + Number(clk[2]) * 60 + Number(clk[3])) * 1000;
-      return Number.isFinite(ms) && ms > 0 ? ms : null;
-    }
-    return null;
-  }
-  const svgSanitizeState = { smilCount: 0, extraRemoved: [] };
+  if (VLS) VLS.init({ policy: SVG_POLICY });
   const reportedSvgStrips = new Set();
   function reportSvgStrip(payload) {
     try {
@@ -931,42 +796,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   if (window.DOMPurify) {
     DOMPurify.addHook('afterSanitizeAttributes', (el) => {
       if (el.tagName === 'A' && /^https?:/i.test(el.getAttribute('href') || '')) { el.setAttribute('target', '_blank'); el.setAttribute('rel', 'noopener'); }
-      if (el.namespaceURI === SVG_NS && SMIL_TAG_SET.has(el.tagName.toLowerCase())) {
-        const attrName = (el.getAttribute('attributeName') || '').trim().toLowerCase();
-        if (!attrName || !ALLOWED_SMIL_ATTR_NAME_SET.has(attrName) || ++svgSanitizeState.smilCount > (SVG_POLICY.maxSmilNodes || 20)) {
-          svgSanitizeState.extraRemoved.push({ tag: el.tagName });
-          el.remove();
-        }
-      }
-    });
-    // 与服务端 visual-validator.mjs 共享同一 SVG 安全契约：限制非 # 链接、外部 url()、非法 data-anim 与受控 SMIL 属性
-    DOMPurify.addHook('uponSanitizeAttribute', (node, data) => {
-      if (node.namespaceURI !== SVG_NS) return;
-      const attrLower = String(data.attrName || '').toLowerCase();
-      const v = String(data.attrValue || '').trim();
-      if ((attrLower === 'href' || attrLower === 'xlink:href') && !v.startsWith('#')) { data.keepAttr = false; return; }
-      if (/url\(\s*['"]?(?!#)/i.test(v) || /\bjavascript\s*:/i.test(v)) { data.keepAttr = false; return; }
-      if ((attrLower === 'data-anim' || attrLower === 'data-motion') && (!v || !ALLOWED_DATA_ANIM_SET.has(v.toLowerCase()))) { data.keepAttr = false; return; }
-      const tagLower = String(node.tagName || '').toLowerCase();
-      if (SMIL_TAG_SET.has(tagLower)) {
-        if (!SMIL_ATTR_SET.has(attrLower)) { data.keepAttr = false; return; }
-        const vl = v.toLowerCase();
-        if (attrLower === 'attributename' && !ALLOWED_SMIL_ATTR_NAME_SET.has(vl)) { data.keepAttr = false; return; }
-        if (attrLower === 'type' && tagLower === 'animatetransform' && !ALLOWED_TRANSFORM_TYPE_SET.has(vl)) { data.keepAttr = false; return; }
-        if (attrLower === 'dur') {
-          const ms = parseSmilDurMs(v);
-          if (ms == null || ms < (SVG_POLICY.minSmilDurMs || 200)) { data.keepAttr = false; return; }
-        }
-        if (attrLower === 'begin' && v && !SAFE_SMIL_BEGIN_RE.test(v)) { data.keepAttr = false; return; }
-        if (attrLower === 'fill' && v && !ALLOWED_SMIL_FILL_SET.has(vl)) { data.keepAttr = false; return; }
-        if (attrLower === 'calcmode' && v && !ALLOWED_CALC_MODE_SET.has(vl)) { data.keepAttr = false; return; }
-      }
     });
   }
   // 普通文字里的数学公式：$$..$$、\\[..\\]（独占一行），$..$、\\(..\\)（行内）。先抠出来换成占位符，
   // 免得 marked 吃掉反斜杠，排完版再换成 KaTeX 的结果（KaTeX 自己转义，不经 DOMPurify）
-  // 模型在 JSON 里把 \\frac 写成了 \frac，读出来成了换页符 + rac：公式里这几个控制字符换回反斜杠加字母
-  const texFix = (t) => String(t).replace(/[\f\t\b\r\v]/g, (c) => ({ '\f': '\\f', '\t': '\\t', '\b': '\\b', '\r': '\\r', '\v': '\\v' })[c]);
+  const texFix = (t) => (VLS ? VLS.texFix(t) : String(t));
+  const inlineMathHTML = (t) => (VLS ? VLS.inlineMathHTML(t) : esc(t));
   function mathOut(text) {
     const box = [];
     if (!window.katex) return { text, box };
@@ -1165,57 +1000,25 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const ctl = '<span class="st-ctl"><button type="button" class="btn sm st-play" data-stplay aria-label="播放" aria-pressed="false" title="自动播放"' + (multi ? '' : ' disabled') + '>▶ 播放</button><button type="button" class="btn sm st-replay" data-streplay aria-label="重播" title="重播这一步">↻ 重播</button></span>';
       return '<div class="st' + (layer ? ' layer' : '') + (says ? ' says' : '') + '">' + frames + (layer ? '<div class="st-pic">' + RENDER.draw(v) + '</div>' : '') + '<div class="st-bar"><button type="button" class="btn sm" data-stmove="-1" disabled>上一步</button>' + ctl + '<span class="st-dots">' + dots + '</span><button type="button" class="btn sm" data-stmove="1"' + (multi ? '' : ' disabled') + '>下一步</button></div></div>';
     },
-    // 自己画的图：去掉开头的 BOM、XML 声明、DOCTYPE 和注释，按统一 SVG_POLICY 清理脚本和外部资源，并检测上报 DOMPurify.removed
+    // 自己画的图：经共享 vendor/vl-svg.js 剥离前导头、按 SVG_POLICY 净化，并保留学习页剥离遥测
     draw(v) {
+      if (!VLS) return '';
       const raw = String(v.svg || '');
-      if (!raw.trim()) return '';
-      if (!window.DOMPurify) return '';
-      const src = stripSvgProlog(raw);
-      if (!/^<svg[\s>]/i.test(src)) {
-        console.warn('SVG 格式不对，已跳过', raw.slice(0, 120));
-        return '';
-      }
-      svgSanitizeState.smilCount = 0;
-      svgSanitizeState.extraRemoved = [];
-      const svg = DOMPurify.sanitize(src, {
-        USE_PROFILES: { svg: true, svgFilters: true },
-        ADD_TAGS: SVG_POLICY.addTags,
-        ADD_ATTR: SVG_POLICY.addAttrs,
-        FORBID_TAGS: SVG_POLICY.forbidTags,
+      const svg = VLS.sanitizeSvg(raw, {
+        onInvalid: (text) => console.warn('SVG 格式不对，已跳过', text.slice(0, 120)),
+        onEmpty: (text) => console.warn('SVG 清理后为空，已跳过', text.slice(0, 120)),
+        onStrip: ({ removedCount, removedTags, removedAttrs }) => {
+          console.warn('SVG 净化剥离了不合规内容:', { count: removedCount, removedTags, removedAttrs, title: v.title || '' });
+          reportSvgStrip({
+            viewKind: v.kind || 'draw',
+            title: v.title || '',
+            removedCount,
+            removedTags,
+            removedAttrs,
+          });
+        },
       });
-      const removedRaw = Array.isArray(DOMPurify.removed) ? DOMPurify.removed : [];
-      const removedTags = [];
-      const removedAttrs = [];
-      for (const item of removedRaw) {
-        if (item && item.element) {
-          // DOMPurify 在纯 SVG profile 下会把内部临时 XHTML <body> 包装节点记入 removed，需过滤
-          if (item.element.tagName === 'BODY' && item.element.namespaceURI === XHTML_NS) continue;
-          removedTags.push(String(item.element.tagName || '').toLowerCase());
-        } else if (item && item.attribute) {
-          const fromTag = item.from && item.from.tagName ? String(item.from.tagName).toLowerCase() + '@' : '';
-          removedAttrs.push(fromTag + String(item.attribute.name || '').toLowerCase());
-        }
-      }
-      for (const ex of svgSanitizeState.extraRemoved) {
-        if (ex && ex.tag) removedTags.push(String(ex.tag).toLowerCase());
-      }
-      const removedCount = removedTags.length + removedAttrs.length;
-      if (removedCount > 0) {
-        const uniqTags = [...new Set(removedTags)];
-        const uniqAttrs = [...new Set(removedAttrs)];
-        console.warn('SVG 净化剥离了不合规内容:', { count: removedCount, removedTags: uniqTags, removedAttrs: uniqAttrs, title: v.title || '' });
-        reportSvgStrip({
-          viewKind: v.kind || 'draw',
-          title: v.title || '',
-          removedCount,
-          removedTags: uniqTags,
-          removedAttrs: uniqAttrs,
-        });
-      }
-      if (!svg.trim()) {
-        console.warn('SVG 清理后为空，已跳过', raw.slice(0, 120));
-        return '';
-      }
+      if (!svg) return '';
       return '<div class="dw">' + svg + '</div>';
     },
     formula(v) {
@@ -1240,457 +1043,23 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     return '<figure class="view-fig v-' + esc(v.kind) + '" aria-label="' + esc(v.alt || KINDS[v.kind]) + '">' + (v.title ? '<figcaption class="vt">' + esc(v.title) + '</figcaption>' : '') + inner + '</figure>';
   }
-  // 图里的字带 $..$ 公式的：SVG 的 <text> 放不下 KaTeX，换成同位置的 <foreignObject>，里面是排好的公式。
-  // 不量宽度：外框画得很宽，按 text-anchor 左对齐、居中或右对齐，字照原来的锚点落；外框不接鼠标，只有字接。
-  // 只出 HTML（不带 MathML），选中、备注取到的字就是看到的字。标记、data-step、data-say、class 都搬过去
-  const SVG_MATH = /(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\d)/;
-  function inlineMathHTML(t) {
-    let out = '';
-    let last = 0;
-    const re = new RegExp(SVG_MATH.source, 'g');
-    for (let m; (m = re.exec(t));) {
-      const s0 = m.index + m[1].length;
-      let h;
-      try { h = katex.renderToString(texFix(m[2]).trim(), { throwOnError: false, output: 'html' }); } catch { continue; }
-      out += esc(t.slice(last, s0)) + h;
-      last = s0 + m[0].length - m[1].length;
-    }
-    return out + esc(t.slice(last));
-  }
-  function stripSvgProlog(src) {
-    let s = String(src || '').replace(/^\uFEFF/, '');
-    for (;;) {
-      const next = s.replace(/^\s*(?:<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!DOCTYPE(?:\s+[^[>]*\[[\s\S]*?\]|[^>]*)>)\s*/i, '');
-      if (next === s) break;
-      s = next;
-    }
-    return s.trim();
-  }
-  function parseSvgLen(val, fs) {
-    if (val == null || val === '') return 0;
-    const s = String(val).trim();
-    const n = parseFloat(s);
-    if (!Number.isFinite(n)) return 0;
-    if (/em$/i.test(s) && !/rem$/i.test(s)) return n * fs;
-    if (/rem$/i.test(s)) return n * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
-    return n;
-  }
-  function extractFillExpr(node) {
-    if (!node) return '';
-    const inline = node.style && node.style.getPropertyValue('fill');
-    if (inline && inline.trim() && inline.trim().toLowerCase() !== 'inherit') return inline.trim();
-    const attr = node.getAttribute && node.getAttribute('fill');
-    if (attr && attr.trim() && attr.trim().toLowerCase() !== 'inherit') return attr.trim();
-    return '';
-  }
-  function findRuleFill(node) {
-    let matched = '';
-    const visitRules = (rules) => {
-      for (const rule of rules) {
-        if (rule.type === 1) {
-          const v = rule.style && rule.style.getPropertyValue('fill');
-          if (!v || !v.trim() || v.trim().toLowerCase() === 'inherit') continue;
-          try { if (node.matches(rule.selectorText)) matched = v.trim(); } catch { /* 忽略不支持的选择器 */ }
-        } else if (rule.type === 4 && rule.cssRules) {
-          try {
-            if (!rule.conditionText || (window.matchMedia && window.matchMedia(rule.conditionText).matches)) visitRules(rule.cssRules);
-          } catch { /* 忽略 */ }
-        }
-      }
-    };
-    for (const sheet of document.styleSheets) {
-      try { if (sheet.cssRules) visitRules(sheet.cssRules); } catch { /* 跨域样式表 */ }
-    }
-    return matched;
-  }
-  function extractSvgMathColor(el, parentText, svg, cs) {
-    const normalize = (v) => {
-      if (!v) return '';
-      const s = v.trim();
-      if (!s || /^none$/i.test(s) || /^url\s*\(/i.test(s)) return 'inherit';
-      return s;
-    };
-    // 沿 tspan -> text -> SVG 祖先 <g> 链优先读取显式 style.fill / fill 属性及匹配 CSS 规则，保留 var(...) 与 currentColor
-    for (let cur = el; cur && cur !== svg; cur = cur.parentElement) {
-      const explicit = extractFillExpr(cur);
-      if (explicit) return normalize(explicit);
-      const ruled = findRuleFill(cur);
-      if (ruled) return normalize(ruled);
-    }
-    const svgExplicit = extractFillExpr(svg);
-    if (svgExplicit) return normalize(svgExplicit);
-    // 未显式覆写填充色时默认跟随 .dw > svg 的 color: var(--ink) 实时继承链
-    const svgFill = svg ? getComputedStyle(svg).fill : '';
-    if (cs.fill && cs.fill !== svgFill && cs.fill !== 'none' && !/^url/i.test(cs.fill)) return cs.fill;
-    return 'inherit';
-  }
-  const VLM_PAD_X = 2;
-  const VLM_PAD_Y = 2;
-  function calcMathFOTop(y, boxH, fs, base) {
-    if (/middle|central/.test(base)) return y - boxH / 2;
-    if (/hanging|text-before-edge/.test(base)) return y - boxH / 2 + 0.45 * fs;
-    return y - (boxH / 2 + 0.35 * fs);
-  }
-  function makeMathFO(el, parentText, txt, x, y, W, svg) {
-    const cs = getComputedStyle(el);
-    const fs = parseFloat(cs.fontSize) || parseFloat(getComputedStyle(parentText).fontSize) || 14;
-    const anchor = cs.textAnchor || el.getAttribute('text-anchor') || parentText.getAttribute('text-anchor') || 'start';
-    const base = cs.dominantBaseline || el.getAttribute('dominant-baseline') || parentText.getAttribute('dominant-baseline') || 'auto';
-    const H = fs * 4;
-    const fo = document.createElementNS(SVG_NS, 'foreignObject');
-    const left = anchor === 'middle' ? x - W / 2 : anchor === 'end' ? x - W : x;
-    const top = calcMathFOTop(y, H, fs, base);
-    fo.setAttribute('x', left);
-    fo.setAttribute('y', top);
-    fo.setAttribute('width', W);
-    fo.setAttribute('height', H);
-    fo.dataset.vlmX = String(x);
-    fo.dataset.vlmY = String(y);
-    fo.dataset.vlmFs = String(fs);
-    fo.dataset.vlmAnchor = anchor;
-    fo.dataset.vlmBase = base;
-    const cls = [parentText.getAttribute('class') || '', el !== parentText ? el.getAttribute('class') || '' : '', 'vlm-fo'].filter(Boolean).join(' ').trim();
-    fo.setAttribute('class', cls);
-    for (const a of ['data-step', 'data-say', 'data-anim', 'data-motion', 'data-from', 'data-delay', 'data-dur', 'data-focus', 'transform', 'opacity']) {
-      if (el.hasAttribute(a)) fo.setAttribute(a, el.getAttribute(a));
-      else if (parentText.hasAttribute(a)) fo.setAttribute(a, parentText.getAttribute(a));
-    }
-    const elColor = (el.style && el.style.getPropertyValue('color')) || el.getAttribute('color') ||
-      (parentText !== el && ((parentText.style && parentText.style.getPropertyValue('color')) || parentText.getAttribute('color'))) || '';
-    if (elColor && elColor.trim()) fo.style.color = elColor.trim();
-    const div = document.createElement('div');
-    div.className = 'vlm-box';
-    const justify = anchor === 'middle' ? 'center' : anchor === 'end' ? 'flex-end' : 'flex-start';
-    div.style.cssText = 'width:' + W + 'px;height:' + H + 'px;justify-content:' + justify +
-      ';font-size:' + fs + 'px;font-weight:' + cs.fontWeight + ';font-style:' + cs.fontStyle + ';font-family:' + cs.fontFamily;
-    div.style.color = extractSvgMathColor(el, parentText, svg || parentText.ownerSVGElement, cs);
-    const span = document.createElement('span');
-    span.className = 'vlm';
-    span.innerHTML = inlineMathHTML(txt);
-    div.appendChild(span);
-    fo.appendChild(div);
-    return fo;
-  }
-  // 按 KaTeX 渲染后的真实公式包围盒批量紧缩 foreignObject，使 transform-origin: center 天然落在公式自身几何中心
-  function tightenMathFOs(svg, force = false) {
-    if (!svgVisible(svg)) return false;
-    const fos = [...svg.querySelectorAll('foreignObject.vlm-fo')];
-    if (!fos.length) return false;
-    // 第一阶段：批量读取 .vlm 真实渲染尺寸，避免循环内读写交替引发强制同步回流
-    const plans = [];
-    for (const fo of fos) {
-      if (!force && fo.dataset.vlmTight === '1') continue;
-      if (fo.dataset.vlmX === undefined) continue;
-      if (fo.closest(SVG_DEFS_SEL)) continue;
-      const box = fo.querySelector('.vlm-box');
-      const span = fo.querySelector('.vlm');
-      if (!box || !span) continue;
-      const w = span.offsetWidth;
-      const h = span.offsetHeight;
-      if (!(w > 0 && h > 0)) continue;
-      plans.push({ fo, box, w, h });
-    }
-    if (!plans.length) return false;
-    // 第二阶段：批量写回紧缩后的尺寸与锚点坐标
-    let changed = false;
-    for (const { fo, box, w, h } of plans) {
-      const x = parseFloat(fo.dataset.vlmX);
-      const y = parseFloat(fo.dataset.vlmY);
-      const fs = parseFloat(fo.dataset.vlmFs) || 14;
-      const anchor = fo.dataset.vlmAnchor || 'start';
-      const base = fo.dataset.vlmBase || 'auto';
-      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-      const boxW = Math.ceil(w) + VLM_PAD_X * 2;
-      const boxH = Math.ceil(h) + VLM_PAD_Y * 2;
-      const left = anchor === 'middle' ? x - boxW / 2 : anchor === 'end' ? x - w - VLM_PAD_X : x - VLM_PAD_X;
-      const top = calcMathFOTop(y, boxH, fs, base);
-      const sx = String(+left.toFixed(2));
-      const sy = String(+top.toFixed(2));
-      const sw = String(boxW);
-      const sh = String(boxH);
-      if (fo.getAttribute('x') !== sx || fo.getAttribute('y') !== sy || fo.getAttribute('width') !== sw || fo.getAttribute('height') !== sh) {
-        fo.setAttribute('x', sx);
-        fo.setAttribute('y', sy);
-        fo.setAttribute('width', sw);
-        fo.setAttribute('height', sh);
-        box.style.width = sw + 'px';
-        box.style.height = sh + 'px';
-        box.style.justifyContent = 'center';
-        changed = true;
-      }
-      fo.dataset.vlmTight = '1';
-    }
-    return changed;
-  }
-  function svgMath(svg) {
-    if (!window.katex) return;
-    const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
-    const W = Math.max(400, (vb.length === 4 && vb[2] > 0 ? vb[2] : 600) * 2);
-    let mounted = false;
-    for (const t of [...svg.querySelectorAll('text')]) {
-      const txt = t.textContent || '';
-      if (!SVG_MATH.test(txt)) continue;
-      const tspans = [...t.querySelectorAll('tspan')];
-      const hasPositioned = tspans.some((s) => s.hasAttribute('x') || s.hasAttribute('y') || s.hasAttribute('dy'));
-      const x0 = parseFloat(t.getAttribute('x')) || 0;
-      const y0 = parseFloat(t.getAttribute('y')) || 0;
-      if (!hasPositioned) {
-        t.replaceWith(makeMathFO(t, t, txt, x0, y0, W, svg));
-        mounted = true;
-        continue;
-      }
-      // 一个 <text> 里有几行（tspan 自己带 x/y/dy）：逐行算绝对坐标，带 $..$ 的行换成同位置的 foreignObject
-      const tfs = parseFloat(getComputedStyle(t).fontSize) || 14;
-      let curX = x0;
-      let curY = y0;
-      const lines = [];
-      for (const s of tspans) {
-        const sfs = parseFloat(getComputedStyle(s).fontSize) || tfs;
-        if (s.hasAttribute('x')) { const nx = parseFloat(s.getAttribute('x')); if (Number.isFinite(nx)) curX = nx; }
-        if (s.hasAttribute('dx')) curX += parseSvgLen(s.getAttribute('dx'), sfs);
-        if (s.hasAttribute('y')) { const ny = parseFloat(s.getAttribute('y')); if (Number.isFinite(ny)) curY = ny; }
-        if (s.hasAttribute('dy')) curY += parseSvgLen(s.getAttribute('dy'), sfs);
-        const stxt = s.textContent || '';
-        lines.push({ s, x: curX, y: curY, txt: stxt, hasMath: SVG_MATH.test(stxt) });
-      }
-      if (!lines.some((l) => l.hasMath)) continue;
-      const fos = [];
-      for (const l of lines) {
-        if (l.hasMath) {
-          fos.push(makeMathFO(l.s, t, l.txt, l.x, l.y, W, svg));
-        } else {
-          l.s.setAttribute('x', l.x);
-          l.s.setAttribute('y', l.y);
-          l.s.removeAttribute('dx');
-          l.s.removeAttribute('dy');
-        }
-      }
-      for (const l of lines) if (l.hasMath) l.s.remove();
-      let anchorNode = t;
-      for (const fo of fos) { anchorNode.after(fo); anchorNode = fo; }
-      const hasLeftover = [...t.childNodes].some((n) => (n.nodeType === 1) || (n.nodeType === 3 && /\S/.test(n.data)));
-      if (!hasLeftover) t.remove();
-      mounted = true;
-    }
-    if (mounted) tightenMathFOs(svg);
-  }
-  // 图里一个东西占的地方：公式外框画得很宽，量里面那行字
-  const shapeRect = (el) => (el.tagName.toLowerCase() === 'foreignobject' ? (el.querySelector('.vlm') || el).getBoundingClientRect() : el.getBoundingClientRect());
-  const SVG_DEFS_SEL = 'defs, clipPath, mask, pattern, marker, symbol, linearGradient, radialGradient, filter';
-  const SVG_SHAPE_SEL = 'path, rect, circle, ellipse, line, polyline, polygon, text, foreignObject.vlm-fo';
-  const SVG_MIN_FONT_PX = 11;
-  function parseViewBox(svg) {
-    const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
-    return vb.length === 4 && vb.every(Number.isFinite) && vb[2] > 0 && vb[3] > 0 ? vb : null;
-  }
-  function svgVisible(svg) {
-    if (!svg || !svg.isConnected) return false;
-    const r = svg.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
-  }
-  function svgElHidden(el) {
-    if (el.closest(SVG_DEFS_SEL) || el.closest('.st-off')) return true;
-    // 公式外框里 KaTeX 自己的小 svg（根号、向量箭头）：它的 path 画得极宽、靠外层裁掉，不是这张图的东西；公式按外框里那行字量（shapeRect）
-    if (el.tagName.toLowerCase() !== 'foreignobject' && el.parentElement && el.parentElement.closest('foreignObject')) return true;
-    const cs = getComputedStyle(el);
-    if (cs.display === 'none') return true;
-    if (el.getAttribute('visibility') === 'hidden' || el.style.visibility === 'hidden') return true;
-    return false;
-  }
-  function makeSvgMapper(svg, vb) {
-    const sr = svg.getBoundingClientRect();
-    const scale = Math.min(sr.width / vb[2], sr.height / vb[3]);
-    if (!(scale > 0)) return null;
-    const ox = sr.left + (sr.width - vb[2] * scale) / 2 - vb[0] * scale;
-    const oy = sr.top + (sr.height - vb[3] * scale) / 2 - vb[1] * scale;
-    return (r) => ({
-      left: (r.left - ox) / scale,
-      top: (r.top - oy) / scale,
-      right: (r.right - ox) / scale,
-      bottom: (r.bottom - oy) / scale,
-      width: r.width / scale,
-      height: r.height / scale,
-    });
-  }
-  function resetTextNudges(svg) {
-    svg.querySelectorAll('[data-orig-transform]').forEach((el) => {
-      const orig = el.dataset.origTransform;
-      if (orig) el.setAttribute('transform', orig);
-      else el.removeAttribute('transform');
-    });
-  }
-  // 同一页或静态图里文字重叠时，把下面的字沿 y 轴往下挪开
-  function resolveTextCollisions(svg) {
-    if (!svgVisible(svg)) return false;
-    tightenMathFOs(svg);
-    const vb = parseViewBox(svg);
-    if (!vb) return false;
-    const toSvg = makeSvgMapper(svg, vb);
-    if (!toSvg) return false;
-    const items = [];
-    svg.querySelectorAll('text, foreignObject.vlm-fo').forEach((el, idx) => {
-      if (svgElHidden(el)) return;
-      if (el.tagName.toLowerCase() === 'text' && !(el.textContent || '').trim()) return;
-      const sr = shapeRect(el);
-      if (sr.width < 1 || sr.height < 1) return;
-      const b = toSvg(sr);
-      items.push({ el, idx, left: b.left, top: b.top, right: b.right, bottom: b.bottom, dy: 0 });
-    });
-    if (items.length < 2) return false;
-    items.sort((a, b) => (Math.abs(a.top - b.top) > 1 ? a.top - b.top : a.left - b.left) || a.idx - b.idx);
-    const GAP = 4;
-    let moved = false;
-    for (let i = 1; i < items.length; i++) {
-      const cur = items[i];
-      for (let pass = 0; pass < 10; pass++) {
-        let shift = 0;
-        for (let j = 0; j < i; j++) {
-          const prev = items[j];
-          const ox = Math.min(prev.right, cur.right) - Math.max(prev.left, cur.left);
-          const oy = Math.min(prev.bottom, cur.bottom) - Math.max(prev.top, cur.top);
-          if (ox > 2 && oy > 2) shift = Math.max(shift, prev.bottom - cur.top + GAP);
-        }
-        if (!(shift > 0)) break;
-        cur.top += shift;
-        cur.bottom += shift;
-        cur.dy += shift;
-        moved = true;
-      }
-    }
-    if (moved) {
-      for (const it of items) {
-        if (!(it.dy > 0)) continue;
-        if (it.el.dataset.origTransform === undefined) it.el.dataset.origTransform = it.el.getAttribute('transform') || '';
-        const orig = it.el.dataset.origTransform;
-        it.el.setAttribute('transform', ('translate(0,' + (+it.dy.toFixed(2)) + ') ' + orig).trim());
-      }
-    }
-    return moved;
-  }
-  // 图形或公式超出声明的 viewBox 时，自动加一点留白扩开 viewBox，不让边界把图切掉
-  function fitSvgViewBox(svg) {
-    if (!svgVisible(svg)) return;
-    tightenMathFOs(svg);
-    const vb = parseViewBox(svg);
-    if (!vb) return;
-    const toSvg = makeSvgMapper(svg, vb);
-    if (!toSvg) return;
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    svg.querySelectorAll(SVG_SHAPE_SEL).forEach((el) => {
-      if (svgElHidden(el)) return;
-      if (el.tagName.toLowerCase() === 'text' && !(el.textContent || '').trim()) return;
-      const sr = shapeRect(el);
-      if (sr.width === 0 && sr.height === 0) return;
-      const b = toSvg(sr);
-      if (!Number.isFinite(b.left) || !Number.isFinite(b.top)) return;
-      if (b.left < minX) minX = b.left;
-      if (b.top < minY) minY = b.top;
-      if (b.right > maxX) maxX = b.right;
-      if (b.bottom > maxY) maxY = b.bottom;
-    });
-    if (!Number.isFinite(minX)) return;
-    const vx = vb[0], vy = vb[1], vx2 = vb[0] + vb[2], vy2 = vb[1] + vb[3];
-    if (minX >= vx - 0.5 && minY >= vy - 0.5 && maxX <= vx2 + 0.5 && maxY <= vy2 + 0.5) return;
-    const PAD = 8;
-    const nx1 = minX < vx - 0.5 ? Math.floor(minX - PAD) : vx;
-    const ny1 = minY < vy - 0.5 ? Math.floor(minY - PAD) : vy;
-    const nx2 = maxX > vx2 + 0.5 ? Math.ceil(maxX + PAD) : vx2;
-    const ny2 = maxY > vy2 + 0.5 ? Math.ceil(maxY + PAD) : vy2;
-    const nw = nx2 - nx1;
-    const nh = ny2 - ny1;
-    if (nw > 0 && nh > 0) {
-      svg.setAttribute('viewBox', nx1 + ' ' + ny1 + ' ' + nw + ' ' + nh);
-      svg.style.maxWidth = nw + 'px';
-    }
-  }
-  // 按图里最小的字算一个最小显示宽度，窄屏上至少保持 11px 可读，超宽时在 .dw 里横向滚动
-  function enforceSvgMinWidth(svg) {
-    const vb = parseViewBox(svg);
-    if (!vb) return;
-    let minFs = Infinity;
-    svg.querySelectorAll('text, tspan, .vlm-box').forEach((el) => {
-      if (el.closest(SVG_DEFS_SEL)) return;
-      if (!(el.textContent || '').trim()) return;
-      const fs = parseFloat(el.getAttribute('font-size')) || parseFloat(el.style.fontSize) || parseFloat(getComputedStyle(el).fontSize);
-      if (fs > 0 && fs < minFs) minFs = fs;
-    });
-    if (!Number.isFinite(minFs)) {
-      svg.style.maxWidth = vb[2] + 'px';
-      return;
-    }
-    const safeFs = Math.max(minFs, 6);
-    const minW = Math.ceil(vb[2] * (SVG_MIN_FONT_PX / safeFs));
-    svg.style.minWidth = minW + 'px';
-    svg.style.maxWidth = Math.max(vb[2], minW) + 'px';
-  }
-  function fitSvgLayout(svg) {
-    tightenMathFOs(svg);
-    if (window.__VL_SKIP_SVG_AUTOFIT) {
-      enforceSvgMinWidth(svg);
-      return;
-    }
-    resetTextNudges(svg);
-    resolveTextCollisions(svg);
-    fitSvgViewBox(svg);
-    enforceSvgMinWidth(svg);
-  }
-  function retightenAllMathFOs() {
-    document.querySelectorAll('.dw > svg foreignObject.vlm-fo').forEach((fo) => {
-      delete fo.dataset.vlmTight;
-    });
-    document.querySelectorAll('.dw > svg').forEach((svg) => {
-      if (!svg.querySelector('foreignObject.vlm-fo')) return;
-      if (!tightenMathFOs(svg, true)) return;
-      if (svg.closest('.st.layer')) {
-        if (!window.__VL_SKIP_SVG_AUTOFIT) {
-          resolveTextCollisions(svg);
-          fitSvgViewBox(svg);
-        }
-        enforceSvgMinWidth(svg);
-      } else {
-        fitSvgLayout(svg);
-      }
-    });
-  }
-  if (document.fonts && document.fonts.ready) {
-    document.fonts.ready.then(retightenAllMathFOs).catch(() => {});
-    if (typeof document.fonts.addEventListener === 'function') {
-      document.fonts.addEventListener('loadingdone', retightenAllMathFOs);
-    }
-  }
-  // 画进页面以后：每张图里的 id 加上前缀（几张图都叫 arrow 也不会串）；宽度不超过它画的宽度
+  // 画进页面以后：经共享 vendor/vl-svg.js 完成 KaTeX 公式替换、ID 前缀重写、无障碍标签与自适应布局（学习页开启 enforceSvgMinWidth，多步图层 .st.layer 由 setStep 统一排布）
   let idSeq = 0;
   function fixDrawings(root) {
+    if (!VLS) return;
     root.querySelectorAll('.dw > svg').forEach((svg) => {
       if (svg.dataset.fixed) return;
-      svg.dataset.fixed = '1';
-      const vb = parseViewBox(svg);
-      if (vb) svg.style.maxWidth = vb[2] + 'px';
-      svg.removeAttribute('width');
-      svg.removeAttribute('height');
-      svgMath(svg);
       const fig = svg.closest('.view-fig');
       const cap = fig && fig.querySelector('.vt');
       const label = (fig && fig.getAttribute('aria-label')) || (cap && cap.textContent) || '示意图';
       const seq = ++idSeq;
-      if (window.VLA11y) window.VLA11y.labelSvg(svg, label, 'd' + seq + '-title-');
-      else {
-        svg.setAttribute('role', 'img');
-        const t = document.createElementNS(SVG_NS, 'title');
-        t.id = 'd' + seq + '-title';
-        t.textContent = label;
-        svg.insertBefore(t, svg.firstChild);
-        svg.setAttribute('aria-labelledby', t.id);
-      }
-      const pre = 'd' + seq + '-';
-      const map = {};
-      svg.querySelectorAll('[id]').forEach((el) => { map[el.id] = pre + el.id; el.id = pre + el.id; });
-      if (Object.keys(map).length) {
-        const fix = (v) => v.replace(/url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/g, (m, id) => (map[id] ? 'url(#' + map[id] + ')' : m)).replace(/^#(.+)$/, (m, id) => (map[id] ? '#' + map[id] : m));
-        svg.querySelectorAll('*').forEach((el) => { for (const a of [...el.attributes]) { const v = fix(a.value); if (v !== a.value) el.setAttribute(a.name, v); } });
-      }
-      if (svg.closest('.st.layer')) enforceSvgMinWidth(svg);
-      else fitSvgLayout(svg);
+      VLS.enhanceDrawing(svg, {
+        label,
+        idPrefix: 'd' + seq + '-',
+        titleIdPrefix: 'd' + seq + '-title-',
+        enforceMinWidth: true,
+        isStepLayer: !!svg.closest('.st.layer'),
+      });
       syncSmilMotion(svg);
     });
   }
@@ -1909,8 +1278,106 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const isLesson = (qa) => !!(qa && qa.lesson && typeof qa.lesson === 'object');
   const PARTS = { pre: ['预习', '看视频前'], learn: ['学', '看完视频以后'], review: ['复习', '看完以后'] };
   const fmtTime = (sec) => { const n = Math.max(0, Math.floor(sec)); const h = Math.floor(n / 3600); const m = Math.floor((n % 3600) / 60); const x = n % 60; return h + ':' + String(m).padStart(2, '0') + ':' + String(x).padStart(2, '0'); };
-  const pageQAs = (t) => S.qas.filter((q) => pageOf(q) === t);
-  const qaById = (id) => S.qas.find((q) => q.id === id) || null;
+  // 单遍 O(N) 问答状态索引：把 S.qas 的各类派生查询收敛为一次遍历与 O(1) 哈希查找；
+  // 通过引用、长度和显式版本号自动失效，草稿（S.draft）与待答（S.pends）在查询时实时叠加
+  let qaIdx = null;
+  let qaIdxRef = null;
+  let qaIdxLen = -1;
+  let qaIdxVer = 0;
+  let qaIdxBuiltVer = -1;
+  function invalidateQAIndex() {
+    qaIdxVer++;
+    qaIdx = null;
+  }
+  function buildQAIndex(qas) {
+    const byId = new Map();
+    const byPage = new Map();
+    const anchorByThread = new Map();
+    const retellByThread = new Map();
+    const headByThread = new Map();
+    const notesByTarget = new Map();
+    const seenNotes = new Map();
+    const lastAtByThread = new Map();
+    const lastTimeByThread = new Map();
+    const lessonParts = new Set();
+    let hasLesson = false;
+    for (let i = 0; i < qas.length; i++) {
+      const q = qas[i];
+      if (!byId.has(q.id)) byId.set(q.id, q);
+      const pg = pageOf(q);
+      let list = byPage.get(pg);
+      if (!list) { list = []; byPage.set(pg, list); }
+      list.push(q);
+      if (isLesson(q)) {
+        hasLesson = true;
+        lessonParts.add(q.lesson.part);
+      }
+      const t = q.thread;
+      if (q.at) {
+        const at = String(q.at);
+        const prevT = lastTimeByThread.get(pg);
+        if (prevT == null || at > prevT) lastTimeByThread.set(pg, at);
+      }
+      if (t) {
+        const at = String(q.at);
+        const prev = lastAtByThread.get(t);
+        if (prev == null || at > prev) lastAtByThread.set(t, at);
+        if (q.anchor && !anchorByThread.has(t)) anchorByThread.set(t, q.anchor);
+        if (q.retell && !retellByThread.has(t)) retellByThread.set(t, q.retell);
+        if ((q.anchor || q.retell) && !headByThread.has(t)) headByThread.set(t, q);
+      }
+      if (q.anchor && q.anchor.qa != null) {
+        const target = q.anchor.qa;
+        let seen = seenNotes.get(target);
+        if (!seen) { seen = new Set(); seenNotes.set(target, seen); }
+        if (!seen.has(t)) {
+          seen.add(t);
+          let ns = notesByTarget.get(target);
+          if (!ns) { ns = []; notesByTarget.set(target, ns); }
+          ns.push({ t, anchor: q.anchor });
+        }
+      }
+    }
+    for (const ns of notesByTarget.values()) {
+      if (ns.length > 1) ns.sort((a, b) => a.anchor.start - b.anchor.start);
+    }
+    const retellPagesSorted = [...retellByThread.keys()].sort((a, b) => lastAtByThread.get(b).localeCompare(lastAtByThread.get(a)));
+    const retellsByRoot = new Map();
+    for (const t of retellPagesSorted) {
+      const r = retellByThread.get(t);
+      const pageList = byPage.get(t);
+      if (r && r.qa != null && pageList && pageList.length) {
+        let rs = retellsByRoot.get(r.qa);
+        if (!rs) { rs = []; retellsByRoot.set(r.qa, rs); }
+        rs.push(t);
+      }
+    }
+    return {
+      byId,
+      byPage,
+      anchorByThread,
+      retellByThread,
+      headByThread,
+      notesByTarget,
+      lastAtByThread,
+      lastTimeByThread,
+      retellPagesSorted,
+      retellsByRoot,
+      lessonParts,
+      hasLesson,
+    };
+  }
+  function getQAIndex() {
+    const qas = S.qas;
+    if (qaIdx && qaIdxRef === qas && qaIdxLen === qas.length && qaIdxBuiltVer === qaIdxVer) return qaIdx;
+    qaIdx = buildQAIndex(qas);
+    qaIdxRef = qas;
+    qaIdxLen = qas.length;
+    qaIdxBuiltVer = qaIdxVer;
+    return qaIdx;
+  }
+  const pageQAs = (t) => { const list = getQAIndex().byPage.get(t); return list ? list.slice() : []; };
+  const qaById = (id) => getQAIndex().byId.get(id) || null;
   // 回答的字：文字块，加上一步步的图每页的说明（讲的东西多半在那里）
   const answerText = (qa) => arr(qa.blocks).map((b) => (b.t === 'text' ? b.md : b.t === 'view' && b.kind === 'steps' ? arr(b.steps).map((x) => (typeof x === 'string' ? x : x && (x.md || x.say))).filter(str).join(' ') : '')).filter(str).join(' ');
   function anchorOf(t) {
@@ -1918,17 +1385,30 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (S.draft && S.draft.t === t && S.draft.anchor) return S.draft.anchor;
     const pp = S.pends.get(t);
     if (pp && pp.anchor) return pp.anchor;
-    const q = S.qas.find((x) => x.thread === t && x.anchor);
-    return q ? q.anchor : null;
+    return getQAIndex().anchorByThread.get(t) || null;
   }
   // 从这个问答的回答里长出来的备注，按在回答里的先后
   function notesOn(qaId) {
-    const seen = new Set();
-    const out = [];
-    for (const q of S.qas) if (q.anchor && q.anchor.qa === qaId && !seen.has(q.thread)) { seen.add(q.thread); out.push({ t: q.thread, anchor: q.anchor }); }
-    if (S.draft && S.draft.anchor && S.draft.anchor.qa === qaId && !seen.has(S.draft.t)) { seen.add(S.draft.t); out.push({ t: S.draft.t, anchor: S.draft.anchor }); }
-    // 刚问出第一句、还在答的备注：草稿可能已经换成新选的那段了，靠正在答的那次提问留着它
-    for (const p of S.pends.values()) if (p.anchor && p.anchor.qa === qaId && !seen.has(p.t)) { seen.add(p.t); out.push({ t: p.t, anchor: p.anchor }); }
+    const base = getQAIndex().notesByTarget.get(qaId);
+    const hasDraft = !!(S.draft && S.draft.anchor && S.draft.anchor.qa === qaId);
+    let extra = null;
+    if (hasDraft || S.pends.size) {
+      const seen = new Set(base ? base.map((n) => n.t) : undefined);
+      if (hasDraft && !seen.has(S.draft.t)) {
+        seen.add(S.draft.t);
+        extra = [{ t: S.draft.t, anchor: S.draft.anchor }];
+      }
+      // 刚问出第一句、还在答的备注：草稿可能已经换成新选的那段了，靠正在答的那次提问留着它
+      for (const p of S.pends.values()) {
+        if (p.anchor && p.anchor.qa === qaId && !seen.has(p.t)) {
+          seen.add(p.t);
+          if (!extra) extra = [];
+          extra.push({ t: p.t, anchor: p.anchor });
+        }
+      }
+    }
+    if (!extra) return base ? base.slice() : [];
+    const out = base ? base.concat(extra) : extra;
     return out.sort((a, b) => a.anchor.start - b.anchor.start);
   }
   // 复述：学习者点了某个回答白框上的图标，开一页，用自己的话讲他理解的模型。这一页第一个问答带着 retell：
@@ -1936,22 +1416,30 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const RT = '~r';
   function retellOf(t) {
     if (!t || t === RT) return null;
-    const q = S.qas.find((x) => x.thread === t && x.retell);
-    if (q) return q.retell;
+    const r = getQAIndex().retellByThread.get(t);
+    if (r) return r;
     if (S.draft && S.draft.t === t && S.draft.retell) return S.draft.retell;
     const pp = S.pends.get(t);
     return pp && pp.retell ? pp.retell : null;
   }
   // 所有复述页，最近说过话的在前。还没说第一句的（刚点开的）只在它打开着的时候算
   function retellPages() {
-    const last = {};
-    for (const q of S.qas) if (q.thread && (last[q.thread] == null || String(q.at) > last[q.thread])) last[q.thread] = String(q.at);
-    const ts = [...new Set(S.qas.filter((q) => q.retell && q.thread).map((q) => q.thread))].sort((a, b) => last[b].localeCompare(last[a]));
-    if (S.draft && S.draft.retell && S.draft.t === S.page && !ts.includes(S.draft.t)) ts.unshift(S.draft.t);
+    const idx = getQAIndex();
+    const ts = idx.retellPagesSorted.slice();
+    if (S.draft && S.draft.retell && S.draft.t === S.page && !idx.retellByThread.has(S.draft.t)) ts.unshift(S.draft.t);
     return ts;
   }
   // 复述过这个回答的页，最近的在前
-  const retellsOf = (qaId) => retellPages().filter((t) => { const r = retellOf(t); return r && r.qa === qaId && pageQAs(t).length; });
+  function retellsOf(qaId) {
+    const idx = getQAIndex();
+    const base = idx.retellsByRoot.get(qaId);
+    const out = base ? base.slice() : [];
+    if (S.draft && S.draft.retell && S.draft.t === S.page && S.draft.retell.qa === qaId && !idx.retellByThread.has(S.draft.t)) {
+      const pageList = idx.byPage.get(S.draft.t);
+      if (pageList && pageList.length) out.unshift(S.draft.t);
+    }
+    return out;
+  }
   // 一页叫什么：开头那一页是项目名；备注页是选中的那段；复述页是复述的那个问题
   function pageLabel(t) {
     if (!t) return TOPIC.title;
@@ -1982,9 +1470,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   // 页的颜色：存在这条备注第一个问答（带 anchor 的那个）的 color 里。开头那一页不标
   const TAGS = [['red', '红'], ['pink', '粉'], ['coral', '珊瑚'], ['orange', '橙'], ['brown', '棕'], ['sand', '沙'], ['lime', '青柠'], ['green', '绿'], ['mint', '薄荷'], ['teal', '青'], ['cyan', '湖蓝'], ['sky', '天蓝'], ['indigo', '靛蓝'], ['violet', '紫罗兰'], ['purple', '紫'], ['magenta', '品红'], ['gray', '灰'], ['slate', '石板']];
-  const headOf = (t) => (t ? S.qas.find((x) => x.thread === t && (x.anchor || x.retell)) || null : null);
-  const colorOf = (t) => { const h = headOf(t); return h && TAGS.some(([k]) => k === h.color) ? h.color : ''; };
-  const tagAttr = (t) => (colorOf(t) ? ' data-tag="' + colorOf(t) + '"' : '');
+  const TAG_SET = new Set(TAGS.map(([k]) => k));
+  const headOf = (t) => (t ? getQAIndex().headByThread.get(t) || null : null);
+  const colorOf = (t) => { const h = headOf(t); return h && TAG_SET.has(h.color) ? h.color : ''; };
+  const tagAttr = (t) => { const c = colorOf(t); return c ? ' data-tag="' + c + '"' : ''; };
   const cpickHTML = (t, cls) => '<button type="button" class="' + cls + '" data-cpick="' + esc(t) + '"' + tagAttr(t) + ' title="给这一页标颜色" aria-label="给这一页标颜色">' + (cls === 'cpick' ? '颜色' : '') + '</button>';
 
   // ---------- 给 Claude 的材料 ----------
@@ -2186,6 +1675,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const pre = 'pending:' + p.qid + ':';
     for (const k of Object.keys(S.stepAt)) if (k.startsWith(pre)) { S.stepAt[qa.id + ':' + k.slice(pre.length)] = S.stepAt[k]; delete S.stepAt[k]; }
     S.qas.push(qa);
+    invalidateQAIndex();
     if (S.draft && S.draft.t === p.t) S.draft = null;
     renderStream();
     if (window.VLA11y) window.VLA11y.announce(interrupted ? '回答中断，已显示收到的部分' : '回答完成', { key: 'ask:' + p.qid, force: true });
@@ -2512,11 +2002,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const group = retellPages().length ? flat(item(RT)).replace(/^<li>/, '<li class="toc-group">') : '';
     // 按时间：开头那一页还在最上面，下面每一页（备注页、复述页）不缩进，按这一页最后一次提问排，最新的在前
     if (S.tocTime) {
-      const last = {};
-      for (const q of S.qas) { const t = pageOf(q); if (q.at && (last[t] == null || String(q.at) > last[t])) last[t] = String(q.at); }
-      const ts = [...new Set(tocOrder().concat(retellPages().filter((t) => pageQAs(t).length)))].filter((t) => last[t]).sort((a, b) => last[b].localeCompare(last[a]));
+      const last = getQAIndex().lastTimeByThread;
+      const ts = [...new Set(tocOrder().concat(retellPages().filter((t) => pageQAs(t).length)))].filter((t) => last.has(t)).sort((a, b) => last.get(b).localeCompare(last.get(a)));
       const when = (iso) => { const d = new Date(iso); if (isNaN(d)) return ''; const n = new Date(); const p = (x) => String(x).padStart(2, '0'); return d.toDateString() === n.toDateString() ? p(d.getHours()) + ':' + p(d.getMinutes()) : (d.getMonth() + 1) + '/' + d.getDate(); };
-      return tocHeadHTML() + '<ul><li>' + tocBtn('', onPath) + '</li>' + ts.map((t) => '<li>' + tocBtn(t, onPath).replace('</span></button>', '</span><small class="toc-at">' + esc(when(last[t])) + '</small></button>') + '</li>').join('') + '</ul>';
+      return tocHeadHTML() + '<ul><li>' + tocBtn('', onPath) + '</li>' + ts.map((t) => '<li>' + tocBtn(t, onPath).replace('</span></button>', '</span><small class="toc-at">' + esc(when(last.get(t))) + '</small></button>') + '</li>').join('') + '</ul>';
     }
     if (!S.tocRaw && TOPIC.tidy) {
       const { chs, par, arch } = tidyTree();
@@ -2788,7 +2277,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const qs = pageQAs(t);
     let main = t === RT ? retellsHTML() : (t ? headHTML(t) : '') + streamHTML(t, qs);
     if (!main) main = emptyHTML();
-    const notes = qs.flatMap((q) => notesOn(q.id));
+    const notesByQa = new Map();
+    const notes = [];
+    for (const q of qs) {
+      const ns = notesOn(q.id);
+      notesByQa.set(q.id, ns);
+      for (const n of ns) notes.push(n);
+    }
     const trail = t ? trailHTML() : '';
     const oldToc = document.querySelector('#stream .toc');
     const tocTop = oldToc ? oldToc.scrollTop : 0;
@@ -2808,7 +2303,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     linkTimes($('stream'));
     applySteps($('stream'));
     if (motionCtrl) motionCtrl.sync($('stream'));
-    for (const qa of qs) { applyMarks(qa); applyAnchors(qa); }
+    for (const qa of qs) { applyMarks(qa); applyAnchors(qa, notesByQa.get(qa.id)); }
     if (NARROW.matches) for (const c of [...$('rail').querySelectorAll('.card')]) if (!pageQAs(c.dataset.t).length) { c.classList.add('inline'); $('main').appendChild(c); }
     document.querySelectorAll('.card-input').forEach((el) => { if (el.value) fit(el, 120); });
     if (focused) { const el = document.querySelector('.card-input[data-t="' + CSS.escape(focused) + '"]'); if (el) el.focus({ preventScroll: true }); }
@@ -3009,6 +2504,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     // 正看着的就是这一页：先退回它出自的那一页（之前到过就退回那一步）
     if (ts.includes(S.page)) navigate(parentOf(t));
     S.qas = S.qas.filter((q) => !gone.includes(q));
+    invalidateQAIndex();
     if (S.draft && ts.includes(S.draft.t)) S.draft = null;
     if (ts.includes(S.active)) S.active = null;
     for (const x of ts) delete S.inputs[x];
@@ -3020,6 +2516,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         // 没删掉的放回去
         const have = new Set(S.qas.map((q) => q.id));
         S.qas = S.qas.concat(gone.slice(i).filter((q) => !have.has(q.id))).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+        invalidateQAIndex();
         toast('没能删完，稍后再试。');
         renderStream();
         return;
@@ -3064,6 +2561,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (whole && (ts.includes(S.page))) navigate(parentOf(t));
     else if (ts.includes(S.page)) navigate(t);
     S.qas = S.qas.filter((q) => !gone.includes(q));
+    invalidateQAIndex();
     if (S.draft && ts.includes(S.draft.t)) S.draft = null;
     if (ts.includes(S.active)) S.active = null;
     for (const x of ts) delete S.inputs[x];
@@ -3077,6 +2575,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       try { await S.db.doc('qa/' + gone[i].id).delete(); } catch {
         const have = new Set(S.qas.map((q) => q.id));
         S.qas = S.qas.concat(gone.slice(i).filter((q) => !have.has(q.id))).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+        invalidateQAIndex();
         toast('没能撤完，稍后再试。');
         renderStream();
         return;
@@ -3101,7 +2600,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     $('btn-retells').hidden = S.page !== RT && !retellPages().some((t) => pageQAs(t).length);
     $('btn-retells').classList.toggle('on', S.page === RT);
     // 顶栏只列这一集笔记里有的段（新做的课只有预习、复习两段）
-    const parts = new Set(COURSE() ? S.qas.filter(isLesson).map((q) => q.lesson.part) : []);
+    const parts = COURSE() ? getQAIndex().lessonParts : new Set();
     $('parts-nav').hidden = !parts.size;
     $('parts-nav').querySelectorAll('[data-part]').forEach((b) => { b.hidden = !parts.has(b.dataset.part); });
     renderVideoBtn();
@@ -3226,7 +2725,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       el.scrollIntoView({ block: opt.note || hl ? 'center' : 'start' });
       const f = hl ? (hl.namespaceURI === SVG_NS ? hl.closest('.view-fig') : hl) : fig || (opt.qa ? el.querySelector('.a') : el);
       if (f) { f.classList.remove('flash'); void f.offsetWidth; f.classList.add('flash'); }
-    } else box.scrollTop = scrollMemo[S.page] != null ? scrollMemo[S.page] : S.page || (COURSE() && S.qas.some(isLesson)) ? 0 : box.scrollHeight; // 课程那一集从头看起
+    } else box.scrollTop = scrollMemo[S.page] != null ? scrollMemo[S.page] : S.page || (COURSE() && getQAIndex().hasLesson) ? 0 : box.scrollHeight; // 课程那一集从头看起
     layoutRail();
   }
   window.addEventListener('popstate', (e) => {
@@ -3376,6 +2875,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const head = headOf(t);
     if (!head) return;
     if (c) head.color = c; else delete head.color;
+    invalidateQAIndex();
     patchColor(t);
     // 开着地图时就地重画，停在原来看的位置
     if (!$('mapview').hidden) { const sc = $('map-scroll'); const l = sc.scrollLeft; const tp = sc.scrollTop; openMap(); sc.scrollLeft = l; sc.scrollTop = tp; }
@@ -3522,13 +3022,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       });
     }
   }
-  function applyAnchors(qa) {
+  function applyAnchors(qa, qaNotes) {
     const root = answerOf(qa);
     if (!root) return;
     const full = root.textContent;
-    for (const n of notesOn(qa.id)) {
+    for (const n of (qaNotes || notesOn(qa.id))) {
       const r = locate(full, n.anchor);
-      if (r) wrapRange(root, r[0], r[1], (svg) => { const el = svg ? document.createElementNS(SVG_NS, 'tspan') : document.createElement('span'); el.setAttribute('class', 'cm' + (S.active === n.t ? ' on' : '')); el.dataset.t = n.t; if (colorOf(n.t)) el.dataset.tag = colorOf(n.t); return el; });
+      if (r) wrapRange(root, r[0], r[1], (svg) => { const el = svg ? document.createElementNS(SVG_NS, 'tspan') : document.createElement('span'); el.setAttribute('class', 'cm' + (S.active === n.t ? ' on' : '')); el.dataset.t = n.t; const c = colorOf(n.t); if (c) el.dataset.tag = c; return el; });
     }
   }
   function selectionInfo() {
@@ -4056,15 +3556,19 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     });
     const stepSvgs = [...st.querySelectorAll('.st-pic .dw > svg, .st-frame.on .dw > svg')];
     const settleStepSvgs = () => {
-      stepSvgs.forEach((svg) => tightenMathFOs(svg));
-      stepSvgs.forEach(resetTextNudges);
+      if (VLS) {
+        stepSvgs.forEach((svg) => VLS.tightenMathFOs(svg));
+        stepSvgs.forEach((svg) => VLS.resetTextNudges(svg));
+      }
       hideCoveredSteps(st, k);
       hideCoveredSays(st, k);
-      stepSvgs.forEach((svg) => {
-        resolveTextCollisions(svg);
-        fitSvgViewBox(svg);
-        enforceSvgMinWidth(svg);
-      });
+      if (VLS) {
+        stepSvgs.forEach((svg) => {
+          VLS.resolveTextCollisions(svg);
+          VLS.fitSvgViewBox(svg);
+          VLS.enforceSvgMinWidth(svg);
+        });
+      }
     };
     settleStepSvgs();
     syncDrawIn(st.querySelector('.st-pic'), !!quiet);
@@ -4603,6 +4107,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   renderComposer();
   if (window.__VL_DATA) {
     S.qas = arr(window.__VL_DATA.qa).slice().sort((a, b) => String(a.at).localeCompare(String(b.at)));
+    invalidateQAIndex();
     window.__VL_TEST = {
       setLive(L) { S.lives = L ? [L] : []; S.liveAt = Date.now(); liveChanged(); },
       scan,
@@ -4636,6 +4141,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           saveQA(fixed);
           return fixed;
         });
+        invalidateQAIndex();
         const draftCleared = !!(S.draft && S.draft.retell && pageQAs(S.draft.t).length);
         if (draftCleared) S.draft = null;
         if (first) {

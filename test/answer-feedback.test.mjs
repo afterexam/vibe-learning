@@ -171,6 +171,12 @@ test('template: feedback buttons render under answers, toggle/switch/clear, pers
   // 正在写的回答不给赞踩
   const pend = html.slice(html.indexOf('function pendingInner'), html.indexOf('function pendingInner') + 1500);
   assert.doesNotMatch(pend, /fbHTML/);
+  // .fb-b 默认不半透明降权（WCAG 2.2 SC 1.4.11），.fb-in:focus 不抹除焦点轮廓（SC 2.4.7 / F78）
+  const fbRule = html.match(/\.fb-b\s*\{[^}]*\}/)?.[0] || '';
+  assert.ok(fbRule, '.fb-b CSS rule exists');
+  assert.doesNotMatch(fbRule, /opacity\s*:/, '.fb-b must stay opaque by default');
+  const fbInFocus = html.match(/\.fb-in:focus\s*\{[^}]*\}/)?.[0] || '';
+  assert.doesNotMatch(fbInFocus, /outline\s*:\s*(none|0)\b/, '.fb-in:focus must not suppress outline');
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-fb-dom-'));
   try {
@@ -187,6 +193,7 @@ setTimeout(() => {
   res.labels = [...box('qa1').querySelectorAll('[data-fbv]')].map((b) => b.getAttribute('aria-label')).join(',');
   res.size = (() => { const r = box('qa1').querySelector('[data-fbv]').getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })();
   res.outsideA = !box('qa1').closest('.a');
+  res.fbOpacity = getComputedStyle(box('qa1').querySelector('[data-fbv="up"]')).opacity;
   res.restored = st('qa2');
   res.s0 = st('qa1');
   box('qa1').querySelector('[data-fbv="up"]').click();
@@ -199,6 +206,11 @@ setTimeout(() => {
   res.stored2 = JSON.parse(localStorage.getItem('vl:${slug}:fb')).qa1;
   const inp = box('qa1').querySelector('.fb-in');
   inp.focus();
+  const inpCs = getComputedStyle(inp);
+  const inpZoom = inp.currentCSSZoom || parseFloat(getComputedStyle(inp.closest('.grid')).zoom) || 1;
+  res.inFocusOutlineStyle = inpCs.outlineStyle;
+  res.inFocusOutlineWidth = Math.round(parseFloat(inpCs.outlineWidth) * inpZoom * 100) / 100;
+  res.inFocusOutlineOffset = Math.round(parseFloat(inpCs.outlineOffset) * inpZoom * 100) / 100;
   inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   res.escClosed = !box('qa1').querySelector('.fb-in');
   res.escFocus = document.activeElement && document.activeElement.dataset.fbv;
@@ -233,6 +245,7 @@ setTimeout(() => {
     assert.equal(res.labels, '赞,踩');
     assert.ok(res.size[0] >= 24 && res.size[0] <= 28 && res.size[1] >= 24 && res.size[1] <= 28, 'hit target ~24-28px: ' + res.size);
     assert.equal(res.outsideA, true, 'bar sits outside .a so anchors/marks are unaffected');
+    assert.equal(res.fbOpacity, '1', 'unhovered .fb-b stays opaque for >= 3:1 icon contrast');
     assert.equal(res.restored, 'false,true', 'state restored from localStorage');
     assert.equal(res.s0, 'false,false');
     assert.equal(res.s1, 'true,false');
@@ -241,6 +254,9 @@ setTimeout(() => {
     assert.equal(res.focusKept, 'up');
     assert.equal(res.s2, 'false,true', 'clicking the other switches');
     assert.equal(res.stored2, 'down');
+    assert.notEqual(res.inFocusOutlineStyle, 'none', 'focused .fb-in keeps a visible focus outline');
+    assert.ok(res.inFocusOutlineWidth >= 2, 'focused .fb-in outline width >= 2px: ' + res.inFocusOutlineWidth);
+    assert.ok(res.inFocusOutlineOffset >= 2, 'focused .fb-in outline offset >= 2px: ' + res.inFocusOutlineOffset);
     assert.equal(res.escClosed, true);
     assert.equal(res.escFocus, 'down');
     assert.equal(res.s3, 'false,true', 'Esc keeps the vote');
