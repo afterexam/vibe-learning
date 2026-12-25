@@ -459,7 +459,7 @@ process.stdin.on('end', async () => {
     const idx = BAD.indexOf('<script>');
     // Stream up to and including <script> while still unclosed JSON (streaming preview)
     delta(BAD.slice(0, idx + 28));
-    await sleep(600);
+    await sleep(1000);
     // Now close the JSON block so it moves to .pend-done and reports real strip telemetry
     delta(BAD.slice(idx + 28));
     await sleep(300);

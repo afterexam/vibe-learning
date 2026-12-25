@@ -370,22 +370,32 @@ test('score() & checkDryRunGate(): pageErrors deducts score and fails dry-run ga
   assert.match(failures[0], /页面报错\(1\)/);
 });
 
-test('parseCheckResult(): handles healthy exit 0, CI known mobile baseline exit 1, and exit 2 failures', () => {
-  const fourOk = [
+test('parseCheckResult(): handles healthy exit 0, 6-viewport narrow desktop attribution, CI known mobile baseline exit 1, and exit 2 failures', () => {
+  assert.deepEqual(EXPECTED_CHECK_VIEWPORTS, ['宽屏', '中等窗口', '窄桌面 1020', '窄桌面 960', '大屏', '手机']);
+
+  const sixOk = [
     '宽屏（1500×900）：没问题。',
     '中等窗口（1143×1000）：没问题。',
+    '窄桌面 1020（1020×900）：没问题。',
+    '窄桌面 960（960×900）：没问题。',
     '大屏（2048×1100）：没问题。',
     '手机（390×844）：没问题。',
   ].join('\n');
-  const okRes = parseCheckResult({ exit: 0, stdout: fourOk, stderr: '' });
+  const okRes = parseCheckResult({ exit: 0, stdout: sixOk, stderr: '' });
   assert.equal(okRes.failed, false);
-  assert.equal(okRes.viewports.length, 4);
+  assert.equal(okRes.viewports.length, 6);
+  assert.deepEqual(okRes.missingViewports, []);
   assert.equal(okRes.issues.length, 0);
 
-  // CI 手机视口已知基线问题：exit 1 且 4 个视口都跑完、stderr 只有常规提醒 -> 不算检查器失败
+  // CI 手机视口已知基线问题 + 窄桌面问题归因（不应误归到中等窗口，非视口含括号提示也不干扰）
   const ciBaselineOut = [
     '宽屏（1500×900）：没问题。',
     '中等窗口（1143×1000）：没问题。',
+    '窄桌面 1020（1020×900）：1 处问题',
+    '提示（非视口补充说明）：不应覆盖当前视口',
+    '- [学习流] 桌面端 SVG 横向溢出：测试 1020',
+    '窄桌面 960（960×900）：1 处问题',
+    '- [学习流] 桌面端 SVG 横向溢出：测试 960',
     '大屏（2048×1100）：没问题。',
     '手机（390×844）：2 处问题',
     '- [备注] 已知手机端问题 1',
@@ -397,8 +407,11 @@ test('parseCheckResult(): handles healthy exit 0, CI known mobile baseline exit 
     stderr: '提醒：没有 scope\n视觉校验提醒（q1）：仅提示',
   });
   assert.equal(ciRes.failed, false);
-  assert.equal(ciRes.viewports.length, 4);
-  assert.equal(ciRes.issues.length, 2);
+  assert.equal(ciRes.viewports.length, 6);
+  assert.equal(ciRes.issues.length, 4);
+  assert.equal(ciRes.issues[0], '窄桌面 1020 [学习流] 桌面端 SVG 横向溢出：测试 1020');
+  assert.equal(ciRes.issues[1], '窄桌面 960 [学习流] 桌面端 SVG 横向溢出：测试 960');
+  assert.ok(!ciRes.issues.some((i) => i.startsWith('中等窗口 ')), 'narrow desktop issues must not be attributed to 中等窗口');
 
   // exit 2 检查器故障 -> fail-closed
   const failExit2 = parseCheckResult({
@@ -410,17 +423,37 @@ test('parseCheckResult(): handles healthy exit 0, CI known mobile baseline exit 
   assert.match(failExit2.error, /exit 2/);
   assert.match(failExit2.error, /格式有问题/);
 
-  // 即使 exit 1，缺少视口输出（例如 Chrome 崩溃或缺失 #vl-check）也必须判定为失败
+  // 即使 exit 0/1，缺少窄桌面视口输出也必须判定为失败并列出 missingViewports
+  const missingNarrow = parseCheckResult({
+    exit: 0,
+    stdout: [
+      '宽屏（1500×900）：没问题。',
+      '中等窗口（1143×1000）：没问题。',
+      '大屏（2048×1100）：没问题。',
+      '手机（390×844）：没问题。',
+    ].join('\n'),
+    stderr: '',
+  });
+  assert.equal(missingNarrow.failed, true);
+  assert.deepEqual(missingNarrow.missingViewports, ['窄桌面 1020', '窄桌面 960']);
+
+  // 即使 exit 1，缺少手机视口输出（例如 Chrome 崩溃或缺失 #vl-check）也必须判定为失败
   const missingViewport = parseCheckResult({
     exit: 1,
-    stdout: '宽屏（1500×900）：没问题。\n中等窗口（1143×1000）：没问题。\n大屏（2048×1100）：没问题。\n',
+    stdout: [
+      '宽屏（1500×900）：没问题。',
+      '中等窗口（1143×1000）：没问题。',
+      '窄桌面 1020（1020×900）：没问题。',
+      '窄桌面 960（960×900）：没问题。',
+      '大屏（2048×1100）：没问题。',
+    ].join('\n'),
     stderr: '手机：没拿到检查结果，页面可能没加载完。',
   });
   assert.equal(missingViewport.failed, true);
   assert.deepEqual(missingViewport.missingViewports, ['手机']);
 
   // 超时被杀 -> fail-closed
-  const killedRes = parseCheckResult({ exit: 1, killed: true, signal: 'SIGTERM', stdout: fourOk, stderr: '' });
+  const killedRes = parseCheckResult({ exit: 1, killed: true, signal: 'SIGTERM', stdout: sixOk, stderr: '' });
   assert.equal(killedRes.failed, true);
 });
 
@@ -705,6 +738,87 @@ setTimeout(() => {
     assert.equal(res.measured.figs.length, 1);
     assert.equal(res.measured.figs[0].fallbackHints, 1);
     assert.equal(res.measured.figs[0].svgs, 0);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('MEASURE headless Chrome: counts foreignObject.vlm-fo overlaps and outside while skipping defs and .st-off', { skip: !CHROME }, () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-measure-katex-'));
+  try {
+    const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; padding: 16px; }
+  #main { width: 720px; }
+  .view-fig { width: 420px; margin: 0; }
+  .dw > svg { display: block; width: 400px; height: 200px; overflow: hidden; }
+  .vlm { display: inline-block; font-size: 16px; line-height: 20px; white-space: nowrap; }
+</style>
+</head>
+<body>
+  <div id="main">
+    <figure class="view-fig v-draw">
+      <div class="dw">
+        <svg viewBox="0 0 400 200" width="400" height="200">
+          <defs>
+            <foreignObject class="vlm-fo" x="20" y="20" width="120" height="30">
+              <div xmlns="http://www.w3.org/1999/xhtml" class="vlm">defs formula</div>
+            </foreignObject>
+            <text x="20" y="40">defs text</text>
+          </defs>
+          <rect x="4" y="4" width="392" height="192" fill="none" stroke="#333"/>
+          <!-- 两个重叠的 foreignObject.vlm-fo（含 .vlm 容器） -->
+          <foreignObject class="vlm-fo" x="20" y="20" width="160" height="40">
+            <div xmlns="http://www.w3.org/1999/xhtml" class="vlm" style="width:100px;height:24px;">E = mc^2</div>
+          </foreignObject>
+          <foreignObject class="vlm-fo" x="30" y="24" width="160" height="40">
+            <div xmlns="http://www.w3.org/1999/xhtml" class="vlm" style="width:100px;height:24px;">a^2 + b^2</div>
+          </foreignObject>
+          <!-- 越界且不含 .vlm 子容器的 foreignObject.vlm-fo（回退读取自身边界框） -->
+          <foreignObject class="vlm-fo" x="360" y="120" width="90" height="30">
+            <div xmlns="http://www.w3.org/1999/xhtml">overflow</div>
+          </foreignObject>
+          <!-- 普通可见 text -->
+          <text x="20" y="160" font-size="14">正常标签</text>
+          <!-- 隐藏的 .st-off 节点，即使坐标与上面重叠且越界也不应计入 -->
+          <g class="st-off">
+            <foreignObject class="vlm-fo" x="20" y="20" width="500" height="40">
+              <div xmlns="http://www.w3.org/1999/xhtml" class="vlm" style="width:480px;height:24px;">hidden step</div>
+            </foreignObject>
+            <text x="20" y="160" font-size="14">隐藏标签</text>
+          </g>
+        </svg>
+      </div>
+    </figure>
+  </div>
+  <script>
+    const pre = document.createElement('pre');
+    pre.id = 'measure-result';
+    pre.textContent = ${MEASURE};
+    document.body.appendChild(pre);
+  </script>
+</body>
+</html>`;
+    const file = path.join(tmpRoot, 'index.html');
+    fs.writeFileSync(file, html);
+    const dom = execFileSync(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1000,800', '--virtual-time-budget=3000', '--dump-dom', pathToFileURL(file).href], {
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const m = dom.match(/<pre id="measure-result">([\s\S]*?)<\/pre>/);
+    assert.ok(m, 'measure-result should be rendered');
+    const measured = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+    assert.equal(measured.figs.length, 1);
+    const fig = measured.figs[0];
+    assert.equal(fig.svgs, 1);
+    // 仅计入 3 个可见 foreignObject.vlm-fo + 1 个可见 text = 4；defs 与 .st-off 中的节点均不计入
+    assert.equal(fig.texts, 4);
+    assert.equal(fig.overlaps, 1);
+    assert.equal(fig.outside, 1);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
