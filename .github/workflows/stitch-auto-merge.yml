@@ -1,5 +1,6 @@
 # 自动合并 Stitch 开的 PR。规则和怎么关见 docs/ci.md「自动合并 Stitch 的 PR」。
-# 安全：这条流程带写权限，所以只读 GitHub 接口，不检出、不运行 PR 里的任何代码；
+# 安全：这条流程带写权限，所以只调 GitHub 接口，不检出、不运行 PR 里的任何代码；
+# 合并前的测试交给 ci.yml 跑，它只有只读权限、没有密钥。
 # workflow_run 和 schedule 用的都是 main 上的这份文件，PR 改不了它。
 name: stitch-auto-merge
 
@@ -37,12 +38,12 @@ jobs:
           (github.event.workflow_run.name == 'ci' ||
            github.event.workflow_run.name == 'eval-live-visual')))))
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 60 # 要等 ci 跑完，一轮里可能测不止一个 PR
     permissions:
-      contents: write # 合并
-      pull-requests: write # 合并
+      contents: write # 合并、建删测试用的临时分支
+      pull-requests: write # 合并、测试没过时留言
       checks: read # 看检查结果
-      actions: write # 合并后在 main 上启动 ci
+      actions: write # 启动 ci
     steps:
       - name: Check and merge one Stitch PR
         id: merge
@@ -54,6 +55,7 @@ jobs:
             const STITCH_ID = 315546542; // google-labs-stitch[bot] 的账号编号，改名、冒名都骗不过
             const ACTIONS_APP = 'github-actions';
             const HOLD = 'hold'; // 贴了这个标签就不自动合
+            const TEST_BRANCH = 'auto-merge-test'; // 合并前跑测试的临时分支，用完就删
             // 碰了这些就不自动合，留给人看
             const SENSITIVE = [
               /^\.git/, // .github/、.githooks/、.gitattributes、.gitignore
@@ -88,6 +90,52 @@ jobs:
               }
             }
 
+            const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+            // 某个提交上最近一次 test：'running'（或还没开始）、'green'、'red'
+            async function testState(ref) {
+              const runs = (await github.paginate(github.rest.checks.listForRef, { ...repo, ref, per_page: 100 }))
+                .filter((r) => r.name === 'test' && r.app?.slug === ACTIONS_APP)
+                .sort((a, b) => b.id - a.id);
+              if (!runs.length || runs[0].status !== 'completed') return 'running';
+              return runs[0].conclusion === 'success' ? 'green' : 'red';
+            }
+
+            const dropTestBranch = () => github.rest.git.deleteRef({ ...repo, ref: `heads/${TEST_BRANCH}` }).catch(() => {});
+
+            // PR 自己的 test 可能是在旧的 main 上跑的：两个 PR 各自都绿，合到一起也会红。
+            // 所以合之前把「最新的 main + 这个 PR」合到临时分支上，再跑一遍。返回 'green'，或者没过的原因。
+            // 不用 PR 的 merge_commit_sha：main 往前走以后，它可能一直停在旧的 main 上
+            async function testOnMain(number, mainSha, headSha) {
+              const { data: cmp } = await github.rest.repos.compareCommitsWithBasehead({ ...repo, basehead: `${mainSha}...${headSha}` });
+              if (cmp.behind_by === 0) return 'green'; // PR 已经带着最新的 main，它自己的 test 就算数
+              // 同样的 main 和 PR 已经测红过，就不再反复跑；两边有一个变了才再测
+              const mark = `<!-- stitch-auto-merge ${mainSha} ${headSha} -->`;
+              const comments = await github.paginate(github.rest.issues.listComments, { ...repo, issue_number: number, per_page: 100 });
+              if (comments.some((c) => c.user?.login === 'github-actions[bot]' && c.body?.includes(mark))) return '在最新的 main 上 test 没过';
+              await dropTestBranch(); // 上次中途断了可能留着
+              let state = 'running';
+              let url = '';
+              try {
+                await github.rest.git.createRef({ ...repo, ref: `refs/heads/${TEST_BRANCH}`, sha: mainSha });
+                const { data: trial } = await github.rest.repos.merge({ ...repo, base: TEST_BRANCH, head: headSha });
+                url = trial.html_url;
+                await github.rest.actions.createWorkflowDispatch({ ...repo, workflow_id: 'ci.yml', ref: TEST_BRANCH });
+                for (let i = 0; i < 75 && state === 'running'; i++) { // 最多 25 分钟，ci 自己的上限是 20 分钟
+                  await sleep(20000);
+                  state = await testState(trial.sha);
+                }
+              } catch (e) {
+                return `没法在最新的 main 上跑 test（${e.status ?? e.message}）`;
+              } finally {
+                await dropTestBranch();
+              }
+              if (state === 'green') return 'green';
+              if (state === 'running') return '在最新的 main 上 test 没跑完';
+              await github.rest.issues.createComment({ ...repo, issue_number: number, body: `${mark}\n和最新的 main（${mainSha.slice(0, 7)}）合到一起后 \`test\` 没过，先不自动合。请把 main 合进这个分支再修。失败记录在 ${url} 的检查里。` });
+              return '在最新的 main 上 test 没过';
+            }
+
             async function blocker(number) {
               const pr = await getPr(number);
               if (pr.state !== 'open' || pr.draft) return { why: '不是开着的正式 PR' };
@@ -117,7 +165,14 @@ jobs:
             for (const { number } of open.filter((p) => p.user?.id === STITCH_ID)) {
               const { why, sha } = await blocker(number);
               if (why) { say(`#${number}：不合，${why}`); continue; }
-              if (dry) { say(`#${number}：会合`); continue; }
+              if (dry) { say(`#${number}：会先在最新的 main 上跑 test，过了就合`); continue; }
+              const tested = await testOnMain(number, main.commit.sha, sha);
+              if (tested !== 'green') { say(`#${number}：不合，${tested}`); continue; }
+              // 等测试的几分钟里，main、PR、标签都可能变了，再看一遍
+              const { data: now } = await github.rest.repos.getBranch({ ...repo, branch: 'main' });
+              if (now.commit.sha !== main.commit.sha) { say(`#${number}：等测试时 main 变了，下次再来`); break; }
+              const again = await blocker(number);
+              if (again.why || again.sha !== sha) { say(`#${number}：不合，${again.why || '等测试时 PR 有新提交'}`); continue; }
               try {
                 await github.rest.pulls.merge({ ...repo, pull_number: number, sha, merge_method: 'merge' });
               } catch (e) {

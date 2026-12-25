@@ -226,7 +226,7 @@ test('home.html and template.html share vendor/vl-svg.css & vendor/vl-svg.js wit
     assert.doesNotMatch(html, /function\s+fitSvgViewBox\b/, `${name} must not duplicate fitSvgViewBox`);
   }
   assert.doesNotMatch(home, /\.dw\s+svg\s*\{/, 'home.html must use .dw > svg rather than .dw svg');
-  assert.match(home, /\.dw\s*>\s*svg\s*\{[^}]*max-height:\s*300px/, 'home.html must keep max-height: 300px');
+  assert.match(home, /\.dw\s*>\s*svg\s*\{[^}]*max-height:\s*420px/, 'home.html must keep relaxed max-height: 420px');
   assert.doesNotMatch(svgCss, /\.dw\s+svg\s*\{/, 'vl-svg.css must use .dw > svg rather than .dw svg');
   assert.match(svgCss, /\.dw\s*>\s*svg\s*\{[^}]*overflow:\s*hidden/, 'vl-svg.css must set overflow: hidden on .dw > svg');
   assert.match(svgJs, /parseSmilDurMs/, 'vl-svg.js must implement parseSmilDurMs');
@@ -357,7 +357,7 @@ test('headless Chrome verifies all 5 SVG scenarios on home.html and parity with 
         layout: {
           overflow: cs3?.overflow,
           maxHeight: cs3?.maxHeight,
-          minWidthInline: svg3?.style.minWidth || '',
+          minWidthInline: (svg3?.style.getPropertyValue('--vl-svg-min-w') || svg3?.style.minWidth || '').trim(),
           dwScrollW: dw3?.scrollWidth || 0,
           dwClientW: dw3?.clientWidth || 0,
           vb: vb3,
@@ -390,7 +390,7 @@ test('headless Chrome verifies all 5 SVG scenarios on home.html and parity with 
 
   // 3. Text collision & viewBox expansion + overflow: hidden + no horizontal scrollbar
   assert.equal(homeRes.layout.overflow, 'hidden', 'home.html .dw > svg computed overflow must be hidden');
-  assert.equal(homeRes.layout.maxHeight, '300px', 'home.html .dw > svg must keep max-height: 300px');
+  assert.equal(homeRes.layout.maxHeight, '420px', 'home.html .dw > svg must keep relaxed max-height: 420px');
   assert.equal(homeRes.layout.minWidthInline, '', 'home.html card SVG must not enable enforceSvgMinWidth');
   assert.ok(homeRes.layout.dwScrollW <= homeRes.layout.dwClientW + 1, `home.html card .dw must not have horizontal overflow (${homeRes.layout.dwScrollW} vs ${homeRes.layout.dwClientW})`);
   assert.match(homeRes.layout.overlapTransform, /translate\(0,/, 'Overlapping label should be nudged vertically');
@@ -425,7 +425,7 @@ test('headless Chrome verifies all 5 SVG scenarios on home.html and parity with 
         prologHasSvg: !!svg1,
         katexFos: svg2 ? svg2.querySelectorAll('foreignObject.vlm-fo').length : 0,
         layoutVbW: Number((svg3?.getAttribute('viewBox') || '').trim().split(/[\\s,]+/)[2] || 0),
-        layoutHasMinWidth: !!(svg3 && svg3.style.minWidth),
+        layoutHasMinWidth: !!(svg3 && svg3.style.getPropertyValue('--vl-svg-min-w').trim()),
         smilFastHasDur: svg4?.querySelector('[id$="fast-blink"] animate')?.hasAttribute('dur') ?? null,
         smilSafeDur: svg4?.querySelector('[id$="safe-move"] animate')?.getAttribute('dur') ?? null,
         pulseAnimName: svg5?.querySelector('[data-anim="pulse"]') ? getComputedStyle(svg5.querySelector('[data-anim="pulse"]')).animationName : '',
@@ -493,4 +493,129 @@ test('home.html safely degrades without errors when window.katex is unavailable'
   assert.equal(res.hasSvg, true, 'SVG should still render without KaTeX');
   assert.equal(res.foCount, 0, 'Should skip foreignObject math replacement when window.katex is absent');
   assert.match(res.textContent, /E = mc\^2/, 'Original text should remain intact');
+});
+
+test('home.html initializes declarative SVG motion custom properties and #btn-motion pauses/resumes draw, pulse, and SMIL', { skip: !CHROME }, async (t) => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-home-motion-e2e-'));
+  t.after(() => fs.rmSync(tmpHome, { recursive: true, force: true }));
+
+  const slug = 'home-motion-e2e';
+  const topicDir = path.join(tmpHome, slug);
+  fs.mkdirSync(path.join(topicDir, 'data', 'qa'), { recursive: true });
+  fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({
+    slug,
+    title: '首页声明式动效回归',
+    scope: '验证首页收藏思维模型的 --st-* 变量初始化与暂停按钮联动',
+    learner: '测试学习者',
+    starters: ['测试'],
+  }));
+
+  const svgDecl = '<svg viewBox="0 0 420 180">' +
+    '<path data-role="hm-draw" data-anim="draw" data-delay="100ms" data-dur="1200ms" stroke-dasharray="6 4" d="M20 35 L220 35" style="fill:none;stroke:var(--accent);stroke-width:3"/>' +
+    '<g data-role="hm-slide" data-anim="slide" data-from="left"><rect x="20" y="65" width="90" height="36" rx="6" style="fill:var(--accent-soft)"/></g>' +
+    '<g data-role="hm-scale" data-anim="scale" data-from="0.75"><rect x="130" y="65" width="90" height="36" rx="6" style="fill:var(--sheet)"/></g>' +
+    '<g data-role="hm-rotate" data-anim="rotate" data-from="-15"><rect x="240" y="65" width="90" height="36" rx="6" style="fill:var(--marker)"/></g>' +
+    '<circle data-role="hm-pulse" data-anim="pulse" cx="370" cy="83" r="14" style="fill:var(--ok)"/>' +
+    '<circle data-role="hm-smil" cx="60" cy="140" r="10" style="fill:var(--accent)"><animate attributeName="cx" from="60" to="320" dur="2s" repeatCount="indefinite"/></circle>' +
+    '</svg>';
+
+  fs.writeFileSync(path.join(topicDir, 'data', 'qa', 'qa-home-motion.json'), JSON.stringify({
+    id: 'qa-home-motion',
+    at: '2026-12-24T00:01:00Z',
+    q: '首页声明式动效思维模型',
+    blocks: [{
+      t: 'view',
+      kind: 'draw',
+      title: '声明式动效模型',
+      alt: '包含 draw/slide/scale/rotate/pulse/SMIL 的思维模型',
+      kept: '2026-12-24T00:05:00Z',
+      svg: svgDecl,
+    }],
+  }));
+
+  const base = await startServer(t, tmpHome);
+  const res = await withCdpPage(`${base}/`, { width: 1280, height: 900 }, async ({ evaluate }) => {
+    return await evaluate(`(() => {
+      const card = document.querySelector('#mlist .model');
+      const svg = card && card.querySelector('.dw > svg');
+      const q = (role) => card && card.querySelector('[data-role="' + role + '"]');
+      const drawEl = q('hm-draw');
+      const slideEl = q('hm-slide');
+      const scaleEl = q('hm-scale');
+      const rotateEl = q('hm-rotate');
+      const pulseEl = q('hm-pulse');
+      const btn = document.getElementById('btn-motion');
+
+      const vars = {
+        len: parseFloat(drawEl.style.getPropertyValue('--st-len')),
+        delay: drawEl.style.getPropertyValue('--st-delay'),
+        dur: drawEl.style.getPropertyValue('--st-dur'),
+        dx: slideEl.style.getPropertyValue('--st-dx'),
+        dy: slideEl.style.getPropertyValue('--st-dy'),
+        scale: scaleEl.style.getPropertyValue('--st-scale'),
+        rot: rotateEl.style.getPropertyValue('--st-rot'),
+      };
+      const before = {
+        btnHidden: btn.hidden,
+        pressed: btn.getAttribute('aria-pressed'),
+        pulseOn: pulseEl.classList.contains('st-pulse-on'),
+        pulseAnim: getComputedStyle(pulseEl).animationName,
+        smilPaused: typeof svg.animationsPaused === 'function' ? svg.animationsPaused() : null,
+      };
+
+      // Force draw active then click pause to verify mid-draw pause clears .st-draw and disables transitions
+      drawEl.classList.add('st-draw');
+      btn.click();
+      const paused = {
+        pressed: btn.getAttribute('aria-pressed'),
+        rootPaused: document.documentElement.classList.contains('vl-motion-paused'),
+        hasDraw: drawEl.classList.contains('st-draw'),
+        dashArray: getComputedStyle(drawEl).strokeDasharray,
+        slideTransDur: getComputedStyle(slideEl).transitionDuration,
+        pulseOn: pulseEl.classList.contains('st-pulse-on'),
+        pulseAnim: getComputedStyle(pulseEl).animationName,
+        smilPaused: typeof svg.animationsPaused === 'function' ? svg.animationsPaused() : null,
+      };
+
+      btn.click();
+      const resumed = {
+        pressed: btn.getAttribute('aria-pressed'),
+        rootPaused: document.documentElement.classList.contains('vl-motion-paused'),
+        pulseOn: pulseEl.classList.contains('st-pulse-on'),
+        pulseAnim: getComputedStyle(pulseEl).animationName,
+        smilPaused: typeof svg.animationsPaused === 'function' ? svg.animationsPaused() : null,
+      };
+
+      return { vars, before, paused, resumed };
+    })()`);
+  });
+
+  assert.ok(res.vars.len >= 200, `expected --st-len >= 200, got ${res.vars.len}`);
+  assert.equal(res.vars.delay, '100ms');
+  assert.equal(res.vars.dur, '1200ms');
+  assert.equal(res.vars.dx, '-24px');
+  assert.equal(res.vars.dy, '0px');
+  assert.equal(res.vars.scale, '0.75');
+  assert.equal(res.vars.rot, '-15deg');
+
+  assert.equal(res.before.btnHidden, false);
+  assert.equal(res.before.pressed, 'false');
+  assert.equal(res.before.pulseOn, true);
+  assert.equal(res.before.pulseAnim, 'st-pulse');
+  assert.equal(res.before.smilPaused, false);
+
+  assert.equal(res.paused.pressed, 'true');
+  assert.equal(res.paused.rootPaused, true);
+  assert.equal(res.paused.hasDraw, false, 'pausing motion on home must clear .st-draw');
+  assert.equal(res.paused.dashArray, '6px, 4px', 'pausing motion on home must restore dashed stroke-dasharray');
+  assert.equal(res.paused.slideTransDur, '0s', 'pausing motion must disable declarative transitions');
+  assert.equal(res.paused.pulseOn, false);
+  assert.equal(res.paused.pulseAnim, 'none');
+  assert.equal(res.paused.smilPaused, true);
+
+  assert.equal(res.resumed.pressed, 'false');
+  assert.equal(res.resumed.rootPaused, false);
+  assert.equal(res.resumed.pulseOn, true);
+  assert.equal(res.resumed.pulseAnim, 'st-pulse');
+  assert.equal(res.resumed.smilPaused, false);
 });

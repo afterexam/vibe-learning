@@ -39,6 +39,17 @@
   font-family: var(--f-body);
   font-size: 14px;
 }
+/* 桌面端限幅在容器 100% 内，零横向溢出；手机等窄屏放开为完整 --vl-svg-min-w，在 .dw 内横向滚动保 11px 可读 */
+@media (min-width: 900px) {
+  .dw > svg {
+    min-width: min(var(--vl-svg-min-w, 0px), 100%);
+  }
+}
+@media (max-width: 899px) {
+  .dw > svg {
+    min-width: var(--vl-svg-min-w, 0px);
+  }
+}
 
 /* 声明式动效规则：支持独立图（.dw）与多步图层（.st-pic），与 vendor/vl-a11y.js 的 initMotionControl 配合 */
 .st-pic [data-step],
@@ -93,6 +104,9 @@
 .st-pic .st-off .st-draw,
 .st-pic .st-draw.st-replay-reset,
 .st-pic .st-replay-reset .st-draw,
+.st-frame:not(.on) .dw .st-draw,
+.st-replay-reset .dw .st-draw,
+.st-replay-reset .st-draw,
 .dw .st-draw.st-off,
 .dw .st-off .st-draw,
 .dw .st-draw.st-replay-reset,
@@ -106,6 +120,12 @@
 .st-pic [data-motion="slide"].st-off,
 .st-pic [data-anim="slide"].st-replay-reset,
 .st-pic [data-motion="slide"].st-replay-reset,
+.st-frame:not(.on) .dw [data-anim="slide"],
+.st-frame:not(.on) .dw [data-motion="slide"],
+.st-replay-reset .dw [data-anim="slide"],
+.st-replay-reset .dw [data-motion="slide"],
+.st-replay-reset [data-anim="slide"],
+.st-replay-reset [data-motion="slide"],
 .dw [data-anim="slide"].st-off,
 .dw [data-motion="slide"].st-off,
 .dw [data-anim="slide"].st-replay-reset,
@@ -116,6 +136,12 @@
 .st-pic [data-motion="scale"].st-off,
 .st-pic [data-anim="scale"].st-replay-reset,
 .st-pic [data-motion="scale"].st-replay-reset,
+.st-frame:not(.on) .dw [data-anim="scale"],
+.st-frame:not(.on) .dw [data-motion="scale"],
+.st-replay-reset .dw [data-anim="scale"],
+.st-replay-reset .dw [data-motion="scale"],
+.st-replay-reset [data-anim="scale"],
+.st-replay-reset [data-motion="scale"],
 .dw [data-anim="scale"].st-off,
 .dw [data-motion="scale"].st-off,
 .dw [data-anim="scale"].st-replay-reset,
@@ -126,6 +152,12 @@
 .st-pic [data-motion="rotate"].st-off,
 .st-pic [data-anim="rotate"].st-replay-reset,
 .st-pic [data-motion="rotate"].st-replay-reset,
+.st-frame:not(.on) .dw [data-anim="rotate"],
+.st-frame:not(.on) .dw [data-motion="rotate"],
+.st-replay-reset .dw [data-anim="rotate"],
+.st-replay-reset .dw [data-motion="rotate"],
+.st-replay-reset [data-anim="rotate"],
+.st-replay-reset [data-motion="rotate"],
 .dw [data-anim="rotate"].st-off,
 .dw [data-motion="rotate"].st-off,
 .dw [data-anim="rotate"].st-replay-reset,
@@ -133,14 +165,29 @@
   rotate: var(--st-rot, -12deg);
 }
 .st-pic .st-replay-reset,
-.dw .st-replay-reset {
+.dw .st-replay-reset,
+.st-frame.st-replay-reset {
   opacity: 0 !important;
   transition: none !important;
   animation: none !important;
 }
+.st-replay-reset [data-anim],
+.st-replay-reset [data-motion],
+.st-replay-reset .st-draw,
+.st-replay-reset .st-pulse-on {
+  transition: none !important;
+  animation: none !important;
+}
 @media (prefers-reduced-motion: reduce) {
+  .st-pic [data-step],
+  .st-pic [data-anim],
+  .st-pic [data-motion],
+  .st-pic [data-focus],
+  .st-pic .st-draw,
+  .st-pic .st-pulse-on,
   .dw [data-anim],
   .dw [data-motion],
+  .dw .st-draw,
   .dw .st-pulse-on {
     transition: none !important;
     animation: none !important;
