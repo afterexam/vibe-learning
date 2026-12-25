@@ -254,8 +254,19 @@ main[tabindex="-1"]:focus {
   outline-offset: 2px;
 }
 
-/* 页面内手动暂停动画时同步停掉脉冲 CSS 动画 */
-:root.vl-motion-paused .st-pulse-on {
+/* 页面内手动暂停动画时同步停掉脉冲、步骤与声明式 SVG 动效过渡 */
+:root.vl-motion-paused .st-pulse-on,
+:root.vl-motion-paused .st-frame,
+:root.vl-motion-paused .st-pic [data-step],
+:root.vl-motion-paused .st-pic [data-say],
+:root.vl-motion-paused .st-pic [data-anim],
+:root.vl-motion-paused .st-pic [data-motion],
+:root.vl-motion-paused .st-pic [data-focus],
+:root.vl-motion-paused .st-pic .st-draw,
+:root.vl-motion-paused .dw [data-anim],
+:root.vl-motion-paused .dw [data-motion],
+:root.vl-motion-paused .dw .st-draw {
+  transition: none !important;
   animation: none !important;
 }
 
