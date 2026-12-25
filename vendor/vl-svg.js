@@ -777,15 +777,57 @@
           moved = true;
         }
       }
-      if (moved) writePlans.push({ svg, items });
+      if (moved) {
+        let svgCTM = null;
+        try {
+          svgCTM = typeof svg.getScreenCTM === 'function' ? svg.getScreenCTM() : null;
+        } catch {
+          svgCTM = null;
+        }
+        const moves = [];
+        for (const it of items) {
+          if (!(it.dy > 0)) continue;
+          let localDx = 0;
+          let localDy = it.dy;
+          if (svgCTM) {
+            let parentEl = it.el.parentElement;
+            while (parentEl && parentEl !== svg && typeof parentEl.getScreenCTM !== 'function') {
+              parentEl = parentEl.parentElement;
+            }
+            if (parentEl && parentEl !== svg && typeof parentEl.getScreenCTM === 'function') {
+              let parentCTM = null;
+              try {
+                parentCTM = parentEl.getScreenCTM();
+              } catch {
+                parentCTM = null;
+              }
+              if (parentCTM) {
+                let invRel = null;
+                try {
+                  invRel = parentCTM.inverse().multiply(svgCTM);
+                } catch {
+                  invRel = null;
+                }
+                if (!invRel) continue;
+                const dx = invRel.c * it.dy;
+                const dy = invRel.d * it.dy;
+                if (!Number.isFinite(dx) || !Number.isFinite(dy)) continue;
+                localDx = dx;
+                localDy = dy;
+              }
+            }
+          }
+          moves.push({ el: it.el, tx: +localDx.toFixed(2) || 0, ty: +localDy.toFixed(2) || 0 });
+        }
+        if (moves.length) writePlans.push({ svg, moves });
+      }
     }
     // 写阶段：集中写回所有需要避让的 transform
-    for (const { svg, items } of writePlans) {
-      for (const it of items) {
-        if (!(it.dy > 0)) continue;
-        if (it.el.dataset.origTransform === undefined) it.el.dataset.origTransform = it.el.getAttribute('transform') || '';
-        const orig = it.el.dataset.origTransform;
-        it.el.setAttribute('transform', ('translate(0,' + (+it.dy.toFixed(2)) + ') ' + orig).trim());
+    for (const { svg, moves } of writePlans) {
+      for (const { el, tx, ty } of moves) {
+        if (el.dataset.origTransform === undefined) el.dataset.origTransform = el.getAttribute('transform') || '';
+        const orig = el.dataset.origTransform;
+        el.setAttribute('transform', ('translate(' + tx + ',' + ty + ') ' + orig).trim());
       }
       movedSvgs.add(svg);
     }
@@ -898,9 +940,14 @@
       const minW = Math.ceil(vb[2] * (SVG_MIN_FONT_PX / safeFs));
       writePlans.push({ svg, minWidth: minW + 'px', maxWidth: Math.max(vb[2], minW) + 'px' });
     }
-    // 写阶段：集中写回 minWidth 与 maxWidth
+    // 写阶段：集中写回 --vl-svg-min-w 与 maxWidth
     for (const { svg, minWidth, maxWidth } of writePlans) {
-      if (minWidth !== null) svg.style.minWidth = minWidth;
+      if (minWidth !== null) {
+        svg.style.setProperty('--vl-svg-min-w', minWidth);
+      } else {
+        svg.style.removeProperty('--vl-svg-min-w');
+      }
+      svg.style.removeProperty('min-width');
       svg.style.maxWidth = maxWidth;
     }
   }

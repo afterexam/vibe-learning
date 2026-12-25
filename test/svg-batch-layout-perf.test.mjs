@@ -313,6 +313,7 @@ test('enhanceDrawingsBatch matches single-SVG enhanceDrawing output and picks up
         const snapshot = (svgs) => svgs.map((svg) => ({
           viewBox: svg.getAttribute('viewBox'),
           minWidth: svg.style.minWidth,
+          vlSvgMinW: svg.style.getPropertyValue('--vl-svg-min-w'),
           maxWidth: svg.style.maxWidth,
           fos: [...svg.querySelectorAll('foreignObject.vlm-fo')].map((fo) => ({
             x: fo.getAttribute('x'),

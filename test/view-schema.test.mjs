@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 
 import {
   VIEW_KINDS,
@@ -13,6 +14,7 @@ import {
 import {
   QUALITY_GATES,
   validateViewBlock,
+  validateBlocks,
   validateAnswer,
   buildRepairPrompt,
   appendTelemetry,
@@ -21,6 +23,7 @@ import {
 } from '../visual-validator.mjs';
 import { checkTopic, codeRev, codeRevAsync, HERE } from '../render.mjs';
 import { repairAnswer, scanAnswer } from '../answer-repair.mjs';
+import { checkAnswer } from '../serve.mjs';
 
 const VALID_SVG =
   '<svg viewBox="0 0 720 220">' +
@@ -538,4 +541,422 @@ test('summarizeTelemetry tracks view_schema and remains backward-compatible with
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('malformed structured view sub-items (string shorthands, empty objects, null/non-object elements) are rejected with gates.view_schema === false', () => {
+  const malformedCases = [
+    {
+      name: 'compare string shorthand items',
+      view: {
+        t: 'view',
+        kind: 'compare',
+        items: ['TCP', 'UDP'],
+        rows: [{ aspect: '可靠性', values: ['高', '低'] }],
+      },
+      expect: /items\[0\]/,
+    },
+    {
+      name: 'compare null item and missing row aspect',
+      view: {
+        t: 'view',
+        kind: 'compare',
+        items: [{ name: 'TCP' }, null],
+        rows: [{ aspect: '', values: ['高', '低'] }],
+      },
+      expect: /items\[1\]/,
+    },
+    {
+      name: 'compare null row',
+      view: {
+        t: 'view',
+        kind: 'compare',
+        items: [{ name: 'TCP' }, { name: 'UDP' }],
+        rows: [null],
+      },
+      expect: /rows\[0\]/,
+    },
+    {
+      name: 'flow string shorthand steps',
+      view: {
+        t: 'view',
+        kind: 'flow',
+        steps: ['第一步', '第二步'],
+      },
+      expect: /steps\[0\]/,
+    },
+    {
+      name: 'flow empty object and null step',
+      view: {
+        t: 'view',
+        kind: 'flow',
+        steps: [{}, null],
+      },
+      expect: /steps\[0\]/,
+    },
+    {
+      name: 'web all null links',
+      view: {
+        t: 'view',
+        kind: 'web',
+        center: { name: 'DNS' },
+        links: [null],
+      },
+      expect: /links\[0\]/,
+    },
+    {
+      name: 'cause null element leaves fewer than 2 objects in chain',
+      view: {
+        t: 'view',
+        kind: 'cause',
+        chain: [{ text: '缓存过期' }, null],
+      },
+      expect: /chain\[1\]/,
+    },
+    {
+      name: 'analogy empty object pair',
+      view: {
+        t: 'view',
+        kind: 'analogy',
+        pairs: [{}],
+      },
+      expect: /pairs\[0\]\.real/,
+    },
+    {
+      name: 'layers null element leaves fewer than 2 objects in layers',
+      view: {
+        t: 'view',
+        kind: 'layers',
+        layers: [{ name: '应用层' }, null],
+      },
+      expect: /layers\[1\]/,
+    },
+    {
+      name: 'instance rows empty object without code',
+      view: {
+        t: 'view',
+        kind: 'instance',
+        rows: [{}],
+      },
+      expect: /rows\[0\]\.label/,
+    },
+    {
+      name: 'timeline string shorthand events',
+      view: {
+        t: 'view',
+        kind: 'timeline',
+        events: ['1997 HTTP/1.1'],
+      },
+      expect: /events\[0\]/,
+    },
+    {
+      name: 'scale null item and non-numeric items',
+      view: {
+        t: 'view',
+        kind: 'scale',
+        items: [null, { name: 'L1', value: 'bad' }],
+      },
+      expect: /items\[0\]/,
+    },
+    {
+      name: 'formula null part',
+      view: {
+        t: 'view',
+        kind: 'formula',
+        tex: 'E = mc^2',
+        parts: [null],
+      },
+      expect: /parts\[0\]/,
+    },
+    {
+      name: 'formula empty object part',
+      view: {
+        t: 'view',
+        kind: 'formula',
+        tex: 'E = mc^2',
+        parts: [{}],
+      },
+      expect: /parts\[0\]\.sym/,
+    },
+    {
+      name: 'tree all null children in root.children',
+      view: {
+        t: 'view',
+        kind: 'tree',
+        root: { name: 'HTTP', children: [null] },
+      },
+      expect: /root\.children\[0\]/,
+    },
+  ];
+
+  for (const c of malformedCases) {
+    const sr = validateStructuredView(c.view, { where: '第 1 张图' });
+    assert.equal(sr.ok, false, `Expected validateStructuredView to fail for: ${c.name}`);
+    assert.ok(sr.errors.some((e) => c.expect.test(e)), `${c.name}: expected ${c.expect} in ${sr.errors.join('; ')}`);
+
+    const ans = validateAnswer([JSON.stringify({ t: 'text', md: '说明' }), JSON.stringify(c.view)].join('\n'));
+    assert.equal(ans.ok, false, `Expected validateAnswer to fail for: ${c.name}`);
+    assert.equal(ans.gates.view_schema, false, `Expected view_schema=false for: ${c.name}`);
+
+    const topicRes = runCheckTopicWithBlocks([{ t: 'text', md: '说明' }, c.view]);
+    assert.ok(
+      topicRes.warnings.some((w) => c.expect.test(w)),
+      `checkTopic parity failed for ${c.name}: ${topicRes.warnings.join('; ')}`,
+    );
+  }
+});
+
+test('renderable numeric names, partial missing fields, boolean/empty values, and mixed null items pass with ok: true and 0 repair calls', async () => {
+  const passCases = [
+    {
+      name: 'tree numeric node names (BST)',
+      view: {
+        t: 'view',
+        kind: 'tree',
+        title: '二叉搜索树',
+        root: { name: 5, children: [{ name: 3 }, { name: 7 }] },
+      },
+      expectWarn: null,
+    },
+    {
+      name: 'compare numeric items[].name',
+      view: {
+        t: 'view',
+        kind: 'compare',
+        title: '版本对比',
+        items: [{ name: 2024 }, { name: 2025 }],
+        rows: [{ aspect: '性能', values: ['1x', '2x'] }],
+      },
+      expectWarn: null,
+    },
+    {
+      name: 'timeline one event missing when',
+      view: {
+        t: 'view',
+        kind: 'timeline',
+        title: 'HTTP 演进',
+        events: [{ when: '1997', what: 'HTTP/1.1' }, { what: 'HTTP/2' }],
+      },
+      expectWarn: /when/,
+    },
+    {
+      name: 'scale one item missing name but has label',
+      view: {
+        t: 'view',
+        kind: 'scale',
+        title: '延迟量级',
+        items: [{ label: '1 ns', value: 1 }, { name: 'RAM', value: 100 }],
+      },
+      expectWarn: /name/,
+    },
+    {
+      name: 'compare one row has empty aspect',
+      view: {
+        t: 'view',
+        kind: 'compare',
+        title: 'TCP vs UDP',
+        items: [{ name: 'TCP' }, { name: 'UDP' }],
+        rows: [
+          { aspect: '', values: ['面向连接', '无连接'] },
+          { aspect: '延迟', values: ['较高', '较低'] },
+        ],
+      },
+      expectWarn: /aspect/,
+    },
+    {
+      name: 'instance rows[].value is boolean true',
+      view: {
+        t: 'view',
+        kind: 'instance',
+        title: '配置项',
+        rows: [{ label: 'keepAlive', value: true }],
+      },
+      expectWarn: null,
+    },
+    {
+      name: 'instance rows[].value is empty string',
+      view: {
+        t: 'view',
+        kind: 'instance',
+        title: '请求头',
+        rows: [{ label: 'X-Custom', value: '' }],
+      },
+      expectWarn: /value/,
+    },
+    {
+      name: 'formula one part missing means',
+      view: {
+        t: 'view',
+        kind: 'formula',
+        title: '质能方程',
+        tex: 'E = mc^2',
+        parts: [{ sym: 'E', means: '能量' }, { sym: 'c' }],
+      },
+      expectWarn: /means/,
+    },
+    {
+      name: 'tree mixed null child alongside valid child',
+      view: {
+        t: 'view',
+        kind: 'tree',
+        root: { name: 'HTTP', children: [null, { name: 'GET' }] },
+      },
+      expectWarn: /root\.children\[0\]/,
+    },
+    {
+      name: 'web mixed null link alongside valid link',
+      view: {
+        t: 'view',
+        kind: 'web',
+        center: { name: 'DNS' },
+        links: [{ rel: 'needs', name: 'UDP 53' }, null],
+      },
+      expectWarn: /links\[1\]/,
+    },
+    {
+      name: 'compare mixed null item alongside 2 valid items',
+      view: {
+        t: 'view',
+        kind: 'compare',
+        items: [{ name: 'TCP' }, { name: 'UDP' }, null],
+        rows: [{ aspect: '延迟', values: ['高', '低'] }],
+      },
+      expectWarn: /items\[2\]/,
+    },
+    {
+      name: 'cause mixed null item alongside 2 valid items',
+      view: {
+        t: 'view',
+        kind: 'cause',
+        chain: [{ text: '缓存过期' }, { text: '回源穿透' }, null],
+      },
+      expectWarn: /chain\[2\]/,
+    },
+    {
+      name: 'layers mixed null item alongside 2 valid layers',
+      view: {
+        t: 'view',
+        kind: 'layers',
+        layers: [{ name: '应用层' }, { name: '传输层' }, null],
+      },
+      expectWarn: /layers\[2\]/,
+    },
+  ];
+
+  const text1 = { t: 'text', md: '先看图。' };
+  for (const c of passCases) {
+    const sr = validateStructuredView(c.view, { where: '第 1 张图' });
+    assert.equal(sr.ok, true, `Expected ok=true for ${c.name}, got errors: ${sr.errors.join('; ')}`);
+    assert.deepEqual(sr.errors, [], `Expected no errors for ${c.name}`);
+    if (c.expectWarn) {
+      assert.ok(
+        sr.warnings.some((w) => c.expectWarn.test(w)),
+        `${c.name}: expected ${c.expectWarn} in warnings: ${sr.warnings.join('; ')}`,
+      );
+    } else {
+      assert.deepEqual(sr.warnings, [], `Expected no warnings for ${c.name}: ${sr.warnings.join('; ')}`);
+    }
+
+    const ansText = [JSON.stringify(text1), JSON.stringify(c.view)].join('\n');
+    const ans = validateAnswer(ansText);
+    assert.equal(ans.ok, true, `Expected validateAnswer ok=true for ${c.name}`);
+    assert.equal(ans.gates.view_schema, true, `Expected view_schema=true for ${c.name}`);
+
+    let calls = 0;
+    const r = await repairAnswer({
+      text: ansText,
+      run: async () => {
+        calls++;
+        return { text: '修图失败' };
+      },
+    });
+    assert.equal(calls, 0, `${c.name}: must not call model for repair`);
+    assert.equal(r.dropped, 0, `${c.name}: must not drop renderable view`);
+    assert.deepEqual(scanAnswer(r.text).slots.map((s) => s.obj), [text1, c.view]);
+  }
+});
+
+test('template.html RENDER and viewHTML handle null and primitive array elements without TypeError or .view-fallback', () => {
+  const html = fs.readFileSync(path.join(HERE, 'template.html'), 'utf8');
+  const startMarker = '  // ---------- 图：每种一个画法 ----------';
+  const endMarker = '  // 画进页面以后：';
+  const startIdx = html.indexOf(startMarker);
+  const endIdx = html.indexOf(endMarker);
+  assert.ok(startIdx >= 0 && endIdx > startIdx, 'Could not locate RENDER/viewHTML block in template.html');
+
+  const snippet = html.slice(startIdx, endIdx) + '\n;({ RENDER, viewHTML });';
+  const warns = [];
+  const escFn = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (m) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+  const ctx = vm.createContext({
+    window: {},
+    console: { warn: (...args) => warns.push(args.join(' ')) },
+    esc: escFn,
+    mathText: escFn,
+    renderKatex: () => null,
+    arr: (v) => (Array.isArray(v) ? v : []),
+    str: (v) => typeof v === 'string' && v.trim().length > 0,
+    md: (s) => String(s == null ? '' : s),
+    REL: { needs: '需要', usedBy: '被用于' },
+    KINDS: Object.fromEntries(VIEW_KINDS.map((k) => [k, k])),
+    VLS: null,
+    reportSvgStrip: () => {},
+  });
+  const { viewHTML } = vm.runInContext(snippet, ctx);
+
+  const dirtyViews = [
+    { t: 'view', kind: 'compare', items: [null, 'bad', { name: 'TCP' }, { name: 'UDP' }], rows: [null, 42, { aspect: '延迟', values: ['高', '低'] }] },
+    { t: 'view', kind: 'flow', steps: [null, 'bad', { title: '发起', body: 'SYN' }] },
+    { t: 'view', kind: 'flow', actors: [null, { id: 'c', name: '客户端' }, { id: 's', name: '服务端' }], steps: [null, { title: 'SYN', from: 'c', to: 's' }] },
+    { t: 'view', kind: 'web', center: null, links: [null, 'bad', { rel: 'needs', name: 'UDP 53' }] },
+    { t: 'view', kind: 'scale', log: true, items: [null, 'bad', { name: 'L1', value: 1 }, { name: 'RAM', value: 100 }] },
+    { t: 'view', kind: 'scale', log: true, items: [null, 'bad'] },
+    { t: 'view', kind: 'formula', tex: 'E = mc^2', parts: [null, 'bad', { sym: 'E', means: '能量' }] },
+    { t: 'view', kind: 'cause', chain: [null, 'bad', { text: '原因' }, { text: '结果' }] },
+    { t: 'view', kind: 'analogy', pairs: [null, 'bad', { real: '索引', like: '目录' }] },
+    { t: 'view', kind: 'layers', layers: [null, 'bad', { name: '应用层' }, { name: '网络层' }] },
+    { t: 'view', kind: 'instance', code: 'line1\nline2', marks: [null, 'bad', { line: 1, note: '首行' }] },
+    { t: 'view', kind: 'instance', rows: [null, 'bad', { label: 'Status', value: '200' }] },
+    { t: 'view', kind: 'timeline', events: [null, 'bad', { when: '2015', what: 'HTTP/2' }] },
+    { t: 'view', kind: 'tree', root: { name: 'HTTP', children: [null, 'bad', [], { name: 'GET' }] } },
+  ];
+
+  assert.equal(viewHTML(null, false), '');
+  for (const v of dirtyViews) {
+    const out = viewHTML(v, false);
+    assert.equal(typeof out, 'string');
+    assert.ok(!out.includes('view-fallback'), `viewHTML fell back to .view-fallback for ${v.kind}: ${out}`);
+  }
+  assert.deepEqual(warns, [], `Expected zero render warnings/TypeErrors, got: ${warns.join('; ')}`);
+});
+
+test('serve.mjs checkAnswer and validateBlocks agree on valid structured views with empty svg: ""', () => {
+  const kindsToCheck = ['compare', 'flow', 'formula', 'tree', 'scale'];
+  for (const kind of kindsToCheck) {
+    const blocks = [
+      { t: 'text', md: `讲解 ${kind}` },
+      { ...VALID_VIEWS[kind], svg: '' },
+    ];
+    const text = blocks.map((b) => JSON.stringify(b)).join('\n');
+    const vb = validateBlocks(blocks, { requireView: true });
+    const ca = checkAnswer(text);
+
+    assert.equal(vb.ok, true, `validateBlocks failed for ${kind} with svg:""`);
+    assert.equal(ca.ok, true, `checkAnswer failed for ${kind} with svg:"": ${ca.errors.join('; ')}`);
+    assert.deepEqual(ca.errors, []);
+    assert.deepEqual(ca.gates, vb.gates, `checkAnswer gates diverged from validateBlocks for ${kind}`);
+    for (const g of QUALITY_GATES) {
+      assert.equal(ca.gates[g], true, `gate ${g} should be true for ${kind} with svg:""`);
+    }
+  }
+
+  // Invalid draw SVG is still rejected with consistent gate breakdown (not all-false)
+  const badDrawBlocks = [
+    { t: 'text', md: '说明' },
+    { t: 'view', kind: 'draw', svg: '' },
+  ];
+  const badVb = validateBlocks(badDrawBlocks, { requireView: true });
+  const badCa = checkAnswer(badDrawBlocks.map((b) => JSON.stringify(b)).join('\n'));
+  assert.equal(badCa.ok, false);
+  assert.equal(badCa.gates.json_format, true);
+  assert.equal(badCa.gates.svg_root_and_viewbox, false);
+  assert.deepEqual(badCa.gates, badVb.gates);
 });
