@@ -111,7 +111,7 @@ export const QUALITY_GATE_HINTS = Object.freeze({
   svg_size_limit: '精简 SVG 体积至 30KB 以内。',
   svg_balanced_tags: '补齐所有未闭合或错配的 SVG 标签（例如 <g>…</g>）。',
   svg_forbidden_tags: '移除禁用标签（如 <style>/<script>/<foreignObject>/<image>/<a>/<iframe>/<use>）、外部引用与 on* 事件属性。',
-  svg_step_parity: '确保 steps 至少有 2 步，且每步的 svg 或 data-step/data-say 页码与 steps 长度一致。',
+  svg_step_parity: '确保 steps 至少有 2 步，且每步的 svg 或 data-step/data-say 页码与 steps 长度一致；data-step/data-say 仅允许用于 kind: "steps" 视图，静态 draw 视图禁止使用。',
   svg_text_density: '精简图内 <text> 标签字数，避免纯文字矩形卡片网格，并补充连线/箭头或非矩形图元等结构编码。',
   svg_highlight_contrast: '高亮底色与文字前景色必须严格配对：在 fill:var(--marker) 图形内写文字必须显式声明 style="fill:var(--marker-ink)"，在 fill:var(--accent) 图形内写文字必须显式声明 style="fill:var(--accent-ink)"，不要省略 fill、使用硬编码颜色或其他语义令牌。',
 });
@@ -1635,20 +1635,13 @@ export function validateSvgMarkup(svg, opts = {}) {
         }
       }
     }
-  } else {
-    // 非 steps 图如果写了 data-step / data-say，检查格式是否合法
-    for (const v of stepMarks) {
-      if (!/^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.test(v)) {
-        gates.svg_step_parity = false;
-        errors.push(`${prefix}data-step「${v}」格式不对`);
-      }
-    }
-    for (const v of sayMarks) {
-      if (!/^\s*\d+\s*$/.test(v)) {
-        gates.svg_step_parity = false;
-        errors.push(`${prefix}data-say「${v}」格式不对`);
-      }
-    }
+  } else if (stepMarks.length > 0 || sayMarks.length > 0) {
+    // 非 steps 视图（如静态 draw 或每步独立 s.svg）不会渲染翻页控件，禁止使用 data-step / data-say
+    gates.svg_step_parity = false;
+    const found = [];
+    if (stepMarks.length > 0) found.push(`data-step（${stepMarks.length} 处）`);
+    if (sayMarks.length > 0) found.push(`data-say（${sayMarks.length} 处）`);
+    errors.push(`${prefix}非 steps 视图禁止使用 ${found.join('、')}（不会触发翻页）；请移除这些属性，或改用带 steps 数组的 kind: "steps" 视图`);
   }
 
   // Gate: svg_text_density
@@ -1665,7 +1658,7 @@ export function validateSvgMarkup(svg, opts = {}) {
       if (words === 0) continue;
       metrics.textCount++;
       metrics.totalWords += words;
-      if (entry.inDataSay) {
+      if (Array.isArray(steps) && entry.inDataSay) {
         metrics.dataSayTextCount++;
         metrics.dataSayWords += words;
         const g = sayGroups.get(entry.sayId) || { words: 0, preview: '' };
@@ -1936,7 +1929,7 @@ export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt 
     '- SVG 必须有完整 <svg viewBox="...">…</svg>、体积小于 30KB、标签严格闭合；严禁使用 <use>/<set>/<discard>/<mpath>/<style>/<image>/<foreignObject>/<a>/<script>/<iframe>、外部 href/url(...) 引用或任何 on* 内联事件属性。\n' +
     '- 连续动效仅允许受控 SMIL 标签 <animate> 与 <animateTransform>（单图 ≤ 20 个、dur ≥ 0.2s），仅使用安全属性（attributeName/type/from/to/values/dur/begin/repeatCount/keyTimes/calcMode/fill），且 attributeName 仅限视觉几何与样式属性（如 opacity/transform/stroke-dashoffset/cx/cy/x/y/r/width/height/fill/stroke），严禁修改 href/xlink:href。\n' +
     '- 声明式动效 data-anim / data-motion 仅允许 draw/slide/scale/rotate/pulse。\n' +
-    '- steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应；话写在图里时每页只写一句短话包在 <g data-say> 里（每页不超过 ' + MAX_SAY_UNITS_PER_STEP + ' 字），不要堆成段落。\n' +
+    '- data-step / data-say 仅允许用于带 steps 数组的 kind: "steps" 视图，静态 draw 视图禁止使用；steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应，话写在图里时每页只写一句短话包在 <g data-say> 里（每页不超过 ' + MAX_SAY_UNITS_PER_STEP + ' 字），不要堆成段落。\n' +
     '- 严禁使用平铺的纯文字矩形卡片框做文字幻灯片：请移除纯文字卡片框，每个标签 <text> 缩短到 ' + MAX_LABEL_UNITS + ' 字以内（汉字逐字计、英文按词计），整图标签合计不超过 ' + MAX_LABEL_TOTAL_UNITS + ' 字。\n' +
     '- 必须补充有效的视觉结构编码：至少包含关系连线/箭头（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的层级嵌套 <rect> 包含结构。\n' +
     '- 高亮底色与文字前景色必须配对：在 fill:var(--marker) 图形上写文字必须显式声明 style="fill:var(--marker-ink)"，在 fill:var(--accent) 图形上写文字必须显式声明 style="fill:var(--accent-ink)"，不要省略 fill 或使用 var(--ink)/var(--ink-2)/var(--ink-3)。\n' +
