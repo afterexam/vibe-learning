@@ -147,7 +147,8 @@ setTimeout(() => {
     if (!svg) continue;
     const dw = svg.parentElement;
     out.cases[title] = {
-      minW: parseFloat(svg.style.minWidth) || 0,
+      minW: parseFloat(svg.style.getPropertyValue('--vl-svg-min-w')) || 0,
+      inlineMinW: svg.style.minWidth || '',
       maxW: parseFloat(svg.style.maxWidth) || 0,
       dwClientW: dw.clientWidth,
       dwScrollW: dw.scrollWidth,
@@ -173,9 +174,12 @@ setTimeout(() => {
 
     assert.equal(res.streamOverflow, false, 'desktop stream should not horizontally overflow');
 
-    // 0.85em (11.9px): minWidth <= 600px, no .dw horizontal scroll on 1500px desktop
-    assert.ok(res.cases['case-em'].minW > 500 && res.cases['case-em'].minW <= 600, `0.85em minWidth should be <= 600, got ${res.cases['case-em'].minW}`);
-    assert.ok(res.cases['case-em'].dwScrollW <= res.cases['case-em'].dwClientW + 1, `0.85em should not scroll on desktop: ${JSON.stringify(res.cases['case-em'])}`);
+    // 0.85em (11.9px): --vl-svg-min-w <= 600px, no .dw horizontal scroll on 1500px desktop
+    assert.ok(res.cases['case-em'].minW > 500 && res.cases['case-em'].minW <= 600, `0.85em --vl-svg-min-w should be <= 600, got ${res.cases['case-em'].minW}`);
+    for (const [name, c] of Object.entries(res.cases)) {
+      assert.equal(c.inlineMinW, '', `${name} should not write inline svg.style.minWidth`);
+      assert.ok(c.dwScrollW <= c.dwClientW + 2, `${name} should not horizontally overflow on 1500px desktop: ${JSON.stringify(c)}`);
+    }
 
     // 55% (7.7px): Math.ceil(600 * 11 / 7.7) = 858
     assert.equal(res.cases['case-pct'].minW, 858, `55% minWidth should be 858, got ${res.cases['case-pct'].minW}`);
@@ -237,7 +241,12 @@ setTimeout(() => {
   const prevBtn = st && st.querySelector('[data-stmove="-1"]');
   const curStep = () => [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on'));
   const snapshots = [];
-  const record = (label) => snapshots.push({ label, step: curStep(), minWidth: svg ? svg.style.minWidth : '' });
+  const record = (label) => snapshots.push({
+    label,
+    step: curStep(),
+    minWidth: svg ? svg.style.getPropertyValue('--vl-svg-min-w').trim() : '',
+    computedMinWidth: svg ? getComputedStyle(svg).minWidth : '',
+  });
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   (async () => {
     record('init-step-1');
@@ -277,10 +286,11 @@ setTimeout(() => {
       [0, 1, 2, 1, 0],
       `should navigate 1 -> 2 -> 3 -> 2 -> 1, got ${JSON.stringify(res.snapshots)}`,
     );
-    // 第三步最小字号 9px：Math.ceil(600 * 11 / 9) = 734px，所有页都应保持 734px 不变
+    // 第三步最小字号 9px：Math.ceil(600 * 11 / 9) = 734px，所有页都应保持 734px 不变（手机端生效为 computed minWidth=734px）
     const expectedMinWidth = '734px';
     for (const snap of res.snapshots) {
-      assert.equal(snap.minWidth, expectedMinWidth, `${snap.label} should keep minWidth=${expectedMinWidth}, got ${snap.minWidth}`);
+      assert.equal(snap.minWidth, expectedMinWidth, `${snap.label} should keep --vl-svg-min-w=${expectedMinWidth}, got ${snap.minWidth}`);
+      assert.equal(snap.computedMinWidth, expectedMinWidth, `${snap.label} should keep mobile computed minWidth=${expectedMinWidth}, got ${snap.computedMinWidth}`);
     }
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });

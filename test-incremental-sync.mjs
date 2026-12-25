@@ -348,9 +348,10 @@ try {
 
   await send('Page.enable');
   await send('Runtime.enable');
-  // 在页面加载前挂钩 window.fetch，统计所有 api/col、api/doc、api/rev 请求
+  // 在页面加载前挂钩 window.fetch，统计所有 api/col、api/doc、api/rev 请求，并关闭首次引导教程（避免并行 CI 慢时教程弹窗将 #main 置为 inert 导致选区失败）
   await send('Page.addScriptToEvaluateOnNewDocument', {
     source: `
+      try { localStorage.setItem('vl-tour-learn', '1'); localStorage.setItem('vl-tour-home', '1'); } catch {}
       window.__NET = [];
       const _origFetch = window.fetch.bind(window);
       window.fetch = async function(input, init) {

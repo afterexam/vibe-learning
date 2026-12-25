@@ -232,7 +232,7 @@ async function callTool(name, args = {}) {
     if (validateMode === 'answer' || validateMode === 'repair') {
       const requireView = validateMode === 'answer';
       const card = meta?.card === true;
-      const v = validateBlocks(objs, { requireView, card });
+      const v = validateBlocks(objs, { requireView, card, askBack: true }); // 这一问让不让追问，交回去以后由 serve.mjs 再看一遍
       if (!v.ok) {
         const rejects = meta ? meta.rejects : 0;
         if (rejects < MAX_LOCAL_REJECTS) {
