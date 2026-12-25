@@ -692,14 +692,55 @@
       }
     }
     if (moved) {
+      let svgCTM = null;
+      try {
+        svgCTM = typeof svg.getScreenCTM === 'function' ? svg.getScreenCTM() : null;
+      } catch {
+        svgCTM = null;
+      }
+      let applied = false;
       for (const it of items) {
         if (!(it.dy > 0)) continue;
+        let localDx = 0;
+        let localDy = it.dy;
+        if (svgCTM) {
+          let parentEl = it.el.parentElement;
+          while (parentEl && parentEl !== svg && typeof parentEl.getScreenCTM !== 'function') {
+            parentEl = parentEl.parentElement;
+          }
+          if (parentEl && parentEl !== svg && typeof parentEl.getScreenCTM === 'function') {
+            let parentCTM = null;
+            try {
+              parentCTM = parentEl.getScreenCTM();
+            } catch {
+              parentCTM = null;
+            }
+            if (parentCTM) {
+              let invRel = null;
+              try {
+                invRel = parentCTM.inverse().multiply(svgCTM);
+              } catch {
+                invRel = null;
+              }
+              if (!invRel) continue;
+              const dx = invRel.c * it.dy;
+              const dy = invRel.d * it.dy;
+              if (!Number.isFinite(dx) || !Number.isFinite(dy)) continue;
+              localDx = dx;
+              localDy = dy;
+            }
+          }
+        }
         if (it.el.dataset.origTransform === undefined) it.el.dataset.origTransform = it.el.getAttribute('transform') || '';
         const orig = it.el.dataset.origTransform;
-        it.el.setAttribute('transform', ('translate(0,' + (+it.dy.toFixed(2)) + ') ' + orig).trim());
+        const tx = +localDx.toFixed(2) || 0;
+        const ty = +localDy.toFixed(2) || 0;
+        it.el.setAttribute('transform', ('translate(' + tx + ',' + ty + ') ' + orig).trim());
+        applied = true;
       }
+      return applied;
     }
-    return moved;
+    return false;
   }
 
   // 图形或公式超出声明的 viewBox 时，自动加一点留白扩开 viewBox，不让边界把图切掉
