@@ -2417,50 +2417,107 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   // 侧栏卡片对齐到它引用的那段文字；挤在一起时往下让，点开的那张对齐，前面的往上让
   const GAP = 10;
   let layoutFrame = 0;
-  const ro = new ResizeObserver(() => { if (!layoutFrame) layoutFrame = requestAnimationFrame(() => { layoutFrame = 0; layoutRail(); }); });
+  function scheduleLayout() {
+    if (layoutFrame) return;
+    layoutFrame = requestAnimationFrame(() => {
+      layoutFrame = 0;
+      layoutRail();
+    });
+  }
+  const ro = new ResizeObserver(scheduleLayout);
+  function buildAnchorMap(main) {
+    const cmByT = new Map();
+    for (const el of main.querySelectorAll('.cm[data-t]')) {
+      const t = el.dataset.t;
+      if (!cmByT.has(t)) cmByT.set(t, el);
+    }
+    const qaElById = new Map();
+    for (const el of main.querySelectorAll('.qa[data-qa]')) {
+      const id = el.dataset.qa;
+      if (!qaElById.has(id)) qaElById.set(id, el);
+    }
+    return { cmByT, qaElById };
+  }
   // 手机上贴在划的那段正下方的卡片：盖在正文上，把那段的下边距撑开，正文文字一个字不多（备注的位置是按文字算的）
-  function layoutInline(main) {
+  function layoutInline(main, anchors, inlineCards) {
+    // 清理阶段：统一重置已有内联边距
     main.querySelectorAll('[data-inline-gap]').forEach((el) => { el.style.marginBottom = ''; delete el.dataset.inlineGap; });
+    const cards = inlineCards || [...main.querySelectorAll(':scope > .card.inline')];
+    if (!cards.length) return;
+    const { cmByT, qaElById } = anchors || buildAnchorMap(main);
+    // 读阶段 1：批量读取缩放系数、卡片高度与各唯一目标块的初始 marginBottom
     const z = main.currentCSSZoom || 1;
-    for (const c of main.querySelectorAll(':scope > .card.inline')) {
-      const a = main.querySelector('.cm[data-t="' + CSS.escape(c.dataset.t) + '"]');
-      const blk = a ? a.closest('p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, table, figure, svg, .md') || a : main.querySelector('.qa[data-qa="' + CSS.escape(c.dataset.qa) + '"]');
+    const entries = [];
+    const boxMargins = new Map();
+    for (const c of cards) {
+      const a = cmByT.get(c.dataset.t);
+      const blk = a ? a.closest('p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, table, figure, svg, .md') || a : qaElById.get(c.dataset.qa);
       if (!blk) continue;
       const box = blk.closest('svg') || blk;
-      const mb = parseFloat(getComputedStyle(box).marginBottom) || 0;
-      box.style.marginBottom = (mb + c.offsetHeight + 16) + 'px';
-      box.dataset.inlineGap = '1';
-      c.style.top = Math.round((box.getBoundingClientRect().bottom - main.getBoundingClientRect().top) / z + 8) + 'px';
+      const h = c.offsetHeight;
+      if (!boxMargins.has(box)) boxMargins.set(box, parseFloat(getComputedStyle(box).marginBottom) || 0);
+      boxMargins.set(box, boxMargins.get(box) + h + 16);
+      entries.push({ c, box });
     }
+    if (!entries.length) return;
+    // 写阶段 1：集中写入受影响块的下边距与标记
+    for (const [box, mb] of boxMargins) {
+      box.style.marginBottom = mb + 'px';
+      box.dataset.inlineGap = '1';
+    }
+    // 读阶段 2：在全部边距写入完成后统一读取正文顶部与各目标块底部位置
+    const mainTop = main.getBoundingClientRect().top;
+    const boxBottoms = new Map();
+    for (const box of boxMargins.keys()) boxBottoms.set(box, box.getBoundingClientRect().bottom);
+    const tops = entries.map(({ box }) => Math.round((boxBottoms.get(box) - mainTop) / z + 8));
+    // 写阶段 2：集中写入每张内联卡片的 top
+    for (let i = 0; i < entries.length; i++) entries[i].c.style.top = tops[i] + 'px';
   }
   function layoutRail() {
+    if (layoutFrame) { cancelAnimationFrame(layoutFrame); layoutFrame = 0; }
     const rail = $('rail');
     const main = $('main');
     if (!rail || !main) return;
-    layoutInline(main);
+    const inlineCards = [...main.querySelectorAll(':scope > .card.inline')];
     const cards = [...rail.querySelectorAll('.card')];
-    for (const c of cards) { const b = c.querySelector('.card-body'); if (b) b.classList.toggle('clip', b.scrollHeight > b.clientHeight + 2); }
-    if (!cards.length || getComputedStyle(cards[0]).position !== 'absolute') { rail.style.minHeight = ''; return; }
+    const anchors = (inlineCards.length || cards.length) ? buildAnchorMap(main) : null;
+    layoutInline(main, anchors, inlineCards);
+    if (!cards.length) { rail.style.minHeight = ''; return; }
+    // 读阶段：集中读取 .card-body 溢出状态、定位模式、锚点坐标与卡片高度
+    const clips = cards.map((c) => {
+      const b = c.querySelector('.card-body');
+      return b ? { b, clip: b.scrollHeight > b.clientHeight + 2 } : null;
+    });
+    if (getComputedStyle(cards[0]).position !== 'absolute') {
+      for (const x of clips) if (x) x.b.classList.toggle('clip', x.clip);
+      rail.style.minHeight = '';
+      return;
+    }
     const base = rail.getBoundingClientRect().top;
     // 宽窗口里问答区是放大的（见 --z）：量出来的位置是放大后的，卡片的 top 要按没放大的写
     const z = rail.currentCSSZoom || 1;
     const items = cards.map((c) => {
-      const a = main.querySelector('.cm[data-t="' + CSS.escape(c.dataset.t) + '"]') || main.querySelector('.qa[data-qa="' + CSS.escape(c.dataset.qa) + '"]');
+      const a = anchors.cmByT.get(c.dataset.t) || anchors.qaElById.get(c.dataset.qa);
       return { c, want: a ? (a.getBoundingClientRect().top - base) / z - 8 : 0, h: c.offsetHeight };
-    }).sort((x, y) => x.want - y.want);
+    });
+    // 计算阶段：排序并按激活卡片向上避让、其余向下避让
+    items.sort((x, y) => x.want - y.want);
     const pos = items.map((x) => x.want);
     const k = items.findIndex((x) => x.c.dataset.t === S.active);
     if (k >= 0) for (let i = k - 1; i >= 0; i--) pos[i] = Math.min(pos[i], pos[i + 1] - items[i].h - GAP);
     for (let i = 0; i < items.length; i++) pos[i] = Math.max(pos[i], i ? pos[i - 1] + items[i - 1].h + GAP : 0);
-    items.forEach((x, i) => { x.c.style.top = Math.round(pos[i]) + 'px'; });
     const last = items.length - 1;
-    rail.style.minHeight = Math.ceil(pos[last] + items[last].h + 24) + 'px';
+    const minHeight = Math.ceil(pos[last] + items[last].h + 24) + 'px';
+    // 写阶段：集中切换 .clip 并写入卡片位置与侧栏最小高度
+    for (const x of clips) if (x) x.b.classList.toggle('clip', x.clip);
+    for (let i = 0; i < items.length; i++) items[i].c.style.top = Math.round(pos[i]) + 'px';
+    rail.style.minHeight = minHeight;
   }
   function activate(t) {
     S.active = t || null;
     document.querySelectorAll('#rail .card, #main > .card').forEach((c) => c.classList.toggle('on', c.dataset.t === S.active));
     document.querySelectorAll('#main .cm').forEach((s) => s.classList.toggle('on', s.dataset.t === S.active));
-    layoutRail();
+    scheduleLayout();
   }
   // 还没问出去的空备注，点到别处就不要了
   // 刚点开、还没说第一句的复述页不在这里扔：它就是正打开着的这一页
@@ -2722,7 +2779,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     renderStream();
     // 从备注页点顶栏的「预习」「学」「复习」：回到开头那一页，再滚到那一段
     const part = opt.part ? $('part-' + opt.part) : null;
-    if (part) { part.scrollIntoView({ block: 'start' }); markPart(); layoutRail(); return; }
+    if (part) { part.scrollIntoView({ block: 'start' }); markPart(); scheduleLayout(); return; }
     const box = $('stream-scroll');
     const hl = opt.qa && opt.mark != null ? document.querySelector('#qa-' + CSS.escape(opt.qa) + ' ' + (opt.in === 'q' ? '.q' : '.a') + ' .hl[data-m="' + opt.mark + '"]') : null;
     const kb = opt.qa && opt.fig != null ? document.querySelector('#qa-' + CSS.escape(opt.qa) + ' [data-keep][data-i="' + opt.fig + '"]') : null;
@@ -2733,7 +2790,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const f = hl ? (hl.namespaceURI === SVG_NS ? hl.closest('.view-fig') : hl) : fig || (opt.qa ? el.querySelector('.a') : el);
       if (f) { f.classList.remove('flash'); void f.offsetWidth; f.classList.add('flash'); }
     } else box.scrollTop = scrollMemo[S.page] != null ? scrollMemo[S.page] : S.page || (COURSE() && getQAIndex().hasLesson) ? 0 : box.scrollHeight; // 课程那一集从头看起
-    layoutRail();
+    scheduleLayout();
   }
   window.addEventListener('popstate', (e) => {
     // 手改了地址栏里 # 后面的部分，这一步没有记录：补上
@@ -3588,7 +3645,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (quiet) { void st.offsetWidth; st.classList.remove('st-instant'); }
     requestAnimationFrame(() => { if (stepOf(st) === k) { prepMotion(st); settleStepSvgs(); syncDrawIn(st.querySelector('.st-pic'), !!quiet); } }); // 刚画进页面时量不到位置，下一帧再量一次
     if (st.dataset.key) S.stepAt[st.dataset.key] = k;
-    if (!quiet) layoutRail();
+    if (!quiet) scheduleLayout();
   }
   const stepOf = (st) => [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on'));
   // 兜底：模型有时把「只想在这一页出现」的图写成 data-step="3"（没写结束页），后面几页的图又画在同一块，翻过去就叠成一团。
@@ -3845,7 +3902,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const d = e.target;
     if (!d || !d.dataset || !d.dataset.fold) return;
     if (d.open) S.open.add(d.dataset.fold); else S.open.delete(d.dataset.fold);
-    layoutRail();
+    scheduleLayout();
   }, true);
 
   // ---------- 点击和输入 ----------
@@ -4110,7 +4167,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (fresh) el.replaceWith(fresh); else el.remove();
     });
     if (focusKey) fbRefocus(focusKey);
-    layoutRail();
+    scheduleLayout();
   }
   function sendFeedback(body) {
     if (!/^https?:$/.test(location.protocol)) return Promise.resolve(true); // 本地文件打开（检查用）时没有服务
