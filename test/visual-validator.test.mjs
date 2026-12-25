@@ -1043,8 +1043,11 @@ test('Highlight contrast step ranges & default text coordinates: data-say isolat
     '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--marker)"/>' +
     '<text data-step="1-1" data-say="2" x="120" y="66" text-anchor="middle" style="fill:var(--ink)">永不可见</text>' +
     '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '<g data-say="1"><text x="320" y="66" style="fill:var(--ink)">第一步</text></g>' +
     '</svg>';
-  const rNever = validateSvgMarkup(neverVisible);
+  const rNever = validateSvgMarkup(neverVisible, {
+    steps: [{ say: '第一步' }, { say: '第二步' }],
+  });
   assert.equal(rNever.ok, true, rNever.errors.join('; '));
   assert.equal(rNever.gates.svg_highlight_contrast, true);
 
