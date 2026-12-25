@@ -116,9 +116,11 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 - 没碰工作流、依赖、安装脚本、第三方库、给 AI 的说明，也没碰 `serve.mjs`、`mcp-server.mjs`（登录、文件权限都在里面）。完整名单在工作流的 `SENSITIVE` 里。
 - 没有 `hold` 标签。
 
+合之前还要在**最新的 `main`** 上再测一遍：把「现在的 `main` + 这个 PR」合到临时分支 `auto-merge-test`，在上面跑 `ci`，过了才合，用完就删。PR 自己的 `test` 可能是在旧的 `main` 上跑的，两个 PR 各自都绿，合到一起也会红（#87 和 #90 就是这样）。每个 PR 因此多等一轮 `ci`，约 6 分钟；分支里已经带着最新 `main` 的 PR 不用再测。没过的不合，会在 PR 上留言，等 `main` 或 PR 有新提交再测；想原样重测，删掉那条留言。
+
 一次只合一个，合完在 `main` 上启动 `ci`，过了再合下一个；`main` 的 CI 红了就停下，等人修。工作流自带的 token 合并时不会自己触发 `main` 的 CI，所以要由它启动。
 
-它不检出、不运行 PR 里的代码，只读 GitHub 接口；运行的总是 `main` 上的那份工作流。
+它自己不检出、不运行 PR 里的代码，只调 GitHub 接口；运行的总是 `main` 上的那份工作流。合并前的测试由 `ci` 跑，它只有只读权限、没有密钥。
 
 - **拦住一个 PR**：贴 `hold` 标签（没有就先建一个）。
 - **整个关掉**：Actions → stitch-auto-merge → 右上角 `…` → Disable workflow。
