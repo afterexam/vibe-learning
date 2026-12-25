@@ -1,0 +1,120 @@
+# 自动合并 Stitch 开的 PR。规则和怎么关见 docs/ci.md「自动合并 Stitch 的 PR」。
+# 安全：这条流程带写权限，所以只读 GitHub 接口，不检出、不运行 PR 里的任何代码；
+# workflow_run 和 schedule 用的都是 main 上的这份文件，PR 改不了它。
+name: stitch-auto-merge
+
+on:
+  workflow_run:
+    workflows: [ci, eval-live-visual]
+    types: [completed]
+  schedule:
+    - cron: "17,47 * * * *" # 兜底：上面的事件漏了，也会半小时内补上
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "只看哪些会合，不真的合"
+        type: boolean
+        default: true
+
+permissions: {}
+
+# 一次只跑一个，避免两个 PR 同时合
+concurrency:
+  group: stitch-auto-merge
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write # 合并
+      pull-requests: write # 合并
+      checks: read # 看检查结果
+      actions: write # 合并后在 main 上启动 ci
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        with:
+          script: |
+            const STITCH_ID = 315546542; // google-labs-stitch[bot] 的账号编号，改名、冒名都骗不过
+            const ACTIONS_APP = 'github-actions';
+            const HOLD = 'hold'; // 贴了这个标签就不自动合
+            // 碰了这些就不自动合，留给人看
+            const SENSITIVE = [
+              /^\.git/, // .github/、.githooks/、.gitattributes、.gitignore
+              /(^|\/)(package(-lock)?\.json|npm-shrinkwrap\.json|\.npmrc)$/,
+              /^scripts\//, /^install\.(sh|ps1)$/, /^setup\.mjs$/, /^mac\//,
+              /^(plugin|mcp_config)\.json$/, /^(AGENTS|CLAUDE|SKILL)\.md$/,
+              /^vendor\/(?!vl-)/, // 第三方库；vl- 开头的是自己写的
+              /^(serve|mcp-server)\.mjs$/, // 登录、文件权限、AI 能用哪些工具
+            ];
+            const OK = new Set(['success', 'skipped', 'neutral']);
+            const dry = process.env.DRY_RUN === 'true';
+            const repo = context.repo;
+            const say = (s) => { core.info(s); core.summary.addRaw(`${s}\n\n`); };
+
+            // 一个提交上的检查：'green'，或者没绿的原因。must 里的每项都要在而且通过
+            async function checks(ref, must, onlyMust = false) {
+              let runs = await github.paginate(github.rest.checks.listForRef, { ...repo, ref, per_page: 100 });
+              // main 上连着合几个时，排队的旧 ci 会被新的顶掉（cancelled），不算没过
+              if (onlyMust) runs = runs.filter((r) => must.includes(r.name) && r.conclusion !== 'cancelled');
+              const bad = runs.find((r) => r.status !== 'completed' || !OK.has(r.conclusion));
+              if (bad) return `检查 ${bad.name} 是 ${bad.conclusion || bad.status}`;
+              const missing = must.find((n) => !runs.some((r) => r.app?.slug === ACTIONS_APP && r.name === n && r.conclusion === 'success'));
+              return missing ? `检查 ${missing} 还没通过` : 'green';
+            }
+
+            // 刚合过别的 PR 时，GitHub 要几秒才算出有没有冲突
+            async function getPr(number) {
+              for (let i = 0; ; i++) {
+                const { data } = await github.rest.pulls.get({ ...repo, pull_number: number });
+                if (data.mergeable !== null || data.state !== 'open' || i >= 4) return data;
+                await new Promise((r) => setTimeout(r, 3000));
+              }
+            }
+
+            async function blocker(number) {
+              const pr = await getPr(number);
+              if (pr.state !== 'open' || pr.draft) return { why: '不是开着的正式 PR' };
+              if (pr.user?.id !== STITCH_ID || pr.user.type !== 'Bot') return { why: '不是 Stitch 开的' };
+              if (pr.head.repo?.full_name !== `${repo.owner}/${repo.repo}` || pr.base.ref !== 'main') return { why: '不是本仓库合进 main 的 PR' };
+              if (pr.labels.some((l) => l.name === HOLD)) return { why: `有 ${HOLD} 标签` };
+              const files = await github.paginate(github.rest.pulls.listFiles, { ...repo, pull_number: number, per_page: 100 });
+              if (files.length !== pr.changed_files) return { why: '改动的文件没列全' };
+              const hit = files.flatMap((f) => [f.filename, f.previous_filename]).find((f) => f && SENSITIVE.some((re) => re.test(f)));
+              if (hit) return { why: `碰了 ${hit}，要人看` };
+              const state = await checks(pr.head.sha, ['test', 'eval']);
+              if (state !== 'green') return { why: state };
+              if (pr.mergeable !== true) return { why: pr.mergeable === false ? '有冲突' : 'GitHub 还没算好有没有冲突' };
+              return { sha: pr.head.sha };
+            }
+
+            // main 的离线 CI 没绿就先不合：上一个合完、CI 过了，才轮到下一个
+            const { data: main } = await github.rest.repos.getBranch({ ...repo, branch: 'main' });
+            const mainState = await checks(main.commit.sha, ['test'], true);
+            if (mainState !== 'green' && !dry) {
+              say(`main：${mainState}，这次不合`);
+              await core.summary.write();
+              return;
+            }
+
+            const open = await github.paginate(github.rest.pulls.list, { ...repo, state: 'open', base: 'main', sort: 'created', direction: 'asc', per_page: 100 });
+            for (const { number } of open.filter((p) => p.user?.id === STITCH_ID)) {
+              const { why, sha } = await blocker(number);
+              if (why) { say(`#${number}：不合，${why}`); continue; }
+              if (dry) { say(`#${number}：会合`); continue; }
+              try {
+                await github.rest.pulls.merge({ ...repo, pull_number: number, sha, merge_method: 'merge' });
+              } catch (e) {
+                say(`#${number}：GitHub 没让合（${e.status}）`);
+                continue;
+              }
+              say(`#${number}：已合`);
+              // 用工作流自带的 token 合并，不会触发 main 上 push 的 ci，要自己启动
+              await github.rest.actions.createWorkflowDispatch({ ...repo, workflow_id: 'ci.yml', ref: 'main' });
+              break; // 一次只合一个，等 main 的 ci 过了再合下一个
+            }
+            await core.summary.write();
