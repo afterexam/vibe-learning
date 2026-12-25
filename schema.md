@@ -7,7 +7,8 @@
 | `profile.json` | 学习者（可选） | `{"learner": "学习者是谁、喜欢怎么学"}`，新开的项目都带上这段；没有就用默认的 |
 | `settings.json` | 学习者（可选） | `{"readAnywhere": true}`：页面上的 AI 能读这台电脑上所有的文件；`{"approvedSourceDirs": ["/Users/me/Projects/my-site"]}`：用户明确批准给 AI 通过 `--add-dir` 读取的目录列表；`{"videoDirs": ["/Users/me/Movies/courses"]}`（或环境变量 `VIBE_LEARNING_VIDEO_DIRS`）：明确允许 `/<slug>/video` 播放的额外视频目录列表（默认只允许项目自身目录内的视频文件）。不写的话，默认只读得到项目自己的文件夹 |
 | `server.log` | 服务 | 日志 |
-| `learner-profile.json` | 服务（后台做梦） | 学习画像：`general`（学习习惯）、`subjects`（按学科）、`at`（什么时候写的，比它早的项目小结都算用过了）、`from`（这次用了哪些项目的小结），上一版在 `prev` |
+| `learner-profile.json` | 服务（后台做梦） | 学习画像：`v`（2：分了讲过、大概懂、已掌握三档；没有的是旧版本写的，提问时把里面的「已掌握」当大概懂）、`general`（学习习惯）、`subjects`（按学科）、`at`（什么时候写的，比它早的项目小结都算用过了）、`from`（这次用了哪些项目的小结），上一版在 `prev` |
+| `learner-edits.json` | 学习者（在画像页 `/_profile/` 上改） | `{"general": 一条, "subjects": {"学科名": 一条}}`，一条是 `{"text": "他写的", "at"}` 或 `{"off": true, "at"}`（删掉了，不再整理）。做梦只读不写，所以他改过的不会被改回去；做梦后来补充的写在 `learner-profile.json` 的同名段里，提问时接在他写的后面 |
 | `_dream-state.json` | 服务（后台做梦） | 做梦没做成的记录：`{"fails": {"<slug>": {"n": 连着几次, "at": "最后一次的时间"}}}`，总梦的键是空字符串，做成就删掉那一条。删掉这个文件只会让它马上再试 |
 | `feedback.jsonl` | 服务（`api/feedback`） | 回答下面的赞 / 踩，一行一条，只追加：`{ts, slug, page, answerId, questionKey, vote: "up"|"down"|null, kind: "vote"|"reason", reason?}`。`page` 是回答所在页（主线为空），`questionKey` 是服务从回答里取的问题开头（≤200 字），`vote: null` 是取消，`kind: "reason"` 是点完以后补的一句原因（≤500 字）。同一个回答以最后一行为准；页面也在 localStorage 里记一份 |
 | `<slug>/topic.json` | 首页开项目时服务写，后台开题再补全 | 项目名、学习者、资料在哪、底稿、起步问题 |
@@ -16,6 +17,7 @@
 | `<slug>/media/`、`<slug>/source/` | 做课程的工具 | 只有课程项目有：笔记里的截图；老师的原话，一块一份 |
 | `_course/…` | 做课程的工具 | 只有课程项目有。下划线开头，不算项目 |
 | `_deleted/<日期时间>-<slug>/` | 服务 | 首页上删掉的项目，整个挪到这里，首页不再列。挪回数据目录、去掉前面的日期时间就找回来了。下划线开头，不算项目 |
+| `_deleted/画像/<时间>.json` | 服务 | 画像页上删掉的一段或一个知识点 |
 | `_deleted/<slug>-备注/qa/<id>.json` | 服务 | 学习页上删掉的备注（连同挂在它下面的备注），每个问答挪到这里。挪回 `<slug>/data/qa/` 就找回来了 |
 
 学习页不再生成 `index.html`：服务每次打开都用 `template.html` 现场生成。以前留下的 `index.html`、`meta.json` 没用了，留着不影响。
@@ -47,7 +49,19 @@
     "left": 3,                        // 上次没读完、还剩几个问答；没有这一项的是旧版本写的，下次做梦时会补读当时可能漏掉的
     "cut": { "id": "<问答 id>", "at": 29900 }, // 可选：有一个问答太长，读到第几个字
     "digest": { "subject": "数学", "text": "这个项目的小结" },
-    "olds": [{ "at": "…", "subject": "数学", "text": "还没进过学习画像的旧小结" }] // 可选
+    "olds": [{ "at": "…", "subject": "数学", "text": "还没进过学习画像的旧小结" }], // 可选
+    "since": "2026-10-28T00:00:00.000Z", // 这次做梦开始的时候：之后点的赞踩下次再看
+    "points": [{                      // 每个知识点懂到哪；没有这一项的是旧版本写的，提问时把底稿里的「已掌握」当大概懂
+      "id": "p1", "name": "导数",
+      "level": "大概懂",               // 讲过、大概懂、已掌握。已掌握要有复述讲对的依据
+      "why": "一句话依据", "stuck": "可选：现在还卡在哪",
+      "myth": "可选：误区，以为……，其实……；讲对了就去掉",
+      "retell": "偏",                  // 可选：最后一次复述，对、偏、没讲完
+      "signs": ["复述", "选中追问", "反复问"], // 有过哪些信号
+      "qa": ["<依据的问答 id>"], "at": "最近一个依据是什么时候问的",
+      "mine": "…",                     // 可选：他自己在画像页定过档的时间。之后做梦不改这一档，除非他后来又复述讲对了
+      "gone": "…"                      // 可选：他删掉的时间，这时只剩 id 和 name，免得又写回来
+    }]
   },
   "prevDream": {},                    // 上一次做梦之前的 brief、starters、scope、sources
   "preparing": true,                  // 只在刚开的项目上：后台还在起标题、写底稿；写好了就去掉
@@ -78,7 +92,8 @@
   "q": "学习者的问题",
   "thread": "mvqp1x2abc",              // 可选：在哪条备注那一页里；没有就是开头那一页
   "anchor": { "qa": "<问答 id>", "start": 30, "end": 38, "text": "选中的那段" },  // 只有一条备注的第一个问答有：从哪个问答的回答里、哪一段长出来
-  "retell": { "qa": "<问答 id>" },      // 只有一页复述的第一个问答有：复述的是哪个回答。复述页也用 thread 记一页，但不挂在原文下面
+  "retell": { "qa": "<问答 id>" },      // 只有一页复述的第一个问答有：复述的是哪个回答。复述页也用 thread 记一页，但不挂在原文下面。从邀请点进来的还有 p、name：讲的是哪个点
+  "invite": { "p": "p1", "name": "导数", "qa": "<问答 id>", "at": "…" }, // 可选：这个回答下面邀请他用一两句话讲讲哪个点、复述哪个回答。一个点只邀请一次，就看有没有这一项
   "card": true,                        // 可选：在侧栏 300px 备注卡片里提问时为 true
   "lesson": { "part": "learn", "no": 2, "from": 1260, "to": 3900, "raw": "/…/source/块2 ….md" },
                                        // 只有课程项目的笔记有（做课程的工具写）：part 是 pre（预习）、learn（学）、review（复习）；
@@ -86,7 +101,7 @@
   "near": "<笔记的问答 id>",            // 只在课程项目开头那一页上学习者问的问题上：问的时候正在看笔记的哪一块，回答就接在那一块后面
   "color": "red",                      // 可选，只在带 anchor 或 retell 的那个问答上：学习者给这一页（这条备注）标的颜色，red、pink、coral、orange、brown、sand、lime、green、mint、teal、cyan、sky、indigo、violet、purple、magenta、gray、slate 之一
   "blocks": [                          // 回答本身：text、view、saved，格式见 answer-spec.md。课程的笔记里还有 img、fold 和一步一张图的 steps，见下面
-    { "t": "text", "md": "……" },
+    { "t": "text", "md": "……" },       // 复述页里导师先追问的那一答只有一块字，带 "ask": true，没有图；连着几个就是追问了几轮
     { "t": "view", "kind": "flow", "…": "…" }
   ],
   "interrupted": true,                 // 可选：回答中途断了，存下的是收到的部分

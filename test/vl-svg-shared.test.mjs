@@ -226,7 +226,7 @@ test('home.html and template.html share vendor/vl-svg.css & vendor/vl-svg.js wit
     assert.doesNotMatch(html, /function\s+fitSvgViewBox\b/, `${name} must not duplicate fitSvgViewBox`);
   }
   assert.doesNotMatch(home, /\.dw\s+svg\s*\{/, 'home.html must use .dw > svg rather than .dw svg');
-  assert.match(home, /\.dw\s*>\s*svg\s*\{[^}]*max-height:\s*300px/, 'home.html must keep max-height: 300px');
+  assert.match(home, /\.dw\s*>\s*svg\s*\{[^}]*max-height:\s*420px/, 'home.html must keep relaxed max-height: 420px');
   assert.doesNotMatch(svgCss, /\.dw\s+svg\s*\{/, 'vl-svg.css must use .dw > svg rather than .dw svg');
   assert.match(svgCss, /\.dw\s*>\s*svg\s*\{[^}]*overflow:\s*hidden/, 'vl-svg.css must set overflow: hidden on .dw > svg');
   assert.match(svgJs, /parseSmilDurMs/, 'vl-svg.js must implement parseSmilDurMs');
@@ -357,7 +357,7 @@ test('headless Chrome verifies all 5 SVG scenarios on home.html and parity with 
         layout: {
           overflow: cs3?.overflow,
           maxHeight: cs3?.maxHeight,
-          minWidthInline: svg3?.style.minWidth || '',
+          minWidthInline: (svg3?.style.getPropertyValue('--vl-svg-min-w') || svg3?.style.minWidth || '').trim(),
           dwScrollW: dw3?.scrollWidth || 0,
           dwClientW: dw3?.clientWidth || 0,
           vb: vb3,
@@ -390,7 +390,7 @@ test('headless Chrome verifies all 5 SVG scenarios on home.html and parity with 
 
   // 3. Text collision & viewBox expansion + overflow: hidden + no horizontal scrollbar
   assert.equal(homeRes.layout.overflow, 'hidden', 'home.html .dw > svg computed overflow must be hidden');
-  assert.equal(homeRes.layout.maxHeight, '300px', 'home.html .dw > svg must keep max-height: 300px');
+  assert.equal(homeRes.layout.maxHeight, '420px', 'home.html .dw > svg must keep relaxed max-height: 420px');
   assert.equal(homeRes.layout.minWidthInline, '', 'home.html card SVG must not enable enforceSvgMinWidth');
   assert.ok(homeRes.layout.dwScrollW <= homeRes.layout.dwClientW + 1, `home.html card .dw must not have horizontal overflow (${homeRes.layout.dwScrollW} vs ${homeRes.layout.dwClientW})`);
   assert.match(homeRes.layout.overlapTransform, /translate\(0,/, 'Overlapping label should be nudged vertically');
@@ -425,7 +425,7 @@ test('headless Chrome verifies all 5 SVG scenarios on home.html and parity with 
         prologHasSvg: !!svg1,
         katexFos: svg2 ? svg2.querySelectorAll('foreignObject.vlm-fo').length : 0,
         layoutVbW: Number((svg3?.getAttribute('viewBox') || '').trim().split(/[\\s,]+/)[2] || 0),
-        layoutHasMinWidth: !!(svg3 && svg3.style.minWidth),
+        layoutHasMinWidth: !!(svg3 && svg3.style.getPropertyValue('--vl-svg-min-w').trim()),
         smilFastHasDur: svg4?.querySelector('[id$="fast-blink"] animate')?.hasAttribute('dur') ?? null,
         smilSafeDur: svg4?.querySelector('[id$="safe-move"] animate')?.getAttribute('dur') ?? null,
         pulseAnimName: svg5?.querySelector('[data-anim="pulse"]') ? getComputedStyle(svg5.querySelector('[data-anim="pulse"]')).animationName : '',

@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   EXPECTED_CHECK_VIEWPORTS,
   MEASURE,
+  animStats,
   analyzeVisual,
   getRenderedStats,
   parseCheckResult,
@@ -186,6 +187,143 @@ test('score() & summaryMd(): text-wall card SVG fails svg_text_density gate and 
   });
   assert.match(md, /❌ svg_text_density/);
   assert.match(md, /视觉门禁（svg_text_density）/);
+});
+
+test('animStats(), score(), and checkDryRunGate(): ignore dead data-step/data-say on static draw while keeping SMIL draw and steps scoring', () => {
+  // 1. 静态 draw 携带死属性 data-step / data-say：animStats.any 为 false，不获 10 分动画加分，且被 dry-run 门禁拦截
+  const deadAttrDrawBlocks = [
+    { t: 'text', md: '静态图。' },
+    {
+      t: 'view',
+      kind: 'draw',
+      title: '伪分步静态图',
+      alt: '静态图',
+      svg:
+        '<svg viewBox="0 0 720 220">' +
+        '<rect x="30" y="60" width="200" height="80" rx="10"/>' +
+        '<line data-step="2" x1="230" y1="100" x2="460" y2="100"/>' +
+        '<g data-say="1"><text x="40" y="180">说明</text></g>' +
+        '</svg>',
+    },
+  ];
+  const deadAnim = animStats(deadAttrDrawBlocks);
+  assert.deepEqual(deadAnim, { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 0, any: false });
+
+  const drawOnlyBase = {
+    views: 1,
+    kinds: ['draw'],
+    svg: { count: 1, rendered: 1, primitives: 3, invalid: 0, errors: [] },
+    layout: {
+      overlaps: 0,
+      outside: 0,
+      tooWide: 0,
+      renderedSvgs: 1,
+      primitives: 3,
+      fallbackHints: 0,
+      figs: [
+        { i: 0, kind: 'draw', width: 700, tooWide: false, svgs: 1, primitives: 3, fallbackHints: 0, texts: 1, overlaps: 0, outside: 0 },
+      ],
+    },
+  };
+
+  const deadVisual = analyzeVisual(deadAttrDrawBlocks);
+  assert.equal(deadVisual.ok, false);
+  assert.ok(deadVisual.failedGates.includes('svg_step_parity'));
+
+  // 即使单独测试动画分（假设 visual 为 ok），anim.any=false 也不会获得 +10 动画加分（90 而非 100）且触发缺少一步步/动画
+  const rDeadAnimOnly = makeHealthyResult({ ...drawOnlyBase, anim: deadAnim });
+  assert.equal(score(rDeadAnimOnly), 90);
+  const deadAnimFailures = checkDryRunGate([rDeadAnimOnly], { failed: false, issues: [] });
+  assert.equal(deadAnimFailures.length, 1);
+  assert.match(deadAnimFailures[0], /缺少一步步\/动画/);
+
+  // 结合真实 analyzeVisual，同时扣门禁分并在 dry-run 门禁中同时报视觉门禁失败与缺少一步步/动画
+  const rDeadFull = makeHealthyResult({ ...drawOnlyBase, visual: deadVisual, anim: deadAnim });
+  assert.ok(score(rDeadFull) < 90, `Expected dead-attr draw score < 90, got ${score(rDeadFull)}`);
+  const deadFullFailures = checkDryRunGate([rDeadFull], { failed: false, issues: [] });
+  assert.equal(deadFullFailures.length, 1);
+  assert.match(deadFullFailures[0], /视觉门禁失败\(.*svg_step_parity.*\)/);
+  assert.match(deadFullFailures[0], /缺少一步步\/动画/);
+
+  // 2. 带合法 SMIL 动效的静态 draw 视图：仍计入 smil 并保持 10 分动画加分与 dry-run 通过
+  const smilDrawBlocks = [
+    { t: 'text', md: '带 SMIL 动效的静态图。' },
+    {
+      t: 'view',
+      kind: 'draw',
+      title: 'SMIL 动效图',
+      alt: '流动的线',
+      svg:
+        '<svg viewBox="0 0 720 220">' +
+        '<rect x="30" y="60" width="200" height="80" rx="10"/>' +
+        '<line x1="230" y1="100" x2="460" y2="100" stroke-dasharray="8 6">' +
+        '<animate attributeName="stroke-dashoffset" from="14" to="0" dur="1s" repeatCount="indefinite"/>' +
+        '</line>' +
+        '<circle cx="500" cy="100" r="30"/>' +
+        '</svg>',
+    },
+  ];
+  const smilAnim = animStats(smilDrawBlocks);
+  assert.deepEqual(smilAnim, { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 1, any: true });
+  const rSmil = makeHealthyResult({ ...drawOnlyBase, visual: analyzeVisual(smilDrawBlocks), anim: smilAnim });
+  assert.equal(score(rSmil), 100);
+  assert.deepEqual(checkDryRunGate([rSmil], { failed: false, issues: [] }), []);
+
+  // 3. 分层 kind: "steps" 视图：正常统计 stepsViews / dataStep / dataSay，保留 10 分加分与 dry-run 通过
+  const layeredStepsBlocks = [
+    { t: 'text', md: '分层翻页图。' },
+    {
+      t: 'view',
+      kind: 'steps',
+      title: '两步图',
+      alt: '两步翻页',
+      steps: [{ say: '第一步' }, { say: '第二步' }],
+      svg:
+        '<svg viewBox="0 0 720 220">' +
+        '<rect x="30" y="60" width="200" height="80" rx="10"/>' +
+        '<g data-say="1"><text x="30" y="180">第一步</text></g>' +
+        '<line data-step="2" x1="230" y1="100" x2="460" y2="100"/>' +
+        '<g data-say="2"><text x="30" y="205">第二步</text></g>' +
+        '</svg>',
+    },
+  ];
+  const stepsAnim = animStats(layeredStepsBlocks);
+  assert.deepEqual(stepsAnim, { stepsViews: 1, dataStep: 1, dataSay: 2, smil: 0, any: true });
+  const rSteps = makeHealthyResult({
+    views: 1,
+    kinds: ['steps'],
+    visual: analyzeVisual(layeredStepsBlocks),
+    svg: { count: 1, rendered: 1, primitives: 2, invalid: 0, errors: [] },
+    layout: {
+      overlaps: 0,
+      outside: 0,
+      tooWide: 0,
+      renderedSvgs: 1,
+      primitives: 2,
+      fallbackHints: 0,
+      figs: [
+        { i: 0, kind: 'steps', width: 700, tooWide: false, svgs: 1, primitives: 2, fallbackHints: 0, texts: 2, overlaps: 0, outside: 0 },
+      ],
+    },
+    anim: stepsAnim,
+  });
+  assert.equal(score(rSteps), 100);
+  assert.deepEqual(checkDryRunGate([rSteps], { failed: false, issues: [] }), []);
+
+  // 4. 每步独立 steps[].svg：仍计入 stepsViews（不误扣分），但不统计单步 s.svg 中的无效 data-step / data-say
+  const perStepBlocks = [
+    {
+      t: 'view',
+      kind: 'steps',
+      title: '独立步骤图',
+      alt: '两步',
+      steps: [
+        { md: '第一步', svg: '<svg viewBox="0 0 400 160"><rect x="10" y="10" width="100" height="50"/></svg>' },
+        { md: '第二步', svg: '<svg viewBox="0 0 400 160"><rect data-step="2" x="10" y="10" width="100" height="50"/></svg>' },
+      ],
+    },
+  ];
+  assert.deepEqual(animStats(perStepBlocks), { stepsViews: 1, dataStep: 0, dataSay: 0, smil: 0, any: true });
 });
 
 test('score() & summaryMd(): check.mjs failure withholds +5 bonus and displays failure instead of 0', () => {

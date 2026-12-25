@@ -39,6 +39,17 @@
   font-family: var(--f-body);
   font-size: 14px;
 }
+/* 桌面端限幅在容器 100% 内，零横向溢出；手机等窄屏放开为完整 --vl-svg-min-w，在 .dw 内横向滚动保 11px 可读 */
+@media (min-width: 900px) {
+  .dw > svg {
+    min-width: min(var(--vl-svg-min-w, 0px), 100%);
+  }
+}
+@media (max-width: 899px) {
+  .dw > svg {
+    min-width: var(--vl-svg-min-w, 0px);
+  }
+}
 
 /* 声明式动效规则：支持独立图（.dw）与多步图层（.st-pic），与 vendor/vl-a11y.js 的 initMotionControl 配合 */
 .st-pic [data-step],
