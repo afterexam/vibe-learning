@@ -852,23 +852,38 @@ function isPointOnSegment(x, y, x1, y1, x2, y2, eps = 1e-6) {
   );
 }
 
-function isPointInPolygon(x, y, poly) {
-  if (x < poly.minX || x > poly.maxX || y < poly.minY || y > poly.maxY) return false;
-  const pts = poly.points;
-  let inside = false;
-  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-    const xi = pts[i].x;
-    const yi = pts[i].y;
-    const xj = pts[j].x;
-    const yj = pts[j].y;
-    if (isPointOnSegment(x, y, xi, yi, xj, yj)) return true;
-    const intersect = (yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi;
-    if (intersect) inside = !inside;
+function isPointInPolygons(x, y, polygons, fillRule = 'nonzero') {
+  const isEvenOdd = fillRule === 'evenodd';
+  let crossings = 0;
+  let winding = 0;
+  for (const poly of polygons) {
+    if (x < poly.minX || x > poly.maxX || y < poly.minY || y > poly.maxY) continue;
+    const pts = poly.points;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const x1 = pts[j].x;
+      const y1 = pts[j].y;
+      const x2 = pts[i].x;
+      const y2 = pts[i].y;
+      if (isPointOnSegment(x, y, x1, y1, x2, y2)) return true;
+      if (isEvenOdd) {
+        if ((y1 > y) !== (y2 > y) && x < ((x2 - x1) * (y - y1)) / (y2 - y1) + x1) {
+          crossings++;
+        }
+      } else {
+        if (y1 <= y) {
+          if (y2 > y && (x2 - x1) * (y - y1) - (x - x1) * (y2 - y1) > 0) {
+            winding++;
+          }
+        } else if (y2 <= y && (x2 - x1) * (y - y1) - (x - x1) * (y2 - y1) < 0) {
+          winding--;
+        }
+      }
+    }
   }
-  return inside;
+  return isEvenOdd ? (crossings & 1) === 1 : winding !== 0;
 }
 
-// 统一几何图形命中测试：支持 rect / circle / ellipse / polygon / 闭合 path（射线法）
+// 统一几何图形命中测试：支持 rect / circle / ellipse / polygon / 闭合 path（按 fill-rule 计算 evenodd / nonzero）
 function isPointInShape(x, y, shape) {
   if (shape.type === 'rect') {
     return x >= shape.x && x <= shape.x + shape.width && y >= shape.y && y <= shape.y + shape.height;
@@ -884,11 +899,11 @@ function isPointInShape(x, y, shape) {
     return nx * nx + ny * ny <= 1;
   }
   if (shape.type === 'polygon') {
-    return isPointInPolygon(x, y, shape);
+    return isPointInPolygons(x, y, [shape], shape.fillRule);
   }
   if (shape.type === 'path') {
     if (x < shape.minX || x > shape.maxX || y < shape.minY || y > shape.maxY) return false;
-    return shape.subpaths.some((sp) => isPointInPolygon(x, y, sp));
+    return isPointInPolygons(x, y, shape.subpaths, shape.fillRule);
   }
   return false;
 }
@@ -1066,6 +1081,35 @@ function parseFillToken(attrs) {
   return styleFill ?? attrFill;
 }
 
+function normalizeFillRule(raw) {
+  const s = String(raw ?? '').replace(/\s*!important\s*$/i, '').trim().toLowerCase();
+  if (s === 'evenodd' || s === 'nonzero') return s;
+  return null;
+}
+
+// 从标签属性解析 fill-rule（内联 style 优先于 fill-rule 属性）
+function parseFillRule(attrs) {
+  let styleRule = null;
+  let attrRule = null;
+  for (const a of attrs) {
+    if (a.lower === 'style') {
+      for (const decl of String(a.value || '').split(';')) {
+        const colon = decl.indexOf(':');
+        if (colon === -1) continue;
+        const prop = decl.slice(0, colon).trim().toLowerCase();
+        if (prop === 'fill-rule') {
+          const norm = normalizeFillRule(decl.slice(colon + 1));
+          if (norm !== null) styleRule = norm;
+        }
+      }
+    } else if (a.lower === 'fill-rule') {
+      const norm = normalizeFillRule(a.value);
+      if (norm !== null) attrRule = norm;
+    }
+  }
+  return styleRule ?? attrRule;
+}
+
 function parseStepRange(attrs) {
   for (const a of attrs) {
     if (a.lower !== 'data-step') continue;
@@ -1187,6 +1231,7 @@ export function validateSvgMarkup(svg, opts = {}) {
     const curSayId = parentFrame ? parentFrame.sayId : 0;
     const curOffset = parentFrame ? { dx: parentFrame.dx, dy: parentFrame.dy } : { dx: 0, dy: 0 };
     const curFill = parentFrame ? parentFrame.fill : null;
+    const curFillRule = parentFrame ? parentFrame.fillRule : 'nonzero';
     const curOpacity = parentFrame ? parentFrame.opacity : 1;
     const curFillOpacity = parentFrame ? parentFrame.fillOpacity : 1;
     const curStepStart = parentFrame ? parentFrame.stepStart : 1;
@@ -1201,6 +1246,8 @@ export function validateSvgMarkup(svg, opts = {}) {
       const attrs = parseSvgAttributes(tok.attrs);
       const ownFill = parseFillToken(attrs);
       const effectiveFill = ownFill ?? curFill;
+      const ownFillRule = parseFillRule(attrs);
+      const effectiveFillRule = ownFillRule ?? curFillRule;
       const ownOpacity = parseOpacityProps(attrs);
       const effectiveOpacity = curOpacity * (ownOpacity.opacity ?? 1);
       const effectiveFillOpacity = ownOpacity.fillOpacity ?? curFillOpacity;
@@ -1282,6 +1329,7 @@ export function validateSvgMarkup(svg, opts = {}) {
                 type: 'path',
                 ...geom,
                 fill: effectiveFill,
+                fillRule: effectiveFillRule,
                 order: ++paintOrder,
                 stepStart: effectiveStepStart,
                 stepEnd: effectiveStepEnd,
@@ -1300,6 +1348,7 @@ export function validateSvgMarkup(svg, opts = {}) {
               type: tok.lower,
               ...geom,
               fill: effectiveFill,
+              fillRule: effectiveFillRule,
               order: ++paintOrder,
               stepStart: effectiveStepStart,
               stepEnd: effectiveStepEnd,
@@ -1357,6 +1406,7 @@ export function validateSvgMarkup(svg, opts = {}) {
           dx: curOffset.dx + ownShift.dx,
           dy: curOffset.dy + ownShift.dy,
           fill: effectiveFill,
+          fillRule: effectiveFillRule,
           opacity: effectiveOpacity,
           fillOpacity: effectiveFillOpacity,
           stepStart: effectiveStepStart,

@@ -1007,6 +1007,100 @@ test('Closed solid <path> highlight contrast: catches violations on polygon/curv
   }
 });
 
+test('Closed <path> fill-rule (evenodd & nonzero): hollow ring center allows --ink while text on the filled ring is still rejected', () => {
+  // Opposite-winding donut (outer CW sweep=1, inner CCW sweep=0)
+  const oppositeRingD = 'M150 40 A60 60 0 1 1 149.9 40 Z M150 65 A35 35 0 1 0 150.1 65 Z';
+  // Same-winding donut (outer CW sweep=1, inner CW sweep=1)
+  const sameWindingRingD = 'M150 40 A60 60 0 1 1 149.9 40 Z M150 65 A35 35 0 1 1 149.9 65 Z';
+
+  // 1. evenodd ring (fill-rule attribute): center --ink text passes; on-ring --ink text fails
+  const evenOddAttrCenter =
+    `<svg viewBox="0 0 300 200">` +
+    `<path fill-rule="evenodd" d="${oppositeRingD}" style="fill:var(--accent)"/>` +
+    `<text x="150" y="105" text-anchor="middle" style="fill:var(--ink)">60%</text>` +
+    `</svg>`;
+  const rEoCenter = validateSvgMarkup(evenOddAttrCenter);
+  assert.equal(rEoCenter.ok, true, rEoCenter.errors.join('; '));
+  assert.equal(rEoCenter.gates.svg_highlight_contrast, true);
+  assert.equal(rEoCenter.metrics.highlightInkMismatches, 0);
+
+  const evenOddAttrOnRing =
+    `<svg viewBox="0 0 300 200">` +
+    `<path fill-rule="evenodd" d="${oppositeRingD}" style="fill:var(--accent)"/>` +
+    `<text x="150" y="52" text-anchor="middle" style="fill:var(--ink)">环上</text>` +
+    `</svg>`;
+  const rEoRing = validateSvgMarkup(evenOddAttrOnRing);
+  assert.equal(rEoRing.ok, false);
+  assert.equal(rEoRing.gates.svg_highlight_contrast, false);
+  assert.equal(rEoRing.metrics.highlightInkMismatches, 1);
+  assert.ok(rEoRing.errors.some((e) => e.includes('环上') && e.includes('var(--accent-ink)')), rEoRing.errors.join('; '));
+
+  // 2. evenodd via inline style (even with same-winding subpaths) & inherited from <g>
+  const evenOddStyleSameWinding =
+    `<svg viewBox="0 0 300 200">` +
+    `<path d="${sameWindingRingD}" style="fill:var(--accent);fill-rule:evenodd"/>` +
+    `<text x="150" y="105" text-anchor="middle" style="fill:var(--ink)">60%</text>` +
+    `</svg>`;
+  assert.equal(validateSvgMarkup(evenOddStyleSameWinding).ok, true);
+
+  const evenOddStyleOverride =
+    `<svg viewBox="0 0 300 200">` +
+    `<path fill-rule="nonzero" d="${sameWindingRingD}" style="fill:var(--accent);fill-rule:evenodd"/>` +
+    `<text x="150" y="105" text-anchor="middle" style="fill:var(--ink)">60%</text>` +
+    `</svg>`;
+  assert.equal(validateSvgMarkup(evenOddStyleOverride).ok, true);
+
+  const evenOddInherited =
+    `<svg viewBox="0 0 300 200">` +
+    `<g fill-rule="evenodd">` +
+    `<path d="${sameWindingRingD}" style="fill:var(--accent)"/>` +
+    `<text x="150" y="105" text-anchor="middle" style="fill:var(--ink)">60%</text>` +
+    `</g></svg>`;
+  assert.equal(validateSvgMarkup(evenOddInherited).ok, true);
+
+  // 3. Default nonzero ring with opposite-winding subpaths: center --ink passes; on-ring --ink fails
+  const nonZeroOppositeCenter =
+    `<svg viewBox="0 0 300 200">` +
+    `<path d="${oppositeRingD}" style="fill:var(--accent)"/>` +
+    `<text x="150" y="105" text-anchor="middle" style="fill:var(--ink)">60%</text>` +
+    `</svg>`;
+  const rNzCenter = validateSvgMarkup(nonZeroOppositeCenter);
+  assert.equal(rNzCenter.ok, true, rNzCenter.errors.join('; '));
+  assert.equal(rNzCenter.gates.svg_highlight_contrast, true);
+  assert.equal(rNzCenter.metrics.highlightInkMismatches, 0);
+
+  const nonZeroOppositeOnRing =
+    `<svg viewBox="0 0 300 200">` +
+    `<path d="${oppositeRingD}" style="fill:var(--accent)"/>` +
+    `<text x="150" y="52" text-anchor="middle" style="fill:var(--ink)">环上字</text>` +
+    `</svg>`;
+  const rNzRing = validateSvgMarkup(nonZeroOppositeOnRing);
+  assert.equal(rNzRing.ok, false);
+  assert.equal(rNzRing.gates.svg_highlight_contrast, false);
+  assert.equal(rNzRing.metrics.highlightInkMismatches, 1);
+
+  const nonZeroOppositeOnRingFixed = nonZeroOppositeOnRing.replace('fill:var(--ink)', 'fill:var(--accent-ink)');
+  assert.equal(validateSvgMarkup(nonZeroOppositeOnRingFixed).ok, true);
+
+  // 4. Default nonzero (and inline style override to nonzero) with same-winding subpaths: center IS filled -> --ink fails
+  const nonZeroSameWindingCenter =
+    `<svg viewBox="0 0 300 200">` +
+    `<path d="${sameWindingRingD}" style="fill:var(--accent)"/>` +
+    `<text x="150" y="105" text-anchor="middle" style="fill:var(--ink)">实心</text>` +
+    `</svg>`;
+  const rNzSolid = validateSvgMarkup(nonZeroSameWindingCenter);
+  assert.equal(rNzSolid.ok, false);
+  assert.equal(rNzSolid.gates.svg_highlight_contrast, false);
+  assert.equal(rNzSolid.metrics.highlightInkMismatches, 1);
+
+  const nonZeroStyleOverride =
+    `<svg viewBox="0 0 300 200">` +
+    `<path fill-rule="evenodd" d="${sameWindingRingD}" style="fill:var(--accent);fill-rule:nonzero"/>` +
+    `<text x="150" y="105" text-anchor="middle" style="fill:var(--ink)">实心</text>` +
+    `</svg>`;
+  assert.equal(validateSvgMarkup(nonZeroStyleOverride).gates.svg_highlight_contrast, false);
+});
+
 test('buildRepairPrompt includes actionable guidance for removing card grids, shortening labels, and adding structural encoding', () => {
   const prompt = buildRepairPrompt(
     '原始提示词',
