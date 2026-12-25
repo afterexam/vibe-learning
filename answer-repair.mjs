@@ -1,7 +1,7 @@
 // 定向修图：回答没过视觉校验时，不整段重答，只把出问题的那一块（或缺的那张图）交给模型重写，再拼回原位。
 // 已经写好的文字和合格的图原样留着（学习者一直看得到），整段回答也不会因为一张图坏了就丢掉。
 // 被 serve.mjs 用；零外部依赖，纯函数 + 一个可注入模型调用的 repairAnswer，方便用假模型测。
-import { fixEscapes, validateViewBlock, validateAnswer, MAX_LABEL_UNITS, MAX_LABEL_TOTAL_UNITS, MAX_SAY_UNITS_PER_STEP } from './visual-validator.mjs';
+import { fixEscapes, validateViewBlock, validateBlockMath, validateAnswer, MAX_LABEL_UNITS, MAX_LABEL_TOTAL_UNITS, MAX_SAY_UNITS_PER_STEP } from './visual-validator.mjs';
 
 export const DEFAULT_REPAIR_ATTEMPTS = 2;
 const NEIGHBOR_CHARS = 600;
@@ -109,7 +109,7 @@ const RULES_VIEW_STEPS = [
 const RULES_VIEW_CARD = [
   '- 侧栏备注卡片（300px 窄卡）：使用 kind: "draw" 精简小图，viewBox 宽 300（如 `viewBox=\'0 0 300 180\'`），高度不超过 200，四周留至少 10 安全边距，字号不低于 13，元素不超过 4 样，禁用 steps 翻页图。',
 ];
-const RULES_VIEW_FORMULA = '- 公式写 `$…$`，JSON 里反斜杠写两个；字符串里的双引号要转义（svg 属性用单引号最省事）。';
+const RULES_VIEW_FORMULA = '- 公式写 `$…$`，JSON 里反斜杠写两个（`\\\\`），公式内的 `%` 必须转义为 `\\%`；SVG `<text>` 数学式中的 `<` 必须写成 `&lt;`（如 `$0 &lt; p &lt; 1$`），且不要把单个公式拆分在多个 `<tspan>` 中；`formula` 视图的 `parts[].sym` 仅写纯 LaTeX（需要解释多个符号请分条写）；字符串里的双引号要转义（svg 属性用单引号最省事）。';
 const viewRules = (isCard) => (isCard
   ? [RULES_VIEW_SCHEMA_CARD, ...RULES_VIEW_COMMON, ...RULES_VIEW_CARD, RULES_VIEW_FORMULA]
   : [RULES_VIEW_SCHEMA_WIDE, ...RULES_VIEW_COMMON, ...RULES_VIEW_STEPS, RULES_VIEW_FORMULA]).join('\n');
@@ -149,9 +149,15 @@ function validateNonViewBlock(cand, where) {
   if (!cand || typeof cand !== 'object' || !str(cand.t) || !VALID_BLOCK_TYPES.has(cand.t)) {
     return [where + '：块类型 ' + JSON.stringify(cand && cand.t != null ? cand.t : null) + ' 不在合法白名单（text/view/saved/fold）内'];
   }
-  if (cand.t === 'text') return str(cand.md) ? [] : [where + '：text 块缺少非空 md 字段'];
+  if (cand.t === 'text') {
+    if (!str(cand.md)) return [where + '：text 块缺少非空 md 字段'];
+    return validateBlockMath(cand, { where }).errors;
+  }
   if (cand.t === 'saved') return str(cand.path) ? [] : [where + '：saved 块缺少非空 path 字段'];
-  if (cand.t === 'fold') return str(cand.title) && str(cand.md) ? [] : [where + '：fold 块缺少非空 title 或 md 字段'];
+  if (cand.t === 'fold') {
+    if (!str(cand.title) || !str(cand.md)) return [where + '：fold 块缺少非空 title 或 md 字段'];
+    return validateBlockMath(cand, { where }).errors;
+  }
   return [];
 }
 
@@ -172,7 +178,7 @@ export function buildBlockRepairPrompt({ question = '', before = '', after = '',
     '要求：\n- ' + OUTPUT_ONE + '\n' +
     (kind === 'view'
       ? '- 还是 {"t":"view",…} 块，保持原来的 kind、title 和画面意思（图讲的东西不变），只改出问题的地方。\n'
-      : '- 原来是什么块就还是什么块（text 还是 text，view 还是 view），内容意思不变，只把 JSON 写对、写完整。\n') +
+      : '- 原来是什么块就还是什么块（text 还是 text，fold 还是 fold，view 还是 view），内容意思不变，只把 JSON 与 LaTeX 数学公式写对、写完整。\n') +
     viewRules(isCard) + '\n'
   );
 }
@@ -254,11 +260,16 @@ export async function repairAnswer({ text, question = '', context = null, run, o
       const v = viewCheck(s.obj, '第 ' + viewNo + ' 张图', validateOpts);
       if (v.ok) validViewCount++;
       else targets.push({ kind: 'view', idx, ordinal: viewNo, expectedType: 'view', wantView: true, errors: v.errors, cur: JSON.stringify(s.obj), best: { obj: s.obj, errors: v.errors.length, renderable: renderable(s.obj) } });
+    } else if (s.obj.t === 'text' || s.obj.t === 'fold') {
+      const mr = validateBlockMath(s.obj, { where: '第 ' + (idx + 1) + ' 块' });
+      if (!mr.ok) {
+        targets.push({ kind: 'block', idx, ordinal: idx + 1, expectedType: s.obj.t, wantView: false, errors: mr.errors, cur: JSON.stringify(s.obj), best: { obj: s.obj, errors: mr.errors.length, renderable: true } });
+      }
     }
   });
   for (const t of targets) {
-    if (t.kind === 'block') {
-      t.wantView = t.expectedType === 'view' || (requireView && validViewCount === 0 && t.expectedType !== 'text');
+    if (t.kind === 'block' && !t.best) {
+      t.wantView = t.expectedType === 'view' || (requireView && validViewCount === 0 && t.expectedType !== 'text' && t.expectedType !== 'fold');
     }
   }
   const hasView = slots.some((s) => s.obj && s.obj.t === 'view');
@@ -280,8 +291,9 @@ export async function repairAnswer({ text, question = '', context = null, run, o
     if (!jobs.length) break;
     result.rounds = attempt;
     const names = open.map((t) => (t.kind === 'view' ? '第 ' + t.ordinal + ' 张图' : '第 ' + t.ordinal + ' 块')).join('、');
+    const hasViewTarget = open.some((t) => t.kind === 'view' || t.wantView);
     const status = open.length
-      ? '图有问题，正在修正' + names + '（第 ' + attempt + '/' + maxAttempts + ' 次）'
+      ? (hasViewTarget ? '图有问题，正在修正' : '公式或格式有问题，正在修正') + names + '（第 ' + attempt + '/' + maxAttempts + ' 次）'
       : '回答里还没有图，正在补一张图（第 ' + attempt + '/' + maxAttempts + ' 次）';
     onStatus(status);
     const outs = await mapLimit(jobs, concurrency, async (t) => {
@@ -323,7 +335,9 @@ export async function repairAnswer({ text, question = '', context = null, run, o
       if (cand && VALID_BLOCK_TYPES.has(cand.t) && (!wantView || cand.t === 'view')) {
         t.cur = JSON.stringify(cand);
         t.errors = errs;
-        const rr = cand.t === 'view' ? renderable(cand) : false;
+        const rr = cand.t === 'view'
+          ? renderable(cand)
+          : (cand.t === 'text' && str(cand.md)) || (cand.t === 'fold' && str(cand.title) && str(cand.md));
         if (rr && (!t.best || !t.best.renderable || errs.length < t.best.errors)) t.best = { obj: cand, errors: errs.length, renderable: true };
       } else if (r && !r.error) {
         t.errors = [...errs, ...t.errors].slice(0, 8);

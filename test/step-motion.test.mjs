@@ -642,3 +642,128 @@ setTimeout(() => {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('headless Chrome scopes nested pulse, focus, replay, and autoplay delay inside layered <g data-step="N">', { skip: !CHROME }, () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-layered-nested-motion-'));
+  try {
+    const topicDir = path.join(tmpRoot, 'layered-nested-motion');
+    fs.mkdirSync(path.join(topicDir, 'data', 'qa'), { recursive: true });
+    fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({
+      slug: 'layered-nested-motion',
+      title: '分层嵌套动效回归测试',
+      scope: '验证分层 steps 中嵌套 pulse、focus、replay 与 stepPlayDelay 沿祖先链查询',
+      learner: '测试学习者',
+      starters: ['测试问题'],
+    }));
+    const qa = {
+      id: 'qa-layered-nested',
+      at: '2026-12-25T00:00:00Z',
+      q: '分层嵌套动效回归测试',
+      blocks: [{
+        t: 'view',
+        kind: 'steps',
+        title: '分层嵌套动效',
+        alt: '四步分层嵌套动效图',
+        steps: [
+          { md: '第一步：起点' },
+          { md: '第二步：嵌套长时延绘制' },
+          { md: '第三步：嵌套脉冲与聚焦' },
+          { md: '第四步：收尾' },
+        ],
+        svg: '<svg viewBox="0 0 600 180">' +
+          '<rect x="20" y="60" width="90" height="50" rx="8" style="fill:var(--accent-soft)"/>' +
+          '<g id="grp-s2" data-step="2">' +
+            '<path data-role="nested-draw-s2" data-anim="draw" data-delay="800ms" data-dur="1200ms" d="M120 85 L260 85" style="fill:none;stroke:var(--accent);stroke-width:3"/>' +
+          '</g>' +
+          '<g id="grp-s3" data-step="3">' +
+            '<rect data-role="nested-focus-glow" data-focus="glow" x="280" y="55" width="120" height="60" rx="10" style="fill:var(--sheet);stroke:var(--accent);stroke-width:2"/>' +
+            '<rect data-role="nested-focus-dim" data-focus="dim" x="280" y="125" width="120" height="36" rx="6" style="fill:var(--accent-soft)"/>' +
+            '<circle data-role="nested-pulse" data-anim="pulse" cx="390" cy="65" r="8" style="fill:var(--ok)"/>' +
+            '<path data-role="nested-draw-s3" data-anim="draw" data-delay="1800ms" data-dur="1400ms" d="M410 85 L520 85" style="fill:none;stroke:var(--marker);stroke-width:3"/>' +
+          '</g>' +
+          '<rect data-step="4" x="530" y="60" width="50" height="50" rx="8" style="fill:var(--marker)"/>' +
+          '</svg>',
+      }],
+    };
+    const baseHtml = renderTopic(topicDir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
+    const dataJson = JSON.stringify({ qa: [qa] }).replace(/</g, '\\u003c');
+    const probe = `<script>try{localStorage.removeItem('vl-motion-paused');}catch{} window.__VL_DATA = ${dataJson}; window.__VL_ERRORS = []; window.addEventListener('error', (e) => window.__VL_ERRORS.push(String(e.message || e)));</script>`;
+    const runner = `<script>
+setTimeout(() => {
+  const res = {};
+  const st = document.querySelector('.st.layer');
+  const q = (role) => st.querySelector('[data-role="' + role + '"]');
+  const pulse = q('nested-pulse');
+  const fGlow = q('nested-focus-glow');
+  const fDim = q('nested-focus-dim');
+  const drawS3 = q('nested-draw-s3');
+
+  // Step 1: nested pulse & focus inside hidden <g data-step="3"> must NOT activate
+  res.s1PulseOn = pulse.classList.contains('st-pulse-on');
+  res.s1GlowFocus = fGlow.classList.contains('st-focus');
+  res.s1Dim = fDim.classList.contains('st-dim');
+
+  // Step 2: still hidden for step-3 group; autoplay delay on step 2 must reflect nested 800ms + 1200ms (>= 2900ms) and NOT include hidden step-3 (1800+1400+900=4100ms)
+  st.querySelector('[data-stmove="1"]').click();
+  res.s2PulseOn = pulse.classList.contains('st-pulse-on');
+  res.s2GlowFocus = fGlow.classList.contains('st-focus');
+  const origSetTimeout = window.setTimeout;
+  const delays = [];
+  window.setTimeout = function(fn, delay) {
+    delays.push(Number(delay));
+    return origSetTimeout.apply(this, arguments);
+  };
+  st.querySelector('[data-stplay]').click();
+  window.setTimeout = origSetTimeout;
+  res.s2PlayDelays = delays;
+  st.querySelector('[data-stplay]').click();
+
+  // Step 3: nested pulse & focus glow activate; replay re-arms nested draw
+  st.querySelector('[data-stmove="1"]').click();
+  res.s3PulseOn = pulse.classList.contains('st-pulse-on');
+  res.s3GlowFocus = fGlow.classList.contains('st-focus');
+  res.s3Dim = fDim.classList.contains('st-dim');
+  st.querySelector('[data-streplay]').click();
+  res.s3ReplayDrawArmed = drawS3.classList.contains('st-draw');
+
+  // Step 4: step-3 pulse turns off, focus="dim" dims
+  st.querySelector('[data-stmove="1"]').click();
+  res.s4PulseOn = pulse.classList.contains('st-pulse-on');
+  res.s4GlowFocus = fGlow.classList.contains('st-focus');
+  res.s4Dim = fDim.classList.contains('st-dim');
+  res.errors = window.__VL_ERRORS;
+
+  const pre = document.createElement('pre');
+  pre.id = 'layered-nested-result';
+  pre.textContent = JSON.stringify(res);
+  document.body.appendChild(pre);
+}, 1200);
+</script>`;
+    const file = path.join(tmpRoot, 'index.html');
+    fs.writeFileSync(file, baseHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
+    const dom = execFileSync(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1280,900', '--virtual-time-budget=6000', '--dump-dom', pathToFileURL(file).href], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+    const m = dom.match(/<pre id="layered-nested-result">([\s\S]*?)<\/pre>/);
+    assert.ok(m, 'layered-nested-result element should be rendered');
+    const res = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+    assert.deepEqual(res.errors, []);
+    // Step 1: hidden <g data-step="3"> children must not activate prematurely
+    assert.equal(res.s1PulseOn, false, 'nested pulse inside <g data-step="3"> must not activate on step 1');
+    assert.equal(res.s1GlowFocus, false, 'nested focus inside <g data-step="3"> must not activate on step 1');
+    assert.equal(res.s1Dim, false, 'nested focus="dim" inside <g data-step="3"> must not dim on step 1');
+    // Step 2: still inactive for step-3 children, and autoplay delay >= 2900ms (800 + 1200 + 900)
+    assert.equal(res.s2PulseOn, false, 'nested pulse inside <g data-step="3"> must not activate on step 2');
+    assert.equal(res.s2GlowFocus, false, 'nested focus inside <g data-step="3"> must not activate on step 2');
+    assert.ok(res.s2PlayDelays.some((d) => d >= 2900 && d < 4000), `expected step-2 autoplay delay >= 2900ms and < 4000ms, got ${JSON.stringify(res.s2PlayDelays)}`);
+    // Step 3: active & replayable
+    assert.equal(res.s3PulseOn, true, 'nested pulse inside <g data-step="3"> should activate on step 3');
+    assert.equal(res.s3GlowFocus, true, 'nested focus="glow" inside <g data-step="3"> should activate on step 3');
+    assert.equal(res.s3Dim, false);
+    assert.equal(res.s3ReplayDrawArmed, true, 'replaying step 3 should re-arm nested draw path');
+    // Step 4: step-3 pulse off, focus="dim" on
+    assert.equal(res.s4PulseOn, false, 'nested pulse inside <g data-step="3"> should stop on step 4');
+    assert.equal(res.s4GlowFocus, false, 'nested focus="glow" inside <g data-step="3"> should clear on step 4');
+    assert.equal(res.s4Dim, true, 'nested focus="dim" inside <g data-step="3"> should dim on step 4');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});

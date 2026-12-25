@@ -53,8 +53,10 @@ function makeSampleTopic(slug = 'demo-topic', extra = {}) {
 async function createIsolatedRenderModule(t) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-render-iso-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-  for (const name of ['render.mjs', 'visual-validator.mjs', 'view-schema.mjs']) {
-    fs.copyFileSync(path.join(REPO, name), path.join(tmp, name));
+  for (const name of ['render.mjs', 'visual-validator.mjs', 'view-schema.mjs', 'vendor/vl-math.js', 'vendor/katex/katex.min.js']) {
+    const dst = path.join(tmp, name);
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(path.join(REPO, name), dst);
   }
   const tplPath = path.join(tmp, 'template.html');
   const specPath = path.join(tmp, 'answer-spec.md');
