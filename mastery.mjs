@@ -47,7 +47,7 @@ export function askSignals(qas) {
     const of = String((head.retell || head.anchor).qa ?? '');
     out.set(q.id, {
       kind: head.retell ? (q.id === head.id ? 'retell' : 'retold') : q.id === head.id ? 'note' : 'more',
-      of, ofQ: short(byId.get(of)?.q, 40), text: head.retell ? '' : short(head.anchor.text, 80), point: head.retell ? short(head.retell.name, 40) : '', n,
+      of, ofQ: short(byId.get(of)?.q, 40), text: head.retell ? '' : short(head.anchor.text, 80), point: head.retell ? short(head.retell.name, 40) : '', asked: !!(head.retell && q.asked), reveal: !!(head.retell && q.q === '直接对答案'), n,
     });
   }
   return out;
@@ -62,6 +62,8 @@ export function signalNote(sig, react) {
   else if (sig?.kind === 'retold') out.push('在复述页里接着说的，可能又讲了一遍，也可能是在问' + (of ? '：' + of : ''));
   else if (sig?.kind === 'note') out.push('他在' + of + '的回答里选中「' + sig.text + '」来问');
   else if (sig?.kind === 'more') out.push('接着追问选中的「' + sig.text + '」，第 ' + sig.n + ' 次');
+  if (sig?.reveal) out.push('他没接着讲，点了「直接对答案」');
+  if (sig?.asked) out.push('导师这次只追问，还没对答案');
   if (react) out.push(reactText(react));
   return out.map((x) => '（' + x + '）').join('');
 }
@@ -114,6 +116,9 @@ export function mergePoints(old, changes, { known, sigs, times }) {
     p.level = level;
     if (typeof c.why === 'string') p.why = one(c.why, 120);
     if (typeof c.stuck === 'string' || level === '已掌握') { const s = one(c.stuck, 120); if (s) p.stuck = s; else delete p.stuck; }
+    // 误区：他以为对、其实错的说法。记到他哪次讲对为止
+    if (level === '已掌握' || (c.retell === '对' && !one(c.myth, 160))) delete p.myth;
+    else if (typeof c.myth === 'string') { const m = one(c.myth, 160); if (m) p.myth = m; else delete p.myth; }
     const signs = new Set(Array.isArray(p.signs) ? p.signs : []);
     if (retold) signs.add('复述');
     if (p.qa.some((id) => ['note', 'more'].includes(sigs.get(id)?.kind))) signs.add('选中追问');
@@ -146,7 +151,7 @@ const list = (points) => (Array.isArray(points) ? points : []).filter((p) => p &
 export const levelCounts = (points) => LEVELS.map((l) => l + ' ' + list(points).filter((p) => p.level === l).length).join('，');
 // 给项目梦看的：带 id，让它照 id 改
 export function pointsForDream(points) {
-  return list(points).map((p) => '- ' + p.id + ' ' + p.name + '：' + p.level + (p.retell ? '（复述' + p.retell + (p.retell === '对' ? '了' : '') + '）' : '') + (p.stuck ? '；卡在：' + p.stuck : '')).join('\n');
+  return list(points).map((p) => '- ' + p.id + ' ' + p.name + '：' + p.level + (p.retell ? '（复述' + p.retell + (p.retell === '对' ? '了' : '') + '）' : '') + (p.stuck ? '；卡在：' + p.stuck : '') + (p.myth ? '；误区：' + p.myth : '')).join('\n');
 }
 // 给总梦看的：一行一档，不带依据
 export function pointsForProfile(points) {
@@ -155,6 +160,7 @@ export function pointsForProfile(points) {
   return [
     ...[...LEVELS].reverse().map((l) => row(l, ps.filter((p) => p.level === l).map((p) => p.name))),
     row('卡在', ps.filter((p) => p.stuck).map((p) => p.name + '（' + p.stuck + '）')),
+    row('误区', ps.filter((p) => p.myth).map((p) => p.name + '（' + p.myth + '）')),
     row('重点（他专门复述过的）', ps.filter((p) => p.signs?.includes('复述')).map((p) => p.name)),
   ].filter(Boolean).join('；');
 }
@@ -167,6 +173,7 @@ export function pointsForTutor(points) {
     row('大概懂（从他怎么问看像是懂了，没有验证过；用到时一句话带过，别整个跳过）', ps.filter((p) => p.level === '大概懂').map((p) => p.name)),
     row('讲过（不知道懂没懂；用到时先用一两句补上）', ps.filter((p) => p.level === '讲过').map((p) => p.name)),
     row('卡过的地方（讲到这里先补）', ps.filter((p) => p.stuck).map((p) => p.name + '：' + p.stuck)),
+    row('误区（这次的回答碰到它，先用一句话点明，再往下讲；没碰到就不提）', ps.filter((p) => p.myth).map((p) => p.name + '：' + p.myth)),
     row('重点（他专门开过复述的，讲细一点）', ps.filter((p) => p.signs?.includes('复述') && p.level !== '已掌握').map((p) => p.name)),
   ].filter(Boolean);
   return rows.length ? '【他在这个项目里每个点懂到哪】（和画像、底稿说的不一样时，以这里为准）\n' + rows.join('\n') : '';

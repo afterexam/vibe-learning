@@ -53,6 +53,7 @@
       "id": "p1", "name": "导数",
       "level": "大概懂",               // 讲过、大概懂、已掌握。已掌握要有复述讲对的依据
       "why": "一句话依据", "stuck": "可选：现在还卡在哪",
+      "myth": "可选：误区，他以为……，其实……；讲对了就去掉",
       "retell": "偏",                  // 可选：最后一次复述，对、偏、没讲完
       "signs": ["复述", "选中追问", "反复问"], // 有过哪些信号
       "qa": ["<依据的问答 id>"], "at": "最近一个依据是什么时候问的"
@@ -96,7 +97,7 @@
   "near": "<笔记的问答 id>",            // 只在课程项目开头那一页上学习者问的问题上：问的时候正在看笔记的哪一块，回答就接在那一块后面
   "color": "red",                      // 可选，只在带 anchor 或 retell 的那个问答上：学习者给这一页（这条备注）标的颜色，red、pink、coral、orange、brown、sand、lime、green、mint、teal、cyan、sky、indigo、violet、purple、magenta、gray、slate 之一
   "blocks": [                          // 回答本身：text、view、saved，格式见 answer-spec.md。课程的笔记里还有 img、fold 和一步一张图的 steps，见下面
-    { "t": "text", "md": "……" },
+    { "t": "text", "md": "……" },       // 复述页里导师先追问的那一答只有一块字，带 "ask": true，没有图；连着几个就是追问了几轮
     { "t": "view", "kind": "flow", "…": "…" }
   ],
   "interrupted": true,                 // 可选：回答中途断了，存下的是收到的部分

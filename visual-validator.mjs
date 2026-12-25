@@ -1880,10 +1880,13 @@ export function validateViewBlock(b, opts = {}) {
   return { ok: errors.length === 0, errors, warnings, gates };
 }
 
-// 校验已解析的 blocks 数组
+// 复述时的追问：只有字、其中一块标着 ask，没有图。对答案时才画图
+export const isAskBack = (blocks) => arr(blocks).some((o) => o && o.t === 'text' && o.ask === true && str(o.md)) && !arr(blocks).some((o) => o && o.t === 'view');
+
+// 校验已解析的 blocks 数组。askBack：这次允许只追问一句，追问不要求有图
 export function validateBlocks(blocks, opts = {}) {
-  const { requireView = true } = opts;
   const list = arr(blocks);
+  const requireView = opts.requireView !== false && !(opts.askBack === true && isAskBack(list));
   const errors = [];
   const warnings = [];
   const gates = createGateMap(true);

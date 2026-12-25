@@ -300,7 +300,7 @@ export function checkTopic(dir) {
     else if (qa.retell && !ids.has(qa.retell.qa)) warnings.push(`${at}：复述的那个回答（${qa.retell.qa}）找不到了`);
     const blocks = Array.isArray(qa.blocks) ? qa.blocks : [];
     if (!blocks.length) errors.push(`${at}：blocks 是空的`);
-    if (!blocks.some((b) => b?.t === 'view') && !qa.lesson) warnings.push(`${at}：没有可视化（view）`);
+    if (!blocks.some((b) => b?.t === 'view') && !qa.lesson && !blocks.some((b) => b?.ask === true)) warnings.push(`${at}：没有可视化（view）`);
     blocks.forEach((b, i) => checkBlock(b, `${at} 第 ${i + 1} 块`, warnings));
   }
   return { errors, warnings, count: files.length };

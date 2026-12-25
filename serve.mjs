@@ -19,7 +19,7 @@ import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopicAsync, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
-import { SVG_POLICY, createGateMap, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, summarizeTelemetry } from './visual-validator.mjs';
+import { SVG_POLICY, createGateMap, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, summarizeTelemetry, isAskBack } from './visual-validator.mjs';
 import { repairAnswer } from './answer-repair.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, reportFeedback, crumb, inRequest, routeOf, count, head, tail, hostOf, task, taskOutcome, taskDefault, taskAttrs, step, startStep } from './sentry.mjs';
 import { recordFeedback, FEEDBACK_MAX_BODY } from './feedback.mjs';
@@ -1198,7 +1198,7 @@ async function doneQAs(dir, opts = {}) {
     if (q.lesson) continue;
     if (!(Array.isArray(q.blocks) && q.blocks.length) && !(typeof q.raw === 'string' && q.raw.trim())) continue;
     const rec = { id: item.id, mtime: item.mtimeMs, at: qaTime(q.at) || item.mtimeMs };
-    if (opts.asks) Object.assign(rec, { q: q.q.slice(0, 200), thread: typeof q.thread === 'string' ? q.thread : '', anchor: q.anchor && typeof q.anchor === 'object' ? { qa: q.anchor.qa, text: String(q.anchor.text ?? '').slice(0, 200) } : null, retell: q.retell && typeof q.retell === 'object' ? { qa: q.retell.qa, name: q.retell.name } : null });
+    if (opts.asks) Object.assign(rec, { q: q.q.slice(0, 200), thread: typeof q.thread === 'string' ? q.thread : '', anchor: q.anchor && typeof q.anchor === 'object' ? { qa: q.anchor.qa, text: String(q.anchor.text ?? '').slice(0, 200) } : null, retell: q.retell && typeof q.retell === 'object' ? { qa: q.retell.qa, name: q.retell.name } : null, asked: isAskBack(q.blocks) });
     done.push(rec);
   }
   done.sort((a, b) => a.at - b.at || a.mtime - b.mtime);
@@ -1337,7 +1337,7 @@ const SQUEEZE_PROMPT = `下面是一位学习者的学习记录里写得太长�
 
 只输出一个 JSON 对象，不要代码块，不要别的文字。键和下面的材料一模一样，只放这几段。
 
-- 保留要点：学到哪、每个点懂到哪一档（讲过、大概懂、已掌握，别改档）、卡在哪、讲的时候要注意什么，原文写了的都要留；合并重复的，删掉细枝末节，先删旧的、已经解决的卡点。
+- 保留要点：学到哪、误区（他以为什么、其实是什么）、每个点懂到哪一档（讲过、大概懂、已掌握，别改档）、卡在哪、讲的时候要注意什么，原文写了的都要留；合并重复的，删掉细枝末节，先删旧的、已经解决的卡点。
 - 括号里的项目 id、问答 id 和「推测」跟着它说的那条走；同一条列了好几个 id 的，留最能说明的一两个。
 - 不加新内容。
 - 字数按字符算：标点、英文字母、数字和 id 都算。`;
@@ -1392,11 +1392,13 @@ const TOPIC_DREAM_PROMPT = `你在给一个学习项目「做梦」：学习者�
   - 像是没懂：同一个点换个说法又问（和【他以前问过的】对着看，隔几天又问也算）、选中一句问「这是啥」、点了踩说看不懂。这样的留在「讲过」，原来是「大概懂」的降回「讲过」，不确定就不动。
   - 踩的原因是嫌讲法（太长、图看不清、比喻不对路），不算没懂，写进 digest 当作讲法上的偏好。
   - 他会去复述的，是重要的点，或者自己觉得似懂非懂的。所以只要复述过就写进 points，不管讲没讲对，也不管讲没讲完。retell 写「对」「偏」或「没讲完」；复述过几次的以最后一次为准。讲偏了、没讲完的留在原来的档，偏在哪写进 stuck。
+  - 他讲完，导师可能先追问一两句再对答案。追问以后他自己补上、自己改对的，也算讲对。追问了没答上来、点了「直接对答案」的，那一处算没讲对，写进 stuck；只有追问、后面没有下文的，算没讲完。
+  - myth：误区，他以为对、其实错的说法，一句话写清「他以为……，其实……」。只写他自己说出来的、对答案时才被纠正的；他自己改对的、名词记错数字说错的不写。后来讲对了写空字符串。
   - 没有复述不等于没懂，多半是简单或者不要紧：别因此降档，别写成卡点，digest 里也别当弱项。
   - why：一句话依据，40 字以内。stuck：可选，现在还卡在哪、弄反了什么；已经解决了写空字符串。again：同一个点反复问过就写 true。qa：依据的问答 id。
 - **digest**：给另一个整理「学习者画像」的人看的小结。
   - subject：这个项目属于哪一门学科或领域，取课程名那一级的大类，短标签，2 到 6 个字，比如「概率统计」「计算机网络」「线性代数」；不要细到具体知识点（不写「条件分布」「三次握手」）。下面给了已有的学科名的，能归进去就用原名。
-  - text：${SOFT.digest.target} 字左右，写学到哪了、卡在哪里、哪些是重点（他专门复述过的）、讲的时候要注意什么；每个点懂到哪一档有 points，这里不用再列。每一点后面用括号注明依据的问答 id，比如（qa: mxa1b2c3）。只在一个问答里出现过一次的，标「推测」。只留会影响导师怎么讲的要点，不要为了凑字数写长。
+  - text：${SOFT.digest.target} 字左右，写学到哪了、卡在哪里、哪些是重点（他专门复述过的）、有什么误区、讲的时候要注意什么；每个点懂到哪一档有 points，这里不用再列。每一点后面用括号注明依据的问答 id，比如（qa: mxa1b2c3）。只在一个问答里出现过一次的，标「推测」。只留会影响导师怎么讲的要点，不要为了凑字数写长。
 - 不写出密钥、密码、令牌、服务器地址这类东西。事实要准，拿不准的写「不确定」。`;
 
 // 一个问答放进材料里的字
@@ -1580,7 +1582,7 @@ const GLOBAL_DREAM_PROMPT = `你在整理一位学习者的「学习画像」。
 {"general":"……","subjects":{"学科名":"……"}}
 
 - **general**：${SOFT.general.target} 字左右。只写跨学科都成立的学习习惯：喜欢怎么被讲（先例题还是先定义）、偏好的图示风格与信息密度（如对比图、分层图还是分步演进，偏精简还是偏细）、常见的提问方式（比如拍题问「第几问怎么写」）、基础整体怎样、容易在哪类地方卡。
-- **subjects**：按学科分，键用小结里的 subject（意思相同的合成一个，用更通用的那个名字），每科 ${SOFT.subject.target} 字左右：这一科学到哪、哪些点懂到哪一档、卡在哪、哪些是重点（他专门复述过的）、讲的时候要注意什么。
+- **subjects**：按学科分，键用小结里的 subject（意思相同的合成一个，用更通用的那个名字），每科 ${SOFT.subject.target} 字左右：这一科学到哪、哪些点懂到哪一档、卡在哪、有什么误区、哪些是重点（他专门复述过的）、讲的时候要注意什么。
 - 懂没懂分三档，照小结后面附的「懂到哪」写，别往上提：「讲过」是导师讲过、不知道懂没懂；「大概懂」是从他怎么问看像是懂了；「已掌握」只有他自己复述讲对过才算。没附「懂到哪」的小结是旧的，里面的「已掌握」「会了」只算「大概懂」。没有复述过不等于弱，别写成弱项。
 - 只留会影响导师怎么讲的要点。没那么多可写就写短，不要为了凑字数写长。字数按字符算：标点、英文字母、数字和括号里的项目 id 都算。
 - 整份重写：原画像里仍然成立的留下，被新小结推翻的改掉，过时或重复的删掉。
@@ -2708,6 +2710,10 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
   const MAX_REPAIR_ATTEMPTS = 2;
   const startedAt = Date.now();
   const basePrompt = flatten(turns);
+  // 复述页：页面数着追问了几轮，还能追问时带 probe。不能再问了还只回一句追问的，当没答出来，请它直接对答案
+  const askBack = body?.qa?.probe === true;
+  const inRetell = !!(body?.qa?.retell || body?.qa?.probe === false);
+  let askedAgain = false;
 
   res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store' });
   const send = (o) => { if (!res.destroyed && !res.writableEnded) res.write(JSON.stringify(o) + '\n'); };
@@ -2758,12 +2764,12 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
     }
     if (attempt > 0) {
       repairAttempts = attempt;
-      const repairStatus = `没有收到回答，正在重新回答（第 ${attempt}/${MAX_REPAIR_ATTEMPTS} 次）`;
+      const repairStatus = askedAgain ? '正在对答案' : `没有收到回答，正在重新回答（第 ${attempt}/${MAX_REPAIR_ATTEMPTS} 次）`;
       if (live) { live.status = repairStatus; live.text = ''; live.reset++; }
       send({ status: repairStatus, reset: true });
     }
     activeRun = runAgent({
-      prompt: basePrompt,
+      prompt: basePrompt + (askedAgain ? '\n\n【上一次又追问了，这次不行】现在直接对答案：说清哪里对、哪里错，照「复述」那一节画图，不要再提问。' : ''),
       images,
       cwd: dir,
       tools: useTools ? 'learn' : 'none',
@@ -2781,7 +2787,8 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
     finalResult = r;
     if (cancelled || r.error) break;
     const isCard = !!(qa0 && qa0.card === true);
-    const validation = validateAnswer(r.text || '', { requireView: true, card: isCard });
+    const validation = validateAnswer(r.text || '', { requireView: true, card: isCard, askBack });
+    if (inRetell && !askBack && !askedAgain && attempt < MAX_REPAIR_ATTEMPTS && isAskBack(validation.objs)) { askedAgain = true; continue; }
     if (attempt === 0) initialValidation = validation;
     lastValidation = validation;
     if (validation.ok || String(r.text || '').trim()) break;
@@ -2803,6 +2810,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
         brief: typeof stored?.brief === 'string' ? stored.brief : '',
       },
       maxAttempts: Math.max(0, MAX_REPAIR_ATTEMPTS - repairAttempts),
+      requireView: !(askBack && /"ask"\s*:\s*true/.test(finalResult.text)), // 追问写坏了格式只修字，不补图
       onStatus: (s) => { if (live) live.status = s; send({ status: s }); },
       run: (prompt, meta) => {
         if (cancelled) return Promise.resolve({ error: 'cancelled', text: '' });
@@ -2857,7 +2865,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
 
   const r = finalResult || { error: 'upstream_error', text: '' };
   // 上报：答完了，但回答格式不对（页面会丢字丢图）。在下一轮事件循环里查，不耽误回答
-  if (sentryOn() && !r.error && r.text) setImmediate(() => answerFormatCheck(r, { mode, dir, qa: qa0, thread: th, detached }));
+  if (sentryOn() && !r.error && r.text) setImmediate(() => answerFormatCheck(r, { mode, dir, qa: qa0, thread: th, detached, askBack }));
   const validationOk = !r.error && !!lastValidation?.ok;
   // 有字就留着：图修不好的只去掉那一块（dropped），不再因为一张图丢整段回答；一个字都没有才算没答出来
   const kept = !r.error && !!String(r.text || '').trim();
@@ -2944,9 +2952,9 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
   }) + '\n');
 }
 
-function answerFormatCheck(r, { mode, dir, qa, thread, detached }) {
+function answerFormatCheck(r, { mode, dir, qa, thread, detached, askBack }) {
   try {
-    const c = checkAnswer(r.text, { card: !!(qa && qa.card === true) });
+    const c = checkAnswer(r.text, { card: !!(qa && qa.card === true), askBack });
     const errMsg = !c.ok ? (c.errors || []).join('；') : '';
     if (!errMsg) return;
     report('回答格式不对：' + errMsg.replace(/（[^）]*）/, '').slice(0, 80), { level: 'warning', tags: { phase: /^L\d+-/.test(thread || '') ? 'leaf' : 'answer', mode, model: r.model, error_code: 'answer_format' }, extra: { slug: path.basename(dir), node_id: qa ? qa.id : '', thread: thread || '', detached: !!detached, check_error: errMsg, output_chars: r.text.length, output_head: head(r.text), output_tail: tail(r.text, 800) }, fingerprint: ['answer-format', mode, errMsg.replace(/\d+/g, 'N').replace(/（[^）]*）/, '').slice(0, 40)] });
@@ -3032,7 +3040,7 @@ function checkAnswer(text, opts = {}) {
   if (!objs.length) return fail('回答里没有一行 JSON（要照回答格式一行一个 JSON 对象）');
   const usable = objs.filter((o) => (o.t === 'text' && typeof o.md === 'string' && o.md.trim()) || (o.t === 'view' && typeof o.kind === 'string') || (o.t === 'saved' && typeof o.path === 'string'));
   if (!usable.length) return fail('回答里的 JSON 对象没有一个是 text 或 view');
-  const v = validateBlocks(objs, { requireView: true, card: isCard });
+  const v = validateBlocks(objs, { requireView: true, card: isCard, askBack: opts?.askBack === true });
   if (!v.ok) return { ok: false, objs, error: v.errors[0], errors: v.errors, warnings: v.warnings, gates: v.gates, repaired };
   return { ok: true, objs, errors: [], warnings: v.warnings, gates: v.gates, repaired };
 }
@@ -3061,7 +3069,7 @@ async function customSubmit(req, res, dir) {
     report('自定义 API 交回空回答', { level: 'warning', tags: subTags('empty'), extra: { slug: path.basename(dir), node_id: qa.id, blocks: Array.isArray(body?.blocks) ? body.blocks.length : null }, fingerprint: ['custom-submit-format', 'empty'] });
     return json(res, 422, { error: 'format', message: '模型没有回答任何内容', errors: emptyRes.errors, gates: emptyRes.gates });
   }
-  const r = checkAnswer(text, { card: isCard });
+  const r = checkAnswer(text, { card: isCard, askBack: body?.qa?.probe === true });
   appendTelemetry(dir, {
     endpoint: 'custom_submit',
     qaId: qa.id,
