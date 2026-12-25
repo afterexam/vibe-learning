@@ -1637,7 +1637,7 @@ async function gate(req, res) {
   if (validSession(readCookie(req, COOKIE), h)) return false;
   // 问题附的图不用登录：均衡模式把图的公网地址交给 Fo 自己去取。名字是随机的 24 位十六进制，猜不到
   { const m = url.pathname.split('/'); if (req.method === 'GET' && m.length === 4 && m[2] === 'media' && GATE_MEDIA.test(m[3])) return false; }
-  if (APP_TOKEN && req.headers['x-vl-token'] === APP_TOKEN) return false;
+  if (validAppToken(req.headers['x-vl-token'])) return false;
   // 没登录：网页跳去登录页，接口和别的文件回 401
   const wantsPage = req.method === 'GET' && !url.pathname.split('/').includes('api') && !url.pathname.startsWith('/_vendor/') && /text\/html/.test(String(req.headers.accept || ''));
   if (wantsPage) {
@@ -2737,6 +2737,12 @@ function writeAppToken() {
   APP_TOKEN = randomToken();
   try { fs.mkdirSync(ROOT, { recursive: true }); fs.writeFileSync(APP_TOKEN_FILE, APP_TOKEN, { mode: 0o600 }); } catch (e) { console.error('写不了口令文件', e.message); capture(e, { tags: { phase: 'startup', error_code: e.code }, fingerprint: ['app-token-write', e.code] }); }
 }
+function validAppToken(got, want = APP_TOKEN) {
+  if (typeof want !== 'string' || !want || typeof got !== 'string' || !got) return false;
+  const gotHash = crypto.createHash('sha256').update(got, 'utf8').digest();
+  const wantHash = crypto.createHash('sha256').update(want, 'utf8').digest();
+  return crypto.timingSafeEqual(gotHash, wantHash);
+}
 function randomToken() {
   const b = new Uint8Array(24);
   globalThis.crypto.getRandomValues(b);
@@ -2805,7 +2811,7 @@ function endJob(job, result) {
 }
 async function appRoute(req, res) {
   const url = new URL(req.url, BASE);
-  if (!APP_TOKEN || req.headers['x-vl-token'] !== APP_TOKEN) return json(res, 403, { error: 'token' });
+  if (!validAppToken(req.headers['x-vl-token'])) return json(res, 403, { error: 'token' });
   const op = url.pathname.slice('/__app/'.length);
   if (op === 'next' && req.method === 'GET') {
     const job = [...APP_QUEUE.values()].find((x) => !x.picked);
@@ -3307,6 +3313,7 @@ export {
   checkAnswer,
   stripSvgProlog,
   repairJson,
+  validAppToken,
   revAsync,
   listFilesAsync,
   invalidateRevCache,
