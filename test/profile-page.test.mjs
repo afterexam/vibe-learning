@@ -246,6 +246,74 @@ test('真浏览器里看、改、删：手机和电脑都不横向溢出，按�
   assert.ok(topic()[1].gone);
 });
 
+test('真浏览器里无障碍：删除确认语义同步、焦点恢复与 live region 播报', { skip: !CHROME }, async (t) => {
+  const s = await serve(t);
+  const b = await browser(t);
+  await b.open(s.base + '/_profile/', 1280, 900, false);
+  await b.until('document.querySelectorAll(".pt").length === 3');
+
+  // #say 仅承担视觉提示条职责，不与 .vl-a11y-live 重复播报
+  const sayAttrs = await b.run('({ role: document.getElementById("say").getAttribute("role"), live: document.getElementById("say").getAttribute("aria-live") })');
+  assert.deepEqual(sayAttrs, { role: null, live: null });
+
+  const liveText = () => b.run('document.querySelector(\'.vl-a11y-live[data-vl-live="polite"]\')?.textContent || ""');
+
+  // 1. 保存编辑后焦点回到 [data-edit="general"] 且播报保存结果
+  await b.run(click('[data-edit="general"]'));
+  await b.run('{ const x = document.getElementById("edit-text"); x.value = "我自己写的新习惯"; x.dispatchEvent(new Event("input", { bubbles: true })); }');
+  await b.run(click('.edit button[type=submit]'));
+  await b.until('document.querySelector(\'[data-sec="general"] .txt\')?.textContent === "我自己写的新习惯"');
+  assert.equal(await b.run('document.activeElement?.getAttribute("data-edit")'), 'general', '保存后焦点回到对应编辑按钮');
+  await b.until('document.querySelector(\'.vl-a11y-live[data-vl-live="polite"]\')?.textContent.includes("已保存")');
+  assert.match(await liveText(), /已保存/);
+
+  // 2. 删除按钮进入与退出确认态时 textContent 与 aria-label 保持同步，并播报确认提示
+  const beforeArm = await b.run('(() => { const el = document.querySelector(\'[data-del="p:t1/p2"]\'); return { text: el.textContent, label: el.getAttribute("aria-label") }; })()');
+  assert.deepEqual(beforeArm, { text: '删除', label: '删除极限的 ε-δ 定义' });
+
+  await b.run(click('[data-del="p:t1/p2"]'));
+  const armed = await b.run('(() => { const el = document.querySelector(\'[data-del="p:t1/p2"]\'); return { text: el.textContent, label: el.getAttribute("aria-label") }; })()');
+  assert.deepEqual(armed, { text: '确定删除', label: '确定删除极限的 ε-δ 定义' });
+  assert.ok(armed.label.startsWith(armed.text), '确认态可见文案位于无障碍名称开头');
+  await b.until('document.querySelector(\'.vl-a11y-live[data-vl-live="polite"]\')?.textContent.includes("再次点击确定删除")');
+  assert.match(await liveText(), /再次点击确定删除极限的 ε-δ 定义/);
+
+  // 点击别处取消确认态，textContent 与 aria-label 同步还原
+  await b.run(click('h1'));
+  const disarmed = await b.run('(() => { const el = document.querySelector(\'[data-del="p:t1/p2"]\'); return { text: el.textContent, label: el.getAttribute("aria-label") }; })()');
+  assert.deepEqual(disarmed, { text: '删除', label: '删除极限的 ε-δ 定义' });
+
+  // 3. 确认删除知识点后，焦点移至同节相邻知识点的首个档位按钮（不落到 [data-del]），并播报删除结果
+  await b.run(click('[data-del="p:t1/p2"]'));
+  await b.run(click('[data-del="p:t1/p2"]'));
+  await b.until('document.querySelectorAll(".pt").length === 2');
+  const afterDropFocus = await b.run('({ pt: document.activeElement?.getAttribute("data-pt"), lv: document.activeElement?.getAttribute("data-lv"), del: document.activeElement?.getAttribute("data-del") })');
+  assert.equal(afterDropFocus.pt, 't1/p3', '删除知识点后聚焦相邻知识点');
+  assert.ok(afterDropFocus.lv, '聚焦相邻知识点的档位按钮');
+  assert.equal(afterDropFocus.del, null, '焦点不得落到删除按钮');
+  await b.until('document.querySelector(\'.vl-a11y-live[data-vl-live="polite"]\')?.textContent.includes("已删除")');
+  assert.match(await liveText(), /已删除「极限的 ε-δ 定义」/);
+
+  // 4. 删除整节「物理」后，恢复按钮具有 aria-label="恢复物理" 且获得焦点；点击恢复后焦点安全降级且不落到任何 [data-del]
+  await b.run(click('[data-del="s:物理"]'));
+  const armedSubj = await b.run('(() => { const el = document.querySelector(\'[data-del="s:物理"]\'); return { text: el.textContent, label: el.getAttribute("aria-label") }; })()');
+  assert.deepEqual(armedSubj, { text: '确定删除', label: '确定删除物理' });
+  await b.run(click('[data-del="s:物理"]'));
+  await b.until('document.querySelector(\'[data-restore="s:物理"]\')');
+  assert.equal(await b.run('document.querySelector(\'[data-restore="s:物理"]\').getAttribute("aria-label")'), '恢复物理');
+  assert.equal(await b.run('document.activeElement?.getAttribute("data-restore")'), 's:物理', '删除无知识点学科后聚焦新出现的恢复按钮');
+  await b.until('document.querySelector(\'.vl-a11y-live[data-vl-live="polite"]\')?.textContent.includes("物理")');
+  assert.match(await liveText(), /已删除「物理」/);
+
+  await b.run(click('[data-restore="s:物理"]'));
+  await b.until('!document.querySelector(\'[data-restore="s:物理"]\')');
+  const afterRestoreFocus = await b.run('({ id: document.activeElement?.id, del: document.activeElement?.getAttribute("data-del") })');
+  assert.equal(afterRestoreFocus.del, null, '恢复后焦点不得落到任何删除按钮');
+  assert.equal(afterRestoreFocus.id, 'home', '无剩余恢复项且学科暂未重现时安全降级到 #home');
+  await b.until('document.querySelector(\'.vl-a11y-live[data-vl-live="polite"]\')?.textContent.includes("下次整理时会再写")');
+  assert.match(await liveText(), /好，下次整理时会再写/);
+});
+
 test('真浏览器里：回答下面的邀请看得见，点了开讲那个点的复述页', { skip: !CHROME }, async (t) => {
   const s = await serve(t);
   write(path.join(s.root, 't1', 'data', 'qa', 'q2.json'), { id: 'q2', q: '极限怎么用在导数里', at: iso(HOUR), blocks: [{ t: 'text', md: '导数就是差商的**极限**。' }], invite: { p: 'p2', name: '极限的 ε-δ 定义', qa: 'q1', at: iso(HOUR) } });
