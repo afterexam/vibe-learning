@@ -261,13 +261,13 @@
     return mathIn(esc(text), box);
   }
 
-  function parseSvgLen(val, fs) {
+  function parseSvgLen(val, fs, rootFs) {
     if (val == null || val === '') return 0;
     const s = String(val).trim();
     const n = parseFloat(s);
     if (!Number.isFinite(n)) return 0;
     if (/em$/i.test(s) && !/rem$/i.test(s)) return n * fs;
-    if (/rem$/i.test(s)) return n * (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
+    if (/rem$/i.test(s)) return n * (rootFs || parseFloat(getComputedStyle(document.documentElement).fontSize) || 16);
     return n;
   }
 
@@ -280,14 +280,14 @@
     return '';
   }
 
-  function findRuleFill(node) {
-    let matched = '';
+  function buildFillRuleIndex() {
+    const index = [];
     const visitRules = (rules) => {
       for (const rule of rules) {
         if (rule.type === 1) {
           const v = rule.style && rule.style.getPropertyValue('fill');
           if (!v || !v.trim() || v.trim().toLowerCase() === 'inherit') continue;
-          try { if (node.matches(rule.selectorText)) matched = v.trim(); } catch { /* 忽略不支持的选择器 */ }
+          index.push({ selector: rule.selectorText, fill: v.trim() });
         } else if (rule.type === 4 && rule.cssRules) {
           try {
             if (!rule.conditionText || (window.matchMedia && window.matchMedia(rule.conditionText).matches)) visitRules(rule.cssRules);
@@ -295,13 +295,24 @@
         }
       }
     };
-    for (const sheet of document.styleSheets) {
-      try { if (sheet.cssRules) visitRules(sheet.cssRules); } catch { /* 跨域样式表 */ }
+    const sheets = document.styleSheets;
+    for (let i = 0; i < sheets.length; i++) {
+      try { if (sheets[i].cssRules) visitRules(sheets[i].cssRules); } catch { /* 跨域样式表 */ }
+    }
+    return index;
+  }
+
+  function findRuleFill(node, ruleIndex) {
+    const rules = Array.isArray(ruleIndex) ? ruleIndex : buildFillRuleIndex();
+    let matched = '';
+    for (let i = 0; i < rules.length; i++) {
+      const { selector, fill } = rules[i];
+      try { if (node.matches(selector)) matched = fill; } catch { /* 忽略不支持的选择器 */ }
     }
     return matched;
   }
 
-  function extractSvgMathColor(el, parentText, svg, cs) {
+  function extractSvgMathColor(el, parentText, svg, cs, ctx) {
     const normalize = (v) => {
       if (!v) return '';
       const s = v.trim();
@@ -312,13 +323,13 @@
     for (let cur = el; cur && cur !== svg; cur = cur.parentElement) {
       const explicit = extractFillExpr(cur);
       if (explicit) return normalize(explicit);
-      const ruled = findRuleFill(cur);
+      const ruled = findRuleFill(cur, ctx && ctx.getRuleIndex ? ctx.getRuleIndex() : undefined);
       if (ruled) return normalize(ruled);
     }
     const svgExplicit = extractFillExpr(svg);
     if (svgExplicit) return normalize(svgExplicit);
     // 未显式覆写填充色时默认跟随 .dw > svg 的 color: var(--ink) 实时继承链
-    const svgFill = svg ? getComputedStyle(svg).fill : '';
+    const svgFill = ctx && ctx.getSvgFill ? ctx.getSvgFill(svg) : (svg ? getComputedStyle(svg).fill : '');
     if (cs.fill && cs.fill !== svgFill && cs.fill !== 'none' && !/^url/i.test(cs.fill)) return cs.fill;
     return 'inherit';
   }
@@ -329,7 +340,7 @@
     return y - (boxH / 2 + 0.35 * fs);
   }
 
-  function makeMathFO(el, parentText, txt, x, y, W, svg, anchorOverride) {
+  function makeMathFO(el, parentText, txt, x, y, W, svg, anchorOverride, ctx) {
     const cs = getComputedStyle(el);
     const fs = parseFloat(cs.fontSize) || parseFloat(getComputedStyle(parentText).fontSize) || 14;
     const anchor = anchorOverride || cs.textAnchor || el.getAttribute('text-anchor') || parentText.getAttribute('text-anchor') || 'start';
@@ -361,7 +372,7 @@
     const justify = anchor === 'middle' ? 'center' : anchor === 'end' ? 'flex-end' : 'flex-start';
     div.style.cssText = 'width:' + W + 'px;height:' + H + 'px;justify-content:' + justify +
       ';font-size:' + fs + 'px;font-weight:' + cs.fontWeight + ';font-style:' + cs.fontStyle + ';font-family:' + cs.fontFamily;
-    div.style.color = extractSvgMathColor(el, parentText, svg || parentText.ownerSVGElement, cs);
+    div.style.color = extractSvgMathColor(el, parentText, svg || parentText.ownerSVGElement, cs, ctx);
     const span = document.createElement('span');
     span.className = 'vlm';
     span.innerHTML = inlineMathHTML(txt);
@@ -370,27 +381,33 @@
     return fo;
   }
 
-  // 按 KaTeX 渲染后的真实公式包围盒批量紧缩 foreignObject，使 transform-origin: center 天然落在公式自身几何中心
-  function tightenMathFOs(svg, force = false) {
-    if (!svgVisible(svg)) return false;
-    const fos = [...svg.querySelectorAll('foreignObject.vlm-fo')];
-    if (!fos.length) return false;
+  // 按 KaTeX 渲染后的真实公式包围盒跨 SVG 分阶段批量紧缩 foreignObject，使 transform-origin: center 天然落在公式自身几何中心
+  function tightenMathFOsBatch(svgs, force = false) {
+    const changedSvgs = new Set();
+    if (!svgs || !svgs.length) return changedSvgs;
     const plans = [];
-    for (const fo of fos) {
-      if (!force && fo.dataset.vlmTight === '1') continue;
-      if (fo.dataset.vlmX === undefined) continue;
-      if (fo.closest(SVG_DEFS_SEL)) continue;
-      const box = fo.querySelector('.vlm-box');
-      const span = fo.querySelector('.vlm');
-      if (!box || !span) continue;
-      const w = span.offsetWidth;
-      const h = span.offsetHeight;
-      if (!(w > 0 && h > 0)) continue;
-      plans.push({ fo, box, w, h });
+    // 读阶段：集中检查可见性并读取所有待紧缩公式的 offsetWidth/offsetHeight
+    for (const svg of svgs) {
+      if (!svg || !svg.isConnected) continue;
+      const fos = [...svg.querySelectorAll('foreignObject.vlm-fo')];
+      if (!fos.length) continue;
+      if (!svgVisible(svg)) continue;
+      for (const fo of fos) {
+        if (!force && fo.dataset.vlmTight === '1') continue;
+        if (fo.dataset.vlmX === undefined) continue;
+        if (fo.closest(SVG_DEFS_SEL)) continue;
+        const box = fo.querySelector('.vlm-box');
+        const span = fo.querySelector('.vlm');
+        if (!box || !span) continue;
+        const w = span.offsetWidth;
+        const h = span.offsetHeight;
+        if (!(w > 0 && h > 0)) continue;
+        plans.push({ svg, fo, box, w, h });
+      }
     }
-    if (!plans.length) return false;
-    let changed = false;
-    for (const { fo, box, w, h } of plans) {
+    if (!plans.length) return changedSvgs;
+    // 写阶段：集中回写所有 foreignObject 与 .vlm-box 尺寸
+    for (const { svg, fo, box, w, h } of plans) {
       const x = parseFloat(fo.dataset.vlmX);
       const y = parseFloat(fo.dataset.vlmY);
       const fs = parseFloat(fo.dataset.vlmFs) || 14;
@@ -413,134 +430,179 @@
         box.style.width = sw + 'px';
         box.style.height = sh + 'px';
         box.style.justifyContent = 'center';
-        changed = true;
+        changedSvgs.add(svg);
       }
       fo.dataset.vlmTight = '1';
     }
-    return changed;
+    return changedSvgs;
   }
 
-  function svgMath(svg) {
-    if (!window.katex || !svg) return;
-    const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
-    const W = Math.max(400, (vb.length === 4 && vb[2] > 0 ? vb[2] : 600) * 2);
-    let mounted = false;
-    for (const t of [...svg.querySelectorAll('text')]) {
-      const txt = t.textContent || '';
-      if (!hasMath(txt)) continue;
-      const tspans = [...t.querySelectorAll('tspan')];
-      const hasPositioned = tspans.some((s) => s.hasAttribute('x') || s.hasAttribute('y') || s.hasAttribute('dx') || s.hasAttribute('dy'));
-      const x0 = parseFloat(t.getAttribute('x')) || 0;
-      const y0 = parseFloat(t.getAttribute('y')) || 0;
-      if (!hasPositioned) {
-        t.replaceWith(makeMathFO(t, t, txt, x0, y0, W, svg));
-        mounted = true;
+  function tightenMathFOs(svg, force = false) {
+    if (!svg) return false;
+    return tightenMathFOsBatch([svg], force).has(svg);
+  }
+
+  function svgMathBatch(svgs, options) {
+    const mountedSvgs = [];
+    if (!window.katex || !svgs || !svgs.length) return mountedSvgs;
+    const opts = options || {};
+    const tighten = opts.tighten !== false;
+    let ruleIndex = null;
+    let rootFs = 0;
+    const svgFillCache = new WeakMap();
+    const ctx = {
+      getRuleIndex: () => (ruleIndex || (ruleIndex = buildFillRuleIndex())),
+      getSvgFill: (svg) => {
+        if (!svg) return '';
+        if (svgFillCache.has(svg)) return svgFillCache.get(svg);
+        const f = getComputedStyle(svg).fill;
+        svgFillCache.set(svg, f);
+        return f;
+      },
+    };
+    const getRootFs = () => (rootFs || (rootFs = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16));
+
+    // 读阶段：在不修改活 DOM 的前提下，跨全部 SVG 集中完成样式/位置读取与离屏 foreignObject 构建
+    const mutations = [];
+    const mountedSet = new Set();
+    for (const svg of svgs) {
+      if (!svg) continue;
+      const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+      const W = Math.max(400, (vb.length === 4 && vb[2] > 0 ? vb[2] : 600) * 2);
+      for (const t of [...svg.querySelectorAll('text')]) {
+        const txt = t.textContent || '';
+        if (!hasMath(txt)) continue;
+        const tspans = [...t.querySelectorAll('tspan')];
+        const hasPositioned = tspans.some((s) => s.hasAttribute('x') || s.hasAttribute('y') || s.hasAttribute('dx') || s.hasAttribute('dy'));
+        const x0 = parseFloat(t.getAttribute('x')) || 0;
+        const y0 = parseFloat(t.getAttribute('y')) || 0;
+        if (!hasPositioned) {
+          const fo = makeMathFO(t, t, txt, x0, y0, W, svg, null, ctx);
+          mutations.push({ type: 'replace', svg, t, fo });
+          mountedSet.add(svg);
+          continue;
+        }
+        // 一个 <text> 里有几段（直接文本节点与带 x/y/dx/dy 的 tspan 混排）：
+        // 替换任何节点前先按 childNodes 文档顺序收集各段，用 getStartPositionOfChar 取真实起点，避免同行混排重叠
+        const tcs = getComputedStyle(t);
+        const tfs = parseFloat(tcs.fontSize) || 14;
+        const tAnchor = tcs.textAnchor || t.getAttribute('text-anchor') || 'start';
+        const totalChars = typeof t.getNumberOfChars === 'function' ? (() => { try { return t.getNumberOfChars(); } catch { return 0; } })() : 0;
+        const readStartPos = (charIdx) => {
+          if (!(totalChars > 0) || charIdx < 0 || charIdx >= totalChars) return null;
+          try {
+            const pt = t.getStartPositionOfChar(charIdx);
+            if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) return { x: pt.x, y: pt.y };
+          } catch { /* 隐藏或未布局时回退 curX/curY */ }
+          return null;
+        };
+        let curX = x0;
+        let curY = y0;
+        let charOffset = 0;
+        const segs = [];
+        for (const node of [...t.childNodes]) {
+          if (node.nodeType === 3) {
+            const raw = node.data || '';
+            const wsLead = raw.search(/\S/);
+            const startOffset = charOffset;
+            charOffset += raw.length;
+            if (wsLead < 0) continue;
+            const stxt = raw.trim();
+            segs.push({
+              node,
+              el: t,
+              isText: true,
+              hasExplicitX: false,
+              hasExplicitY: false,
+              curX,
+              curY,
+              raw,
+              txt: stxt,
+              hasMath: hasMath(stxt),
+              measureIdx: startOffset + wsLead,
+              rawMeasureIdx: startOffset + wsLead,
+            });
+          } else if (node.nodeType === 1 && node.tagName.toLowerCase() === 'tspan') {
+            const raw = node.textContent || '';
+            const startOffset = charOffset;
+            charOffset += raw.length;
+            const sfs = parseFloat(getComputedStyle(node).fontSize) || tfs;
+            const hasExplicitX = node.hasAttribute('x');
+            const hasExplicitY = node.hasAttribute('y');
+            if (hasExplicitX) { const nx = parseFloat(node.getAttribute('x')); if (Number.isFinite(nx)) curX = nx; }
+            if (node.hasAttribute('dx')) {
+              const dxVal = node.getAttribute('dx');
+              curX += parseSvgLen(dxVal, sfs, /rem$/i.test(String(dxVal)) ? getRootFs() : 0);
+            }
+            if (hasExplicitY) { const ny = parseFloat(node.getAttribute('y')); if (Number.isFinite(ny)) curY = ny; }
+            if (node.hasAttribute('dy')) {
+              const dyVal = node.getAttribute('dy');
+              curY += parseSvgLen(dyVal, sfs, /rem$/i.test(String(dyVal)) ? getRootFs() : 0);
+            }
+            const wsLead = raw.search(/\S/);
+            const stxt = raw.trim();
+            segs.push({
+              node,
+              el: node,
+              isText: false,
+              hasExplicitX,
+              hasExplicitY,
+              curX,
+              curY,
+              raw,
+              txt: stxt || raw,
+              hasMath: hasMath(raw),
+              measureIdx: wsLead >= 0 ? startOffset + wsLead : startOffset,
+              rawMeasureIdx: startOffset,
+            });
+          } else {
+            charOffset += (node.textContent || '').length;
+          }
+        }
+        if (!segs.some((l) => l.hasMath)) continue;
+
+        // 独占一个 text chunk（自身起新 chunk 且下一段也起新 chunk 或已是末段）时沿用声明的 x/y 与原 text-anchor；
+        // 否则用 getStartPositionOfChar 取真实左边缘起点，并将锚点固定为 'start'，避免 middle/end 时偏移或同行叠字
+        const lines = segs.map((seg, i) => {
+          const startsChunk = i === 0 || seg.hasExplicitX;
+          const nextStartsChunk = i === segs.length - 1 || segs[i + 1].hasExplicitX;
+          if (startsChunk && nextStartsChunk) {
+            return { ...seg, x: seg.curX, y: seg.curY, anchorOverride: null, useMeasured: false };
+          }
+          const idx = (!seg.isText && !seg.hasMath) ? seg.rawMeasureIdx : seg.measureIdx;
+          const pos = readStartPos(idx);
+          if (pos) {
+            return {
+              ...seg,
+              x: +pos.x.toFixed(2),
+              y: +pos.y.toFixed(2),
+              anchorOverride: 'start',
+              useMeasured: true,
+            };
+          }
+          return { ...seg, x: seg.curX, y: seg.curY, anchorOverride: null, useMeasured: false };
+        });
+
+        // 仍在 DOM 中时先为所有公式段创建 foreignObject 并读取 tspan 计算样式，避免摘除节点后 getComputedStyle 丢失继承样式
+        for (const l of lines) {
+          if (l.hasMath) {
+            l.fo = makeMathFO(l.el, t, l.txt, l.x, l.y, W, svg, l.anchorOverride, ctx);
+          } else if (!l.isText && l.anchorOverride) {
+            l.elAnchor = getComputedStyle(l.node).textAnchor || l.node.getAttribute('text-anchor') || tAnchor;
+          }
+        }
+        mutations.push({ type: 'split', svg, t, tAnchor, lines });
+        mountedSet.add(svg);
+      }
+    }
+
+    // 写阶段：集中应用所有公式节点的 DOM 替换
+    for (const m of mutations) {
+      if (m.type === 'replace') {
+        m.t.replaceWith(m.fo);
         continue;
       }
-      // 一个 <text> 里有几段（直接文本节点与带 x/y/dx/dy 的 tspan 混排）：
-      // 替换任何节点前先按 childNodes 文档顺序收集各段，用 getStartPositionOfChar 取真实起点，避免同行混排重叠
-      const tcs = getComputedStyle(t);
-      const tfs = parseFloat(tcs.fontSize) || 14;
-      const tAnchor = tcs.textAnchor || t.getAttribute('text-anchor') || 'start';
-      const totalChars = typeof t.getNumberOfChars === 'function' ? (() => { try { return t.getNumberOfChars(); } catch { return 0; } })() : 0;
-      const readStartPos = (charIdx) => {
-        if (!(totalChars > 0) || charIdx < 0 || charIdx >= totalChars) return null;
-        try {
-          const pt = t.getStartPositionOfChar(charIdx);
-          if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) return { x: pt.x, y: pt.y };
-        } catch { /* 隐藏或未布局时回退 curX/curY */ }
-        return null;
-      };
-      let curX = x0;
-      let curY = y0;
-      let charOffset = 0;
-      const segs = [];
-      for (const node of [...t.childNodes]) {
-        if (node.nodeType === 3) {
-          const raw = node.data || '';
-          const wsLead = raw.search(/\S/);
-          const startOffset = charOffset;
-          charOffset += raw.length;
-          if (wsLead < 0) continue;
-          const stxt = raw.trim();
-          segs.push({
-            node,
-            el: t,
-            isText: true,
-            hasExplicitX: false,
-            hasExplicitY: false,
-            curX,
-            curY,
-            raw,
-            txt: stxt,
-            hasMath: hasMath(stxt),
-            measureIdx: startOffset + wsLead,
-            rawMeasureIdx: startOffset + wsLead,
-          });
-        } else if (node.nodeType === 1 && node.tagName.toLowerCase() === 'tspan') {
-          const raw = node.textContent || '';
-          const startOffset = charOffset;
-          charOffset += raw.length;
-          const sfs = parseFloat(getComputedStyle(node).fontSize) || tfs;
-          const hasExplicitX = node.hasAttribute('x');
-          const hasExplicitY = node.hasAttribute('y');
-          if (hasExplicitX) { const nx = parseFloat(node.getAttribute('x')); if (Number.isFinite(nx)) curX = nx; }
-          if (node.hasAttribute('dx')) curX += parseSvgLen(node.getAttribute('dx'), sfs);
-          if (hasExplicitY) { const ny = parseFloat(node.getAttribute('y')); if (Number.isFinite(ny)) curY = ny; }
-          if (node.hasAttribute('dy')) curY += parseSvgLen(node.getAttribute('dy'), sfs);
-          const wsLead = raw.search(/\S/);
-          const stxt = raw.trim();
-          segs.push({
-            node,
-            el: node,
-            isText: false,
-            hasExplicitX,
-            hasExplicitY,
-            curX,
-            curY,
-            raw,
-            txt: stxt || raw,
-            hasMath: hasMath(raw),
-            measureIdx: wsLead >= 0 ? startOffset + wsLead : startOffset,
-            rawMeasureIdx: startOffset,
-          });
-        } else {
-          charOffset += (node.textContent || '').length;
-        }
-      }
-      if (!segs.some((l) => l.hasMath)) continue;
-
-      // 独占一个 text chunk（自身起新 chunk 且下一段也起新 chunk 或已是末段）时沿用声明的 x/y 与原 text-anchor；
-      // 否则用 getStartPositionOfChar 取真实左边缘起点，并将锚点固定为 'start'，避免 middle/end 时偏移或同行叠字
-      const lines = segs.map((seg, i) => {
-        const startsChunk = i === 0 || seg.hasExplicitX;
-        const nextStartsChunk = i === segs.length - 1 || segs[i + 1].hasExplicitX;
-        if (startsChunk && nextStartsChunk) {
-          return { ...seg, x: seg.curX, y: seg.curY, anchorOverride: null, useMeasured: false };
-        }
-        const idx = (!seg.isText && !seg.hasMath) ? seg.rawMeasureIdx : seg.measureIdx;
-        const pos = readStartPos(idx);
-        if (pos) {
-          return {
-            ...seg,
-            x: +pos.x.toFixed(2),
-            y: +pos.y.toFixed(2),
-            anchorOverride: 'start',
-            useMeasured: true,
-          };
-        }
-        return { ...seg, x: seg.curX, y: seg.curY, anchorOverride: null, useMeasured: false };
-      });
-
-      // 仍在 DOM 中时先为所有公式段创建 foreignObject 并读取 tspan 计算样式，避免摘除节点后 getComputedStyle 丢失继承样式
-      for (const l of lines) {
-        if (l.hasMath) {
-          l.fo = makeMathFO(l.el, t, l.txt, l.x, l.y, W, svg, l.anchorOverride);
-        } else if (!l.isText && l.anchorOverride) {
-          l.elAnchor = getComputedStyle(l.node).textAnchor || l.node.getAttribute('text-anchor') || tAnchor;
-        }
-      }
-
+      const { t, tAnchor, lines } = m;
       // 按文档顺序输出：连续的非公式段留在同一个 <text> 里，遇到公式段则输出 foreignObject，
       // 其后若还有非公式段则克隆一个新的兄弟 <text> 承载，避免单个 <text> 的包围盒横跨公式导致碰撞避让误触发
       const outNodes = [];
@@ -600,9 +662,16 @@
       let anchorNode = t;
       for (const n of outNodes) { anchorNode.after(n); anchorNode = n; }
       if (!curHasContent) t.remove();
-      mounted = true;
     }
-    if (mounted) tightenMathFOs(svg);
+
+    for (const svg of mountedSet) mountedSvgs.push(svg);
+    if (tighten && mountedSvgs.length) tightenMathFOsBatch(mountedSvgs);
+    return mountedSvgs;
+  }
+
+  function svgMath(svg) {
+    if (!window.katex || !svg) return;
+    svgMathBatch([svg], { tighten: true });
   }
 
   // ---------- 自适应布局：文字避让、viewBox 扩框与可选最小可读宽 ----------
@@ -629,8 +698,8 @@
     return false;
   }
 
-  function makeSvgMapper(svg, vb) {
-    const sr = svg.getBoundingClientRect();
+  function makeSvgMapperFromRect(sr, vb) {
+    if (!(sr.width > 0 && sr.height > 0)) return null;
     const scale = Math.min(sr.width / vb[2], sr.height / vb[3]);
     if (!(scale > 0)) return null;
     const ox = sr.left + (sr.width - vb[2] * scale) / 2 - vb[0] * scale;
@@ -645,7 +714,12 @@
     });
   }
 
+  function makeSvgMapper(svg, vb) {
+    return makeSvgMapperFromRect(svg.getBoundingClientRect(), vb);
+  }
+
   function resetTextNudges(svg) {
+    if (!svg) return;
     svg.querySelectorAll('[data-orig-transform]').forEach((el) => {
       const orig = el.dataset.origTransform;
       if (orig) el.setAttribute('transform', orig);
@@ -653,193 +727,266 @@
     });
   }
 
-  // 同一页或静态图里文字重叠时，把下面的字沿 y 轴往下挪开
-  function resolveTextCollisions(svg) {
-    if (!svgVisible(svg)) return false;
-    tightenMathFOs(svg);
-    const vb = parseViewBox(svg);
-    if (!vb) return false;
-    const toSvg = makeSvgMapper(svg, vb);
-    if (!toSvg) return false;
-    const items = [];
-    svg.querySelectorAll('text, foreignObject.vlm-fo').forEach((el, idx) => {
-      if (svgElHidden(el)) return;
-      if (el.tagName.toLowerCase() === 'text' && !(el.textContent || '').trim()) return;
-      const sr = shapeRect(el);
-      if (sr.width < 1 || sr.height < 1) return;
-      const b = toSvg(sr);
-      items.push({ el, idx, left: b.left, top: b.top, right: b.right, bottom: b.bottom, dy: 0 });
-    });
-    if (items.length < 2) return false;
-    items.sort((a, b) => (Math.abs(a.top - b.top) > 1 ? a.top - b.top : a.left - b.left) || a.idx - b.idx);
+  function resetTextNudgesBatch(svgs) {
+    if (!svgs || !svgs.length) return;
+    for (const svg of svgs) resetTextNudges(svg);
+  }
+
+  // 同一页或静态图里文字重叠时，跨 SVG 分阶段把下面的字沿 y 轴往下挪开
+  function resolveTextCollisionsBatch(svgs, options) {
+    const movedSvgs = new Set();
+    if (!svgs || !svgs.length) return movedSvgs;
+    const opts = options || {};
+    if (!opts.skipTighten) tightenMathFOsBatch(svgs);
     const GAP = 4;
-    let moved = false;
-    for (let i = 1; i < items.length; i++) {
-      const cur = items[i];
-      for (let pass = 0; pass < 10; pass++) {
-        let shift = 0;
-        for (let j = 0; j < i; j++) {
-          const prev = items[j];
-          const ox = Math.min(prev.right, cur.right) - Math.max(prev.left, cur.left);
-          const oy = Math.min(prev.bottom, cur.bottom) - Math.max(prev.top, cur.top);
-          if (ox > 2 && oy > 2) shift = Math.max(shift, prev.bottom - cur.top + GAP);
-        }
-        if (!(shift > 0)) break;
-        cur.top += shift;
-        cur.bottom += shift;
-        cur.dy += shift;
-        moved = true;
-      }
-    }
-    if (moved) {
-      let svgCTM = null;
-      try {
-        svgCTM = typeof svg.getScreenCTM === 'function' ? svg.getScreenCTM() : null;
-      } catch {
-        svgCTM = null;
-      }
-      let applied = false;
-      for (const it of items) {
-        if (!(it.dy > 0)) continue;
-        let localDx = 0;
-        let localDy = it.dy;
-        if (svgCTM) {
-          let parentEl = it.el.parentElement;
-          while (parentEl && parentEl !== svg && typeof parentEl.getScreenCTM !== 'function') {
-            parentEl = parentEl.parentElement;
+    const writePlans = [];
+    // 读阶段：集中读取所有 SVG 与文字节点的包围盒并计算避让位移
+    for (const svg of svgs) {
+      if (!svg || !svg.isConnected) continue;
+      const vb = parseViewBox(svg);
+      if (!vb) continue;
+      const sr = svg.getBoundingClientRect();
+      const toSvg = makeSvgMapperFromRect(sr, vb);
+      if (!toSvg) continue;
+      const items = [];
+      svg.querySelectorAll('text, foreignObject.vlm-fo').forEach((el, idx) => {
+        if (svgElHidden(el)) return;
+        if (el.tagName.toLowerCase() === 'text' && !(el.textContent || '').trim()) return;
+        const er = shapeRect(el);
+        if (er.width < 1 || er.height < 1) return;
+        const b = toSvg(er);
+        items.push({ el, idx, left: b.left, top: b.top, right: b.right, bottom: b.bottom, dy: 0 });
+      });
+      if (items.length < 2) continue;
+      items.sort((a, b) => (Math.abs(a.top - b.top) > 1 ? a.top - b.top : a.left - b.left) || a.idx - b.idx);
+      let moved = false;
+      for (let i = 1; i < items.length; i++) {
+        const cur = items[i];
+        for (let pass = 0; pass < 10; pass++) {
+          let shift = 0;
+          for (let j = 0; j < i; j++) {
+            const prev = items[j];
+            const ox = Math.min(prev.right, cur.right) - Math.max(prev.left, cur.left);
+            const oy = Math.min(prev.bottom, cur.bottom) - Math.max(prev.top, cur.top);
+            if (ox > 2 && oy > 2) shift = Math.max(shift, prev.bottom - cur.top + GAP);
           }
-          if (parentEl && parentEl !== svg && typeof parentEl.getScreenCTM === 'function') {
-            let parentCTM = null;
-            try {
-              parentCTM = parentEl.getScreenCTM();
-            } catch {
-              parentCTM = null;
+          if (!(shift > 0)) break;
+          cur.top += shift;
+          cur.bottom += shift;
+          cur.dy += shift;
+          moved = true;
+        }
+      }
+      if (moved) {
+        let svgCTM = null;
+        try {
+          svgCTM = typeof svg.getScreenCTM === 'function' ? svg.getScreenCTM() : null;
+        } catch {
+          svgCTM = null;
+        }
+        const moves = [];
+        for (const it of items) {
+          if (!(it.dy > 0)) continue;
+          let localDx = 0;
+          let localDy = it.dy;
+          if (svgCTM) {
+            let parentEl = it.el.parentElement;
+            while (parentEl && parentEl !== svg && typeof parentEl.getScreenCTM !== 'function') {
+              parentEl = parentEl.parentElement;
             }
-            if (parentCTM) {
-              let invRel = null;
+            if (parentEl && parentEl !== svg && typeof parentEl.getScreenCTM === 'function') {
+              let parentCTM = null;
               try {
-                invRel = parentCTM.inverse().multiply(svgCTM);
+                parentCTM = parentEl.getScreenCTM();
               } catch {
-                invRel = null;
+                parentCTM = null;
               }
-              if (!invRel) continue;
-              const dx = invRel.c * it.dy;
-              const dy = invRel.d * it.dy;
-              if (!Number.isFinite(dx) || !Number.isFinite(dy)) continue;
-              localDx = dx;
-              localDy = dy;
+              if (parentCTM) {
+                let invRel = null;
+                try {
+                  invRel = parentCTM.inverse().multiply(svgCTM);
+                } catch {
+                  invRel = null;
+                }
+                if (!invRel) continue;
+                const dx = invRel.c * it.dy;
+                const dy = invRel.d * it.dy;
+                if (!Number.isFinite(dx) || !Number.isFinite(dy)) continue;
+                localDx = dx;
+                localDy = dy;
+              }
             }
           }
+          moves.push({ el: it.el, tx: +localDx.toFixed(2) || 0, ty: +localDy.toFixed(2) || 0 });
         }
-        if (it.el.dataset.origTransform === undefined) it.el.dataset.origTransform = it.el.getAttribute('transform') || '';
-        const orig = it.el.dataset.origTransform;
-        const tx = +localDx.toFixed(2) || 0;
-        const ty = +localDy.toFixed(2) || 0;
-        it.el.setAttribute('transform', ('translate(' + tx + ',' + ty + ') ' + orig).trim());
-        applied = true;
+        if (moves.length) writePlans.push({ svg, moves });
       }
-      return applied;
     }
-    return false;
+    // 写阶段：集中写回所有需要避让的 transform
+    for (const { svg, moves } of writePlans) {
+      for (const { el, tx, ty } of moves) {
+        if (el.dataset.origTransform === undefined) el.dataset.origTransform = el.getAttribute('transform') || '';
+        const orig = el.dataset.origTransform;
+        el.setAttribute('transform', ('translate(' + tx + ',' + ty + ') ' + orig).trim());
+      }
+      movedSvgs.add(svg);
+    }
+    return movedSvgs;
   }
 
-  // 图形或公式超出声明的 viewBox 时，自动加一点留白扩开 viewBox，不让边界把图切掉
-  function fitSvgViewBox(svg) {
-    if (!svgVisible(svg)) return;
-    tightenMathFOs(svg);
-    const vb = parseViewBox(svg);
-    if (!vb) return;
-    const toSvg = makeSvgMapper(svg, vb);
-    if (!toSvg) return;
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    svg.querySelectorAll(SVG_SHAPE_SEL).forEach((el) => {
-      if (svgElHidden(el)) return;
-      if (el.tagName.toLowerCase() === 'text' && !(el.textContent || '').trim()) return;
-      const sr = shapeRect(el);
-      if (sr.width === 0 && sr.height === 0) return;
-      const b = toSvg(sr);
-      if (!Number.isFinite(b.left) || !Number.isFinite(b.top)) return;
-      if (b.left < minX) minX = b.left;
-      if (b.top < minY) minY = b.top;
-      if (b.right > maxX) maxX = b.right;
-      if (b.bottom > maxY) maxY = b.bottom;
-    });
-    if (!Number.isFinite(minX)) return;
-    const vx = vb[0], vy = vb[1], vx2 = vb[0] + vb[2], vy2 = vb[1] + vb[3];
-    if (minX >= vx - 0.5 && minY >= vy - 0.5 && maxX <= vx2 + 0.5 && maxY <= vy2 + 0.5) return;
+  function resolveTextCollisions(svg) {
+    if (!svg) return false;
+    return resolveTextCollisionsBatch([svg], { skipTighten: false }).has(svg);
+  }
+
+  // 图形或公式超出声明的 viewBox 时，跨 SVG 分阶段自动加一点留白扩开 viewBox，不让边界把图切掉
+  function fitSvgViewBoxBatch(svgs, options) {
+    if (!svgs || !svgs.length) return;
+    const opts = options || {};
+    if (!opts.skipTighten) tightenMathFOsBatch(svgs);
     const PAD = 8;
-    const nx1 = minX < vx - 0.5 ? Math.floor(minX - PAD) : vx;
-    const ny1 = minY < vy - 0.5 ? Math.floor(minY - PAD) : vy;
-    const nx2 = maxX > vx2 + 0.5 ? Math.ceil(maxX + PAD) : vx2;
-    const ny2 = maxY > vy2 + 0.5 ? Math.ceil(maxY + PAD) : vy2;
-    const nw = nx2 - nx1;
-    const nh = ny2 - ny1;
-    if (nw > 0 && nh > 0) {
-      svg.setAttribute('viewBox', nx1 + ' ' + ny1 + ' ' + nw + ' ' + nh);
-      svg.style.maxWidth = nw + 'px';
+    const writePlans = [];
+    // 读阶段：集中读取所有 SVG 及其图形元素的包围盒
+    for (const svg of svgs) {
+      if (!svg || !svg.isConnected) continue;
+      const vb = parseViewBox(svg);
+      if (!vb) continue;
+      const sr = svg.getBoundingClientRect();
+      const toSvg = makeSvgMapperFromRect(sr, vb);
+      if (!toSvg) continue;
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      svg.querySelectorAll(SVG_SHAPE_SEL).forEach((el) => {
+        if (svgElHidden(el)) return;
+        if (el.tagName.toLowerCase() === 'text' && !(el.textContent || '').trim()) return;
+        const er = shapeRect(el);
+        if (er.width === 0 && er.height === 0) return;
+        const b = toSvg(er);
+        if (!Number.isFinite(b.left) || !Number.isFinite(b.top)) return;
+        if (b.left < minX) minX = b.left;
+        if (b.top < minY) minY = b.top;
+        if (b.right > maxX) maxX = b.right;
+        if (b.bottom > maxY) maxY = b.bottom;
+      });
+      if (!Number.isFinite(minX)) continue;
+      const vx = vb[0], vy = vb[1], vx2 = vb[0] + vb[2], vy2 = vb[1] + vb[3];
+      if (minX >= vx - 0.5 && minY >= vy - 0.5 && maxX <= vx2 + 0.5 && maxY <= vy2 + 0.5) continue;
+      const nx1 = minX < vx - 0.5 ? Math.floor(minX - PAD) : vx;
+      const ny1 = minY < vy - 0.5 ? Math.floor(minY - PAD) : vy;
+      const nx2 = maxX > vx2 + 0.5 ? Math.ceil(maxX + PAD) : vx2;
+      const ny2 = maxY > vy2 + 0.5 ? Math.ceil(maxY + PAD) : vy2;
+      const nw = nx2 - nx1;
+      const nh = ny2 - ny1;
+      if (nw > 0 && nh > 0) {
+        writePlans.push({ svg, viewBox: nx1 + ' ' + ny1 + ' ' + nw + ' ' + nh, maxWidth: nw + 'px' });
+      }
+    }
+    // 写阶段：集中写回 viewBox 与 maxWidth
+    for (const { svg, viewBox, maxWidth } of writePlans) {
+      svg.setAttribute('viewBox', viewBox);
+      svg.style.maxWidth = maxWidth;
     }
   }
 
-  // 按图里最小的字算一个最小显示宽度，窄屏上至少保持 11px 可读，超宽时在 .dw 里横向滚动
-  function enforceSvgMinWidth(svg) {
-    const vb = parseViewBox(svg);
-    if (!vb) return;
-    let invSvgCTM = null;
-    try {
-      const svgCTM = svg.getScreenCTM && svg.getScreenCTM();
-      if (svgCTM) invSvgCTM = svgCTM.inverse();
-    } catch {
-      invSvgCTM = null;
-    }
-    let minFs = Infinity;
-    svg.querySelectorAll('text, tspan, .vlm-box').forEach((el) => {
-      if (el.closest(SVG_DEFS_SEL)) return;
-      if (el.querySelector('tspan')) {
-        const hasDirectText = [...el.childNodes].some((n) => n.nodeType === 3 && /\S/.test(n.data));
-        if (!hasDirectText) return;
-      } else if (!(el.textContent || '').trim()) {
-        return;
+  function fitSvgViewBox(svg) {
+    if (!svg) return;
+    fitSvgViewBoxBatch([svg], { skipTighten: false });
+  }
+
+  // 按图里最小的字跨 SVG 分阶段算一个最小显示宽度，窄屏上至少保持 11px 可读，超宽时在 .dw 里横向滚动
+  function enforceSvgMinWidthBatch(svgs) {
+    if (!svgs || !svgs.length) return;
+    const writePlans = [];
+    // 读阶段：集中读取 getScreenCTM 与 getComputedStyle(el).fontSize
+    for (const svg of svgs) {
+      if (!svg) continue;
+      const vb = parseViewBox(svg);
+      if (!vb) continue;
+      let invSvgCTM = null;
+      try {
+        const svgCTM = svg.getScreenCTM && svg.getScreenCTM();
+        if (svgCTM) invSvgCTM = svgCTM.inverse();
+      } catch {
+        invSvgCTM = null;
       }
-      const computedFs = parseFloat(getComputedStyle(el).fontSize);
-      if (!(computedFs > 0)) return;
-      let localScale = 1;
-      if (invSvgCTM) {
-        const ctmEl = typeof el.getScreenCTM === 'function' ? el : el.closest('foreignObject');
-        const elCTM = ctmEl && typeof ctmEl.getScreenCTM === 'function' ? ctmEl.getScreenCTM() : null;
-        if (elCTM) {
-          const rel = invSvgCTM.multiply(elCTM);
-          const s = Math.min(Math.hypot(rel.a, rel.b), Math.hypot(rel.c, rel.d));
-          if (s > 0 && Number.isFinite(s)) localScale = s;
+      let minFs = Infinity;
+      svg.querySelectorAll('text, tspan, .vlm-box').forEach((el) => {
+        if (el.closest(SVG_DEFS_SEL)) return;
+        if (el.querySelector('tspan')) {
+          const hasDirectText = [...el.childNodes].some((n) => n.nodeType === 3 && /\S/.test(n.data));
+          if (!hasDirectText) return;
+        } else if (!(el.textContent || '').trim()) {
+          return;
         }
+        const computedFs = parseFloat(getComputedStyle(el).fontSize);
+        if (!(computedFs > 0)) return;
+        let localScale = 1;
+        if (invSvgCTM) {
+          const ctmEl = typeof el.getScreenCTM === 'function' ? el : el.closest('foreignObject');
+          const elCTM = ctmEl && typeof ctmEl.getScreenCTM === 'function' ? ctmEl.getScreenCTM() : null;
+          if (elCTM) {
+            const rel = invSvgCTM.multiply(elCTM);
+            const s = Math.min(Math.hypot(rel.a, rel.b), Math.hypot(rel.c, rel.d));
+            if (s > 0 && Number.isFinite(s)) localScale = s;
+          }
+        }
+        const effectiveFs = computedFs * localScale;
+        if (effectiveFs > 0 && effectiveFs < minFs) minFs = effectiveFs;
+      });
+      if (!Number.isFinite(minFs)) {
+        writePlans.push({ svg, minWidth: null, maxWidth: vb[2] + 'px' });
+        continue;
       }
-      const effectiveFs = computedFs * localScale;
-      if (effectiveFs > 0 && effectiveFs < minFs) minFs = effectiveFs;
-    });
-    if (!Number.isFinite(minFs)) {
-      svg.style.removeProperty('--vl-svg-min-w');
-      svg.style.removeProperty('min-width');
-      svg.style.maxWidth = vb[2] + 'px';
-      return;
+      const safeFs = Math.max(minFs, 6);
+      const minW = Math.ceil(vb[2] * (SVG_MIN_FONT_PX / safeFs));
+      writePlans.push({ svg, minWidth: minW + 'px', maxWidth: Math.max(vb[2], minW) + 'px' });
     }
-    const safeFs = Math.max(minFs, 6);
-    const minW = Math.ceil(vb[2] * (SVG_MIN_FONT_PX / safeFs));
-    svg.style.setProperty('--vl-svg-min-w', minW + 'px');
-    svg.style.removeProperty('min-width');
-    svg.style.maxWidth = Math.max(vb[2], minW) + 'px';
+    // 写阶段：集中写回 --vl-svg-min-w 与 maxWidth
+    for (const { svg, minWidth, maxWidth } of writePlans) {
+      if (minWidth !== null) {
+        svg.style.setProperty('--vl-svg-min-w', minWidth);
+      } else {
+        svg.style.removeProperty('--vl-svg-min-w');
+      }
+      svg.style.removeProperty('min-width');
+      svg.style.maxWidth = maxWidth;
+    }
+  }
+
+  function enforceSvgMinWidth(svg) {
+    if (!svg) return;
+    enforceSvgMinWidthBatch([svg]);
+  }
+
+  function fitSvgLayoutBatch(entries, options) {
+    if (!entries || !entries.length) return;
+    const opts = options || {};
+    const allSvgs = [];
+    const enforceMinSvgs = [];
+    for (const entry of entries) {
+      if (!entry) continue;
+      const svg = entry.nodeType === 1 ? entry : entry.svg;
+      if (!svg) continue;
+      const enforceMin = entry.nodeType === 1
+        ? svg.dataset.vlNoMinWidth !== '1'
+        : (entry.enforceMinWidth !== undefined ? !!entry.enforceMinWidth : svg.dataset.vlNoMinWidth !== '1');
+      allSvgs.push(svg);
+      if (enforceMin) enforceMinSvgs.push(svg);
+    }
+    if (!allSvgs.length) return;
+    if (!opts.alreadyTightened) tightenMathFOsBatch(allSvgs);
+    if (!window.__VL_SKIP_SVG_AUTOFIT) {
+      resetTextNudgesBatch(allSvgs);
+      resolveTextCollisionsBatch(allSvgs, { skipTighten: true });
+      fitSvgViewBoxBatch(allSvgs, { skipTighten: true });
+    }
+    if (enforceMinSvgs.length) enforceSvgMinWidthBatch(enforceMinSvgs);
   }
 
   function fitSvgLayout(svg, options) {
+    if (!svg) return;
     const opts = options || {};
     const enforceMin = opts.enforceMinWidth !== undefined ? !!opts.enforceMinWidth : svg.dataset.vlNoMinWidth !== '1';
-    tightenMathFOs(svg);
-    if (window.__VL_SKIP_SVG_AUTOFIT) {
-      if (enforceMin) enforceSvgMinWidth(svg);
-      return;
-    }
-    resetTextNudges(svg);
-    resolveTextCollisions(svg);
-    fitSvgViewBox(svg);
-    if (enforceMin) enforceSvgMinWidth(svg);
+    fitSvgLayoutBatch([{ svg, enforceMinWidth: enforceMin }], { alreadyTightened: !!opts.alreadyTightened });
   }
 
   function rewriteSvgIds(svg, prefix) {
@@ -875,47 +1022,73 @@
     svg.setAttribute('aria-labelledby', t.id);
   }
 
+  function enhanceDrawingsBatch(items) {
+    if (!items || !items.length) return 0;
+    const entries = [];
+    // 1. 准备阶段（纯 DOM 写）：标记 fixed、设置初始 maxWidth、移除 width/height、无障碍标签与 ID 前缀重写
+    for (const item of items) {
+      if (!item) continue;
+      const svg = item.nodeType === 1 ? item : item.svg;
+      if (!svg || svg.dataset.fixed) continue;
+      const opts = item.nodeType === 1 ? {} : (item.options || item);
+      const enforceMin = opts.enforceMinWidth !== false;
+      svg.dataset.fixed = '1';
+      if (!enforceMin) svg.dataset.vlNoMinWidth = '1';
+      const vb = parseViewBox(svg);
+      if (vb) svg.style.maxWidth = vb[2] + 'px';
+      svg.removeAttribute('width');
+      svg.removeAttribute('height');
+      labelDrawing(svg, opts.label, opts.titleIdPrefix);
+      if (opts.idPrefix) rewriteSvgIds(svg, opts.idPrefix);
+      const isStepLayer = opts.isStepLayer !== undefined ? !!opts.isStepLayer : !!svg.closest('.st');
+      entries.push({ svg, enforceMin, isStepLayer });
+    }
+    if (!entries.length) return 0;
+
+    const allSvgs = entries.map((e) => e.svg);
+    const autofitSvgs = [];
+    const enforceMinSvgs = [];
+    for (const e of entries) {
+      if (!e.isStepLayer) {
+        autofitSvgs.push(e.svg);
+        if (e.enforceMin) enforceMinSvgs.push(e.svg);
+      }
+    }
+
+    // 2. 公式替换阶段（跨图读后写，批次内一次性预索引样式表 fill 规则）
+    svgMathBatch(allSvgs, { tighten: false });
+    // 3. 公式紧缩阶段（跨图读后写，每张图仅执行一次有效紧缩）
+    tightenMathFOsBatch(allSvgs);
+    // 4 & 5. 文字避让与边界扩框阶段（仅非多步图层且未跳过 autofit）
+    if (autofitSvgs.length && !window.__VL_SKIP_SVG_AUTOFIT) {
+      resetTextNudgesBatch(autofitSvgs);
+      resolveTextCollisionsBatch(autofitSvgs, { skipTighten: true });
+      fitSvgViewBoxBatch(autofitSvgs, { skipTighten: true });
+    }
+    // 6. 最小可读宽阶段（跨图读后写）
+    if (enforceMinSvgs.length) enforceSvgMinWidthBatch(enforceMinSvgs);
+    return entries.length;
+  }
+
   function enhanceDrawing(svg, options) {
     if (!svg || svg.dataset.fixed) return false;
-    const opts = options || {};
-    const enforceMin = opts.enforceMinWidth !== false;
-    svg.dataset.fixed = '1';
-    if (!enforceMin) svg.dataset.vlNoMinWidth = '1';
-    const vb = parseViewBox(svg);
-    if (vb) svg.style.maxWidth = vb[2] + 'px';
-    svg.removeAttribute('width');
-    svg.removeAttribute('height');
-    svgMath(svg);
-    labelDrawing(svg, opts.label, opts.titleIdPrefix);
-    if (opts.idPrefix) rewriteSvgIds(svg, opts.idPrefix);
-    const isStepLayer = opts.isStepLayer !== undefined ? !!opts.isStepLayer : !!svg.closest('.st.layer');
-    if (isStepLayer) {
-      if (enforceMin) enforceSvgMinWidth(svg);
-    } else {
-      fitSvgLayout(svg, { enforceMinWidth: enforceMin });
-    }
-    return true;
+    return enhanceDrawingsBatch([{ svg, options }]) > 0;
   }
 
   function retightenAllMathFOs() {
     document.querySelectorAll('.dw > svg foreignObject.vlm-fo').forEach((fo) => {
       delete fo.dataset.vlmTight;
     });
-    document.querySelectorAll('.dw > svg').forEach((svg) => {
-      if (!svg.querySelector('foreignObject.vlm-fo')) return;
-      if (!tightenMathFOs(svg, true)) return;
-      const enforceMin = svg.dataset.vlNoMinWidth !== '1';
-      if (svg.closest('.st.layer')) {
-        if (!window.__VL_SKIP_SVG_AUTOFIT) {
-          resetTextNudges(svg);
-          resolveTextCollisions(svg);
-          fitSvgViewBox(svg);
-        }
-        if (enforceMin) enforceSvgMinWidth(svg);
-      } else {
-        fitSvgLayout(svg, { enforceMinWidth: enforceMin });
-      }
-    });
+    const svgs = [...document.querySelectorAll('.dw > svg')].filter((svg) => svg.querySelector('foreignObject.vlm-fo'));
+    if (!svgs.length) return;
+    const changedSvgs = tightenMathFOsBatch(svgs, true);
+    if (!changedSvgs.size) return;
+    const changedEntries = [];
+    for (const svg of svgs) {
+      if (!changedSvgs.has(svg)) continue;
+      changedEntries.push({ svg, enforceMinWidth: svg.dataset.vlNoMinWidth !== '1' });
+    }
+    fitSvgLayoutBatch(changedEntries, { alreadyTightened: true });
   }
 
   // ---------- 共享声明式 SVG 动效引擎（data-anim / data-motion / data-from / data-delay / data-dur） ----------
@@ -1014,52 +1187,70 @@
     tid = setTimeout(run, 60);
   }
 
+  function prepMotionInBatch(containers) {
+    if (!containers || !containers.length) return;
+    const stylePlans = [];
+    const drawPlans = [];
+    const seenDraw = new Set();
+    // 阶段一（集中读）：跨容器收集待写参数并统一读取所有未测量几何路径的 getTotalLength()
+    for (const container of containers) {
+      if (!container || !container.querySelectorAll) continue;
+      container.querySelectorAll('[data-anim], [data-motion], [data-delay], [data-dur]').forEach((el) => {
+        const kind = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
+        if (!el.dataset.stPrep) {
+          const delayMs = parseTimeMs(el.getAttribute('data-delay'), 0, 5000);
+          const durMs = parseTimeMs(el.getAttribute('data-dur'), 50, 5000);
+          const from = (el.getAttribute('data-from') || '').trim().toLowerCase();
+          stylePlans.push({ el, kind, delayMs, durMs, from });
+        }
+        if (kind === 'draw') {
+          const geoms = typeof el.getTotalLength === 'function' ? [el] : [...el.querySelectorAll('path, line, polyline, polygon, circle, ellipse, rect')];
+          for (const g of geoms) {
+            if (g.dataset.stLen || seenDraw.has(g)) continue;
+            seenDraw.add(g);
+            try {
+              const len = Math.ceil(g.getTotalLength());
+              if (len > 0 && Number.isFinite(len)) drawPlans.push({ g, len });
+            } catch { /* 非几何元素或尚未布局 */ }
+          }
+        }
+      });
+    }
+    // 阶段二（集中写）：统一写入 CSS 自定义属性、data-st-prep 与 .st-draw
+    for (const { el, kind, delayMs, durMs, from } of stylePlans) {
+      if (delayMs != null) el.style.setProperty('--st-delay', delayMs + 'ms');
+      if (durMs != null) el.style.setProperty('--st-dur', durMs + 'ms');
+      if (kind === 'slide') {
+        let dx = 0, dy = 18;
+        if (from === 'left') { dx = -24; dy = 0; }
+        else if (from === 'right') { dx = 24; dy = 0; }
+        else if (from === 'up' || from === 'top') { dx = 0; dy = -20; }
+        else if (from === 'down' || from === 'bottom') { dx = 0; dy = 20; }
+        else if (/^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/.test(from)) {
+          const p = from.split(',').map((v) => Math.max(-160, Math.min(160, parseFloat(v))));
+          dx = p[0]; dy = p[1];
+        }
+        el.style.setProperty('--st-dx', dx + 'px');
+        el.style.setProperty('--st-dy', dy + 'px');
+      } else if (kind === 'scale' && from) {
+        const sc = parseFloat(from);
+        if (Number.isFinite(sc)) el.style.setProperty('--st-scale', String(Math.max(0.1, Math.min(2, sc))));
+      } else if (kind === 'rotate' && from) {
+        const deg = parseFloat(from);
+        if (Number.isFinite(deg)) el.style.setProperty('--st-rot', Math.max(-360, Math.min(360, deg)) + 'deg');
+      }
+      el.dataset.stPrep = '1';
+    }
+    for (const { g, len } of drawPlans) {
+      g.dataset.stLen = String(len);
+      g.style.setProperty('--st-len', String(len));
+      g.classList.add('st-draw');
+    }
+  }
+
   function prepMotionIn(container) {
     if (!container || !container.querySelectorAll) return;
-    container.querySelectorAll('[data-anim], [data-motion], [data-delay], [data-dur]').forEach((el) => {
-      const kind = (el.getAttribute('data-anim') || el.getAttribute('data-motion') || '').trim().toLowerCase();
-      if (!el.dataset.stPrep) {
-        const delayMs = parseTimeMs(el.getAttribute('data-delay'), 0, 5000);
-        if (delayMs != null) el.style.setProperty('--st-delay', delayMs + 'ms');
-        const durMs = parseTimeMs(el.getAttribute('data-dur'), 50, 5000);
-        if (durMs != null) el.style.setProperty('--st-dur', durMs + 'ms');
-        const from = (el.getAttribute('data-from') || '').trim().toLowerCase();
-        if (kind === 'slide') {
-          let dx = 0, dy = 18;
-          if (from === 'left') { dx = -24; dy = 0; }
-          else if (from === 'right') { dx = 24; dy = 0; }
-          else if (from === 'up' || from === 'top') { dx = 0; dy = -20; }
-          else if (from === 'down' || from === 'bottom') { dx = 0; dy = 20; }
-          else if (/^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/.test(from)) {
-            const p = from.split(',').map((v) => Math.max(-160, Math.min(160, parseFloat(v))));
-            dx = p[0]; dy = p[1];
-          }
-          el.style.setProperty('--st-dx', dx + 'px');
-          el.style.setProperty('--st-dy', dy + 'px');
-        } else if (kind === 'scale' && from) {
-          const sc = parseFloat(from);
-          if (Number.isFinite(sc)) el.style.setProperty('--st-scale', String(Math.max(0.1, Math.min(2, sc))));
-        } else if (kind === 'rotate' && from) {
-          const deg = parseFloat(from);
-          if (Number.isFinite(deg)) el.style.setProperty('--st-rot', Math.max(-360, Math.min(360, deg)) + 'deg');
-        }
-        el.dataset.stPrep = '1';
-      }
-      if (kind === 'draw') {
-        const geoms = typeof el.getTotalLength === 'function' ? [el] : [...el.querySelectorAll('path, line, polyline, polygon, circle, ellipse, rect')];
-        for (const g of geoms) {
-          if (g.dataset.stLen) continue;
-          try {
-            const len = Math.ceil(g.getTotalLength());
-            if (len > 0 && Number.isFinite(len)) {
-              g.dataset.stLen = String(len);
-              g.style.setProperty('--st-len', String(len));
-              g.classList.add('st-draw');
-            }
-          } catch { /* 非几何元素或尚未布局 */ }
-        }
-      }
-    });
+    prepMotionInBatch([container]);
   }
 
   function getMotionTargets(container, opts) {
@@ -1109,24 +1300,39 @@
     const skipSelector = o.skipSelector === undefined ? '.st' : o.skipSelector;
     const reduced = isReducedMotion(o.reduced);
     const syncSmil = typeof o.syncSmil === 'function' ? o.syncSmil : null;
+    const eligibleDws = [];
+    // 阶段一：同步 SMIL 并筛选未跳过的独立 .dw，跨图批量准备动效参数并汇总目标节点
     root.querySelectorAll('.dw').forEach((dw) => {
       const svg = dw.querySelector(':scope > svg');
       if (svg && syncSmil) syncSmil(svg);
       if (skipSelector && dw.closest(skipSelector)) return;
-      prepMotionIn(dw);
+      eligibleDws.push(dw);
+    });
+    if (!eligibleDws.length) return;
+    prepMotionInBatch(eligibleDws);
+    const reducedDws = [];
+    const allTargets = [];
+    for (const dw of eligibleDws) {
       dw.querySelectorAll('[data-anim="pulse"], [data-motion="pulse"]').forEach((el) => {
         el.classList.toggle('st-pulse-on', !reduced);
       });
-      if (dw.dataset.dwMotionInit) return;
+      if (dw.dataset.dwMotionInit) continue;
       dw.dataset.dwMotionInit = '1';
       if (reduced) {
-        syncDrawIn(dw, true, { reduced: true });
-        return;
+        reducedDws.push(dw);
+        continue;
       }
       const targets = getMotionTargets(dw, { includePulse: false });
-      if (!targets.length) return;
-      replayMotion(targets, { reflowHost: dw, reduced: false });
-    });
+      if (targets.length) allTargets.push(...targets);
+    }
+    // 阶段二：对 reduced 场景统一落定静态终态；对非 reduced 场景合并为单次回流与单次下一帧重播
+    if (reduced) {
+      for (const dw of reducedDws) syncDrawIn(dw, true, { reduced: true });
+      return;
+    }
+    if (allTargets.length) {
+      replayMotion(allTargets, { reflowHost: root, reduced: false });
+    }
   }
 
   function maxMotionEndMs(container, opts) {
@@ -1175,21 +1381,30 @@
     inlineMathHTML,
     makeMathFO,
     tightenMathFOs,
+    tightenMathFOsBatch,
     svgMath,
+    svgMathBatch,
     shapeRect,
     parseViewBox,
     svgVisible,
     resetTextNudges,
+    resetTextNudgesBatch,
     resolveTextCollisions,
+    resolveTextCollisionsBatch,
     fitSvgViewBox,
+    fitSvgViewBoxBatch,
     enforceSvgMinWidth,
+    enforceSvgMinWidthBatch,
     fitSvgLayout,
+    fitSvgLayoutBatch,
     rewriteSvgIds,
     enhanceDrawing,
+    enhanceDrawingsBatch,
     retightenAllMathFOs,
     parseTimeMs,
     isReducedMotion,
     prepMotionIn,
+    prepMotionInBatch,
     syncDrawIn,
     onNextFrame,
     getMotionTargets,

@@ -359,23 +359,36 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
     : null;
   function fixIds(root, models) {
     const reduce = motionCtrl ? motionCtrl.isPaused() : !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const items = [];
     root.querySelectorAll('.dw').forEach((dw, k) => {
       const svg = dw.querySelector(':scope > svg');
       if (!svg) return;
       const m = models && models[k];
       const label = (m && (m.alt || m.title)) || '思维模型示意图';
-      if (VLS) {
-        VLS.enhanceDrawing(svg, {
+      items.push({
+        svg,
+        options: {
           label,
           idPrefix: 'm' + k + '-',
           titleIdPrefix: 'm' + k + '-title-',
           enforceMinWidth: false,
-        });
-      }
-      if (!motionCtrl && reduce && svg.querySelector('animate, animateTransform')) {
-        try { if (typeof svg.pauseAnimations === 'function') svg.pauseAnimations(); if (typeof svg.setCurrentTime === 'function') svg.setCurrentTime(0); } catch { /* ignore */ }
-      }
+        },
+      });
     });
+    if (VLS && items.length) {
+      if (typeof VLS.enhanceDrawingsBatch === 'function') {
+        VLS.enhanceDrawingsBatch(items);
+      } else {
+        for (const it of items) VLS.enhanceDrawing(it.svg, it.options);
+      }
+    }
+    if (!motionCtrl && reduce) {
+      for (const it of items) {
+        if (it.svg.querySelector('animate, animateTransform')) {
+          try { if (typeof it.svg.pauseAnimations === 'function') it.svg.pauseAnimations(); if (typeof it.svg.setCurrentTime === 'function') it.svg.setCurrentTime(0); } catch { /* ignore */ }
+        }
+      }
+    }
     if (VLS && VLS.applyDrawMotion) VLS.applyDrawMotion(root, { reduced: reduce });
     if (motionCtrl) motionCtrl.sync(root);
   }
