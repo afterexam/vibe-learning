@@ -775,12 +775,15 @@
       if (effectiveFs > 0 && effectiveFs < minFs) minFs = effectiveFs;
     });
     if (!Number.isFinite(minFs)) {
+      svg.style.removeProperty('--vl-svg-min-w');
+      svg.style.removeProperty('min-width');
       svg.style.maxWidth = vb[2] + 'px';
       return;
     }
     const safeFs = Math.max(minFs, 6);
     const minW = Math.ceil(vb[2] * (SVG_MIN_FONT_PX / safeFs));
-    svg.style.minWidth = minW + 'px';
+    svg.style.setProperty('--vl-svg-min-w', minW + 'px');
+    svg.style.removeProperty('min-width');
     svg.style.maxWidth = Math.max(vb[2], minW) + 'px';
   }
 
