@@ -743,12 +743,36 @@
   function enforceSvgMinWidth(svg) {
     const vb = parseViewBox(svg);
     if (!vb) return;
+    let invSvgCTM = null;
+    try {
+      const svgCTM = svg.getScreenCTM && svg.getScreenCTM();
+      if (svgCTM) invSvgCTM = svgCTM.inverse();
+    } catch {
+      invSvgCTM = null;
+    }
     let minFs = Infinity;
     svg.querySelectorAll('text, tspan, .vlm-box').forEach((el) => {
       if (el.closest(SVG_DEFS_SEL)) return;
-      if (!(el.textContent || '').trim()) return;
-      const fs = parseFloat(el.getAttribute('font-size')) || parseFloat(el.style.fontSize) || parseFloat(getComputedStyle(el).fontSize);
-      if (fs > 0 && fs < minFs) minFs = fs;
+      if (el.querySelector('tspan')) {
+        const hasDirectText = [...el.childNodes].some((n) => n.nodeType === 3 && /\S/.test(n.data));
+        if (!hasDirectText) return;
+      } else if (!(el.textContent || '').trim()) {
+        return;
+      }
+      const computedFs = parseFloat(getComputedStyle(el).fontSize);
+      if (!(computedFs > 0)) return;
+      let localScale = 1;
+      if (invSvgCTM) {
+        const ctmEl = typeof el.getScreenCTM === 'function' ? el : el.closest('foreignObject');
+        const elCTM = ctmEl && typeof ctmEl.getScreenCTM === 'function' ? ctmEl.getScreenCTM() : null;
+        if (elCTM) {
+          const rel = invSvgCTM.multiply(elCTM);
+          const s = Math.min(Math.hypot(rel.a, rel.b), Math.hypot(rel.c, rel.d));
+          if (s > 0 && Number.isFinite(s)) localScale = s;
+        }
+      }
+      const effectiveFs = computedFs * localScale;
+      if (effectiveFs > 0 && effectiveFs < minFs) minFs = effectiveFs;
     });
     if (!Number.isFinite(minFs)) {
       svg.style.maxWidth = vb[2] + 'px';

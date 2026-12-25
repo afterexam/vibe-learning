@@ -278,13 +278,36 @@ const runner = `<script>
           if (sr.top < cbr.bottom - 2 && sr.bottom > cbr.bottom + 2) out.push({ where, kind: '折叠卡片里的图被裁切', detail: Math.round(sr.bottom) + ' > ' + Math.round(cbr.bottom) });
         }
       } else {
-        const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number);
+        const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\\s,]+/).map(Number);
         if (vb.length === 4 && vb[2] > 0 && vb[3] > 0) {
-          const scale = Math.min(sr.width / vb[2], sr.height / vb[3]);
-          for (const t of svg.querySelectorAll('text')) {
-            if (t.closest('defs, clipPath, mask, pattern, marker, symbol, .st-off') || !(t.textContent || '').trim()) continue;
-            const fs = (parseFloat(t.getAttribute('font-size')) || parseFloat(getComputedStyle(t).fontSize) || 14) * scale;
-            if (fs < 10.8) out.push({ where, kind: '画的图里字号缩得太小', detail: text(t) + ' ' + fs.toFixed(1) + 'px' });
+          const rootScale = Math.min(sr.width / vb[2], sr.height / vb[3]);
+          const ctmScale = (ctm) => (ctm ? Math.min(Math.hypot(ctm.a, ctm.b), Math.hypot(ctm.c, ctm.d)) : 0);
+          const svgCTM = svg.getScreenCTM && svg.getScreenCTM();
+          const fallbackScale = ctmScale(svgCTM) || rootScale;
+          for (const el of svg.querySelectorAll('text, tspan')) {
+            if (el.closest('defs, clipPath, mask, pattern, marker, symbol, foreignObject, .st-off')) continue;
+            if (el.querySelector('tspan')) {
+              const hasDirectText = [...el.childNodes].some((n) => n.nodeType === 3 && /\\S/.test(n.data));
+              if (!hasDirectText) continue;
+            } else if (!(el.textContent || '').trim()) {
+              continue;
+            }
+            let hidden = false;
+            for (let cur = el; cur && cur !== svg.parentElement; cur = cur.parentElement) {
+              const ccs = getComputedStyle(cur);
+              if (ccs.display === 'none' || ccs.visibility === 'hidden' || parseFloat(ccs.opacity) === 0) {
+                hidden = true;
+                break;
+              }
+            }
+            if (hidden) continue;
+            const computedFs = parseFloat(getComputedStyle(el).fontSize);
+            if (!(computedFs > 0)) continue;
+            const elCTM = el.getScreenCTM && el.getScreenCTM();
+            const scale = ctmScale(elCTM) || fallbackScale;
+            if (!(scale > 0)) continue;
+            const fs = computedFs * scale;
+            if (fs < 10.8) out.push({ where, kind: '画的图里字号缩得太小', detail: text(el) + ' ' + fs.toFixed(1) + 'px' });
           }
         }
       }
@@ -922,7 +945,7 @@ const runner = `<script>
       // 复述：复述过的白框，右上角的图标一直显示；没复述过的，鼠标不在上面时不显示。图标里没有字，提示是「复述」
       const ic = sample().querySelector('.rt[data-retell="zz-check"]');
       if (!ic) { out.push({ where: '复述', kind: '白框右上角没有复述图标', detail: '' }); return; }
-      if (/\S/.test(ic.textContent)) out.push({ where: '复述', kind: '复述图标里有字，会混进回答的文字', detail: ic.textContent });
+      if (/\\S/.test(ic.textContent)) out.push({ where: '复述', kind: '复述图标里有字，会混进回答的文字', detail: ic.textContent });
       if (ic.dataset.tip !== '复述') out.push({ where: '复述', kind: '复述图标的提示不是「复述」', detail: ic.dataset.tip || '' });
       if (!ic.classList.contains('on') || getComputedStyle(ic).opacity !== '1') out.push({ where: '复述', kind: '复述过的白框，图标没有一直显示', detail: '' });
       const other = document.querySelector('#main .rt:not(.on)');
@@ -941,7 +964,7 @@ const runner = `<script>
       const keeps = document.querySelectorAll('#main .qa[data-qa="zz-r1"] .keep');
       if (keeps.length !== 2) out.push({ where: '复述页', kind: '复述页里每张自己画的图都要能收进思维模型', detail: '有 ' + keeps.length + ' 个' });
       if (!document.querySelector('#main .keep.on[data-i="2"]') || document.querySelector('#main .keep.on[data-i="1"]')) out.push({ where: '复述页', kind: '收进思维模型的图没标对', detail: '' });
-      if ([...keeps].some((k) => /\S/.test(k.textContent))) out.push({ where: '复述页', kind: '收进思维模型的按钮里有字，会混进回答的文字', detail: '' });
+      if ([...keeps].some((k) => /\\S/.test(k.textContent))) out.push({ where: '复述页', kind: '收进思维模型的按钮里有字，会混进回答的文字', detail: '' });
       const vis = (el) => !!el && el.offsetParent !== null;
       const toc = document.querySelector('#stream .toc'), inl = document.querySelector('#stream .trail.inline');
       if (vis(toc)) {
