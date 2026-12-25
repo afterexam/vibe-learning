@@ -21,7 +21,7 @@ const freePort = () => new Promise((resolve) => { const s = net.createServer(); 
 const POINTS = [
   { id: 'p1', name: '导数', level: '已掌握', why: '用自己的话讲对了', retell: '对', signs: ['复述'], qa: ['q1', 'r1'], at: iso(50 * HOUR) },
   { id: 'p2', name: '极限的 ε-δ 定义', level: '大概懂', why: '接着问了更深的', stuck: '分不清谁先取', signs: ['反复问'], qa: ['q1'], at: iso(100 * HOUR) },
-  { id: 'p3', name: '连续', level: '讲过', qa: ['q1'], at: iso(60 * HOUR) },
+  { id: 'p3', name: '连续', level: '讲过', myth: '他以为连续就一定可导，其实 |x| 在 0 处连续但不可导', qa: ['q1'], at: iso(60 * HOUR) },
 ];
 function seed(root) {
   write(path.join(root, 'learner-profile.json'), { v: 2, at: iso(30 * HOUR), mode: 'deep', from: ['t1'], general: '喜欢先看例子（项目 t1）。', subjects: { 数学: '学到导数（项目 t1）。', 物理: '学到牛顿定律。' }, prev: { general: '旧习惯', subjects: { 物理: '旧物理' } } });
@@ -260,4 +260,11 @@ test('真浏览器里：回答下面的邀请看得见，点了开讲那个点�
   await b.until('document.querySelector(".rt-head")');
   assert.match(await b.run('document.querySelector(".rt-head").textContent'), /复述「极限的 ε-δ 定义」/);
   await b.shot('invite-retell');
+  // 导师追问以后：下面有「直接对答案」，接着问的输入框还在
+  write(path.join(s.root, 't1', 'data', 'qa', 'r5.json'), { id: 'r5', q: '极限就是越来越靠近', at: iso(1000), thread: 'rt5', retell: { qa: 'q1' }, blocks: [{ t: 'text', ask: true, md: '那 0.9 也越来越靠近 1，它的极限就是 1 吗？' }] });
+  await b.open(s.base + '/t1/#t=rt5', 390, 844);
+  await b.until('document.querySelector("[data-reveal]")');
+  assert.equal(await b.run('document.querySelector("[data-reveal]").textContent'), '直接对答案');
+  assert.equal(await b.run('document.getElementById("ask-input").placeholder'), '接着讲');
+  await b.shot('probe-390');
 });

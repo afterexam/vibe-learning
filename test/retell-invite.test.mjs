@@ -83,7 +83,7 @@ test('接着问下去、或者讲过了，邀请就不再显示', () => {
 
 test('回答格式：一两句讲对核心意思就算对，不催着讲全；从邀请进来的只看那一个点', () => {
   const spec = fs.readFileSync(path.join(REPO, 'answer-spec.md'), 'utf8');
-  assert.match(spec, /核心意思对了就是讲对了/);
+  assert.match(spec, /一两句讲对就是讲对了/);
   assert.match(slice('function retellBrief', 'function lessonFor'), /只看这个点讲对没有/);
   const sigs = mastery.askSignals([{ id: 'q1', q: '极限' }, { id: 'r1', q: '靠近', thread: 't', retell: { qa: 'q1', name: '极限' } }]);
   assert.equal(mastery.signalNote(sigs.get('r1')), '（他在复述「极限」：问答 q1「极限」）', '做梦看得到他讲的是哪个点');

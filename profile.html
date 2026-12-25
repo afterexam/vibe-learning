@@ -105,7 +105,7 @@ h1 { margin: 14px 0 6px; font: 600 30px/1.3 var(--f-display); letter-spacing: .0
     const why = [p.why, p.retell ? '复述' + (p.retell === '对' ? '讲对了' : p.retell === '偏' ? '讲偏了' : '没讲完') : ''].filter(Boolean).join(' · ');
     return '<li class="pt"><div><b>' + esc(p.name) + '</b>' + (p.mine ? '<span class="tag">你定的</span>' : '') +
       (why || href ? '<p>' + (href ? '<a href="' + href + '">' + esc(why || '看那个回答') + '</a>' : esc(why)) + '</p>' : '') +
-      (p.stuck ? '<p class="stuck">卡在：' + esc(p.stuck) + '</p>' : '') + '</div>' +
+      (p.stuck ? '<p class="stuck">卡在：' + esc(p.stuck) + '</p>' : '') + (p.myth ? '<p class="stuck">误区：' + esc(p.myth) + '</p>' : '') + '</div>' +
       '<div class="pt-r"><div class="lv" role="group" aria-label="' + esc(p.name) + '懂到哪">' + data.levels.map((l) => '<button type="button" data-lv="' + esc(l) + '" data-pt="' + esc(k) + '" aria-pressed="' + (p.level === l) + '">' + esc(l) + '</button>').join('') + '</div>' + delBtn('p:' + k, p.name) + '</div></li>';
   }
   function secHTML(s, title) {
