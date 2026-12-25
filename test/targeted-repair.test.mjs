@@ -644,3 +644,41 @@ test('api/ask: round-2 retell follow-up recovers thread retell guidance into rep
   assert.equal(st.calls, 2);
   assert.ok(st.prompts[1].includes('双图模型对比'), 'repair prompt recovers retell guidance from round 1');
 });
+
+test('buildBlockRepairPrompt includes strict semantic color token whitelist and forwards contrast violation details', async () => {
+  const badContrastView = {
+    t: 'view',
+    kind: 'draw',
+    title: '价值网络',
+    alt: '评论员框',
+    svg: "<svg viewBox='0 0 420 160'><rect x='40' y='40' width='180' height='60' rx='8' style='fill:var(--r-causes)'/><text x='130' y='76' text-anchor='middle'>价值网络</text><line x1='220' y1='70' x2='340' y2='70' style='stroke:var(--ink-2)'/></svg>",
+  };
+  const fixedView = {
+    t: 'view',
+    kind: 'draw',
+    title: '价值网络',
+    alt: '评论员框',
+    svg: "<svg viewBox='0 0 420 160'><rect x='40' y='40' width='180' height='60' rx='8' style='fill:var(--marker);stroke:var(--r-causes)'/><text x='130' y='76' text-anchor='middle' style='fill:var(--marker-ink)'>价值网络</text><line x1='220' y1='70' x2='340' y2='70' style='stroke:var(--ink-2)'/></svg>",
+  };
+
+  const prompts = [];
+  const r = await repairAnswer({
+    text: L(TEXT1, badContrastView),
+    question: '评论员网络的作用是什么？',
+    run: async (prompt) => {
+      prompts.push(prompt);
+      return { text: JSON.stringify(fixedView) };
+    },
+  });
+  assert.equal(r.calls, 1);
+  assert.equal(r.repaired, 1);
+  assert.equal(r.validation.ok, true, r.validation.errors.join('; '));
+
+  const p = prompts[0];
+  assert.ok(p.includes('color-mix'), 'repair prompt forbids color-mix');
+  assert.ok(p.includes('渐变'), 'repair prompt forbids gradients');
+  assert.ok(p.includes('--ok-soft') && p.includes('--accent-soft'), 'repair prompt lists whitelisted soft container tokens');
+  assert.ok(p.includes('--r-causes/--ok/--r-contrast'), 'repair prompt restricts bright semantic tokens to stroke/arrow/text');
+  assert.ok(p.includes('var(--r-causes)') && p.includes('价值网络'), 'repair prompt forwards specific contrast violation reason');
+});
+

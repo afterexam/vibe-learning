@@ -150,7 +150,7 @@ export const QUALITY_GATE_HINTS = Object.freeze({
   svg_forbidden_tags: '移除禁用标签（如 <style>/<script>/<foreignObject>/<image>/<a>/<iframe>/<use>）、外部引用与 on* 事件属性。',
   svg_step_parity: '确保 steps 至少有 2 步，且每步的 svg 或 data-step/data-say 页码与 steps 长度一致；data-step/data-say 仅允许用于 kind: "steps" 视图，静态 draw 视图禁止使用。',
   svg_text_density: '精简图内 <text> 标签字数，避免纯文字矩形卡片网格，并补充连线/箭头或非矩形图元等结构编码。',
-  svg_highlight_contrast: '高亮底色与文字前景色必须严格配对：在 fill:var(--marker) 图形内写文字必须显式声明 style="fill:var(--marker-ink)"，在 fill:var(--accent) 图形内写文字必须显式声明 style="fill:var(--accent-ink)"，不要省略 fill、使用硬编码颜色或其他语义令牌。',
+  svg_highlight_contrast: '文字容器必须使用合法语义色令牌并通过浅色与暗色双主题 WCAG 对比度（常规文字 ≥ 4.5:1，大号文字 ≥ 3.0:1）：严禁在带文字图形上使用硬编码色值（hex/rgb/rgba）、color-mix(...) 或渐变（url(#...)）；推荐底色为 var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，fill:var(--marker) 必须配 style="fill:var(--marker-ink)"，fill:var(--accent) 必须配 style="fill:var(--accent-ink)"；--r-causes/--ok/--r-contrast/--err 仅限用于描边、箭头或文字本身，不可作实心文字框底色。',
   math_syntax: '修正 LaTeX 数学公式语法错误（检查未闭合花括号、未定义命令、公式内未转义 % 改写为 \\%，SVG 数学式内未转义 < 改写为 &lt;，且不要把单个公式拆分在多个 <tspan> 中）。',
 });
 
@@ -681,50 +681,172 @@ function parseFontSize(attrs, fallback = 14) {
   return attrVal != null && attrVal > 0 ? attrVal : fallback;
 }
 
-// 解析 transform="translate(tx, ty)" 偏移（忽略旋转/缩放，保持纯确定性轻量解析）
-function parseTranslateOffset(attrs) {
-  const m = /\btransform\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
-  if (!m) return { dx: 0, dy: 0 };
-  const raw = m[1] ?? m[2] ?? '';
-  let dx = 0;
-  let dy = 0;
-  const re = /translate\(\s*([+-]?(?:\d+\.?\d*|\.\d+))(?:\s*[\s,]\s*([+-]?(?:\d+\.?\d*|\.\d+)))?\s*\)/gi;
-  let t;
-  while ((t = re.exec(raw)) !== null) {
-    const tx = Number(t[1]);
-    const ty = t[2] != null ? Number(t[2]) : 0;
-    if (Number.isFinite(tx)) dx += tx;
-    if (Number.isFinite(ty)) dy += ty;
+// 解析 font-weight 是否为粗体（bold/bolder 或数值 >= 700，用于 WCAG 大号文字判定）
+function parseFontWeightBold(attrs, fallback = false) {
+  const checkVal = (raw) => {
+    const s = String(raw ?? '').replace(/\s*!important\s*$/i, '').trim().toLowerCase();
+    if (!s) return null;
+    if (s === 'bold' || s === 'bolder') return true;
+    if (s === 'normal' || s === 'lighter') return false;
+    const n = Number(s);
+    if (Number.isFinite(n)) return n >= 700;
+    return null;
+  };
+  const styleMatch = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+  if (styleMatch) {
+    const rawStyle = styleMatch[1] ?? styleMatch[2] ?? '';
+    for (const decl of rawStyle.split(';')) {
+      const colon = decl.indexOf(':');
+      if (colon === -1) continue;
+      if (decl.slice(0, colon).trim().toLowerCase() === 'font-weight') {
+        const res = checkVal(decl.slice(colon + 1));
+        if (res !== null) return res;
+      }
+    }
   }
-  return { dx, dy };
+  const attrMatch = /\bfont-weight\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+  if (attrMatch) {
+    const res = checkVal(attrMatch[1] ?? attrMatch[2] ?? '');
+    if (res !== null) return res;
+  }
+  return fallback;
+}
+
+const IDENTITY_MATRIX = Object.freeze([1, 0, 0, 1, 0, 0]);
+
+function multiplyMatrix(m1, m2) {
+  return [
+    m1[0] * m2[0] + m1[2] * m2[1],
+    m1[1] * m2[0] + m1[3] * m2[1],
+    m1[0] * m2[2] + m1[2] * m2[3],
+    m1[1] * m2[2] + m1[3] * m2[3],
+    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
+    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
+  ];
+}
+
+function applyMatrix(m, x, y) {
+  return {
+    x: m[0] * x + m[2] * y + m[4],
+    y: m[1] * x + m[3] * y + m[5],
+  };
+}
+
+function invertMatrix(m) {
+  const det = m[0] * m[3] - m[1] * m[2];
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return null;
+  const invDet = 1 / det;
+  return [
+    m[3] * invDet,
+    -m[1] * invDet,
+    -m[2] * invDet,
+    m[0] * invDet,
+    (m[2] * m[5] - m[3] * m[4]) * invDet,
+    (m[1] * m[4] - m[0] * m[5]) * invDet,
+  ];
+}
+
+// 解析完整 2D SVG transform 属性（支持 translate / matrix / scale / rotate / skewX / skewY）
+// 遇到无法静态求值的未知变换函数或语法错误时标记 unparseable: true
+function parseSvgTransformMatrix(attrs) {
+  const m = /\btransform\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+  if (!m) return { matrix: IDENTITY_MATRIX, unparseable: false };
+  const raw = (m[1] ?? m[2] ?? '').trim();
+  if (!raw) return { matrix: IDENTITY_MATRIX, unparseable: false };
+
+  let cur = IDENTITY_MATRIX;
+  const fnRe = /([a-zA-Z]+)\s*\(([^)]*)\)/g;
+  let lastIndex = 0;
+  let match;
+  let matchedAny = false;
+  while ((match = fnRe.exec(raw)) !== null) {
+    const gap = raw.slice(lastIndex, match.index).replace(/[\s,]+/g, '');
+    if (gap.length > 0) return { matrix: cur, unparseable: true };
+    lastIndex = fnRe.lastIndex;
+    matchedAny = true;
+
+    const fn = match[1].toLowerCase();
+    const argStr = match[2].trim();
+    const nums = argStr
+      ? (argStr.match(/[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi) || []).map(Number)
+      : [];
+    if (nums.some((n) => !Number.isFinite(n))) return { matrix: cur, unparseable: true };
+
+    let next = null;
+    if (fn === 'translate' && (nums.length === 1 || nums.length === 2)) {
+      next = [1, 0, 0, 1, nums[0], nums.length === 2 ? nums[1] : 0];
+    } else if (fn === 'matrix' && nums.length === 6) {
+      next = nums;
+    } else if (fn === 'scale' && (nums.length === 1 || nums.length === 2)) {
+      next = [nums[0], 0, 0, nums.length === 2 ? nums[1] : nums[0], 0, 0];
+    } else if (fn === 'rotate' && (nums.length === 1 || nums.length === 3)) {
+      const rad = (nums[0] * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      if (nums.length === 3) {
+        const cx = nums[1];
+        const cy = nums[2];
+        next = [
+          cos,
+          sin,
+          -sin,
+          cos,
+          cx - cos * cx + sin * cy,
+          cy - sin * cx - cos * cy,
+        ];
+      } else {
+        next = [cos, sin, -sin, cos, 0, 0];
+      }
+    } else if (fn === 'skewx' && nums.length === 1) {
+      next = [1, 0, Math.tan((nums[0] * Math.PI) / 180), 1, 0, 0];
+    } else if (fn === 'skewy' && nums.length === 1) {
+      next = [1, Math.tan((nums[0] * Math.PI) / 180), 0, 1, 0, 0];
+    } else {
+      return { matrix: cur, unparseable: true };
+    }
+    cur = multiplyMatrix(cur, next);
+  }
+  const tail = raw.slice(lastIndex).replace(/[\s,]+/g, '');
+  if (!matchedAny || tail.length > 0) return { matrix: cur, unparseable: true };
+  return { matrix: cur, unparseable: false };
+}
+
+// 解析 transform="translate(tx, ty)" 与 matrix(a, b, c, d, e, f) 平移分量
+function parseTranslateOffset(attrs) {
+  const parsed = parseSvgTransformMatrix(attrs);
+  return {
+    dx: Number.isFinite(parsed.matrix[4]) ? parsed.matrix[4] : 0,
+    dy: Number.isFinite(parsed.matrix[5]) ? parsed.matrix[5] : 0,
+    unparseable: parsed.unparseable,
+  };
 }
 
 // 解析 <rect> 的坐标、宽高与面积
-function parseRectGeometry(attrs, offset, viewBox) {
+function parseRectGeometry(attrs, offset, viewBox, applyOwnTransform = true) {
   const x = parseSvgNumberAttr(attrs, 'x', 0, viewBox?.width);
   const y = parseSvgNumberAttr(attrs, 'y', 0, viewBox?.height);
   const width = parseSvgNumberAttr(attrs, 'width', null, viewBox?.width);
   const height = parseSvgNumberAttr(attrs, 'height', null, viewBox?.height);
   if (width == null || height == null || width <= 0 || height <= 0) return null;
-  const own = parseTranslateOffset(attrs);
+  const own = applyOwnTransform ? parseTranslateOffset(attrs) : { dx: 0, dy: 0 };
   const rx = x + offset.dx + own.dx;
   const ry = y + offset.dy + own.dy;
   return { x: rx, y: ry, width, height, area: width * height };
 }
 
 // 解析 <circle> 的圆心与半径
-function parseCircleGeometry(attrs, offset, viewBox) {
+function parseCircleGeometry(attrs, offset, viewBox, applyOwnTransform = true) {
   const cx = parseSvgNumberAttr(attrs, 'cx', 0, viewBox?.width);
   const cy = parseSvgNumberAttr(attrs, 'cy', 0, viewBox?.height);
   const rBase = viewBox ? Math.hypot(viewBox.width, viewBox.height) / Math.SQRT2 : null;
   const r = parseSvgNumberAttr(attrs, 'r', null, rBase);
   if (r == null || r <= 0) return null;
-  const own = parseTranslateOffset(attrs);
+  const own = applyOwnTransform ? parseTranslateOffset(attrs) : { dx: 0, dy: 0 };
   return { cx: cx + offset.dx + own.dx, cy: cy + offset.dy + own.dy, r };
 }
 
 // 解析 <ellipse> 的圆心与半轴
-function parseEllipseGeometry(attrs, offset, viewBox) {
+function parseEllipseGeometry(attrs, offset, viewBox, applyOwnTransform = true) {
   const cx = parseSvgNumberAttr(attrs, 'cx', 0, viewBox?.width);
   const cy = parseSvgNumberAttr(attrs, 'cy', 0, viewBox?.height);
   let rx = parseSvgNumberAttr(attrs, 'rx', null, viewBox?.width);
@@ -732,18 +854,18 @@ function parseEllipseGeometry(attrs, offset, viewBox) {
   if (rx == null && ry != null) rx = ry;
   if (ry == null && rx != null) ry = rx;
   if (rx == null || ry == null || rx <= 0 || ry <= 0) return null;
-  const own = parseTranslateOffset(attrs);
+  const own = applyOwnTransform ? parseTranslateOffset(attrs) : { dx: 0, dy: 0 };
   return { cx: cx + offset.dx + own.dx, cy: cy + offset.dy + own.dy, rx, ry };
 }
 
 // 解析 <polygon> 的 points 顶点列表与包围盒
-function parsePolygonGeometry(attrs, offset) {
+function parsePolygonGeometry(attrs, offset, applyOwnTransform = true) {
   const m = /\bpoints\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
   if (!m) return null;
   const raw = m[1] ?? m[2] ?? '';
   const nums = raw.match(/[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi);
   if (!nums || nums.length < 6) return null;
-  const own = parseTranslateOffset(attrs);
+  const own = applyOwnTransform ? parseTranslateOffset(attrs) : { dx: 0, dy: 0 };
   const dx = offset.dx + own.dx;
   const dy = offset.dy + own.dy;
   const points = [];
@@ -854,13 +976,13 @@ function sampleEllipticalArc(x1, y1, rxIn, ryIn, phiDeg, largeArc, sweep, x2, y2
 }
 
 // 解析闭合 <path> 的 d 属性为多边形子路径轮廓与包围盒（曲线采样式、受点数上限保护）
-function parsePathGeometry(attrs, offset) {
+function parsePathGeometry(attrs, offset, applyOwnTransform = true) {
   const m = /\bd\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
   if (!m) return null;
   const d = m[1] ?? m[2] ?? '';
   if (!d.trim()) return null;
 
-  const own = parseTranslateOffset(attrs);
+  const own = applyOwnTransform ? parseTranslateOffset(attrs) : { dx: 0, dy: 0 };
   const dx = offset.dx + own.dx;
   const dy = offset.dy + own.dy;
 
@@ -1300,11 +1422,201 @@ export function parseSmilDurationMs(raw) {
 const SAFE_SMIL_BEGIN_RE = /^(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?)(?:\s*;\s*(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?))*$/i;
 const EXTERNAL_URL_RE = /url\(\s*['"]?(?!#)/i;
 const JS_URI_RE = /\bjavascript\s*:/i;
+// 与 vendor/vl-theme.css:L2-L64 严格同步的全量语义色令牌表（浅色 / 暗色双主题，由单测保障一致性）
+export const THEME_COLOR_TOKENS = Object.freeze({
+  light: Object.freeze({
+    '--paper': '#F2F4F7',
+    '--sheet': '#FFFFFF',
+    '--ink': '#16202B',
+    '--ink-2': '#465363',
+    '--ink-3': '#606A78',
+    '--rule': '#DCE1E7',
+    '--rule-ui': '#7C8796',
+    '--accent': '#2E44C6',
+    '--accent-ink': '#FFFFFF',
+    '--accent-soft': '#E8EBFB',
+    '--marker': '#FFE07A',
+    '--marker-ink': '#352A00',
+    '--sel': 'rgba(46, 68, 198, .18)',
+    '--ok': '#1C7A51',
+    '--ok-soft': '#DDF1E6',
+    '--err': '#B3261E',
+    '--code-bg': '#EDF0F4',
+    '--r-contains': '#2E44C6',
+    '--r-isa': '#6B4FBB',
+    '--r-needs': '#0F7B8A',
+    '--r-causes': '#B4590A',
+    '--r-contrast': '#B3261E',
+    '--r-extends': '#1C7A51',
+    '--r-example': '#606A78',
+  }),
+  dark: Object.freeze({
+    '--paper': '#0F141A',
+    '--sheet': '#161C24',
+    '--ink': '#E3E8EE',
+    '--ink-2': '#A8B2BE',
+    '--ink-3': '#95A0AD',
+    '--rule': '#27303B',
+    '--rule-ui': '#687584',
+    '--accent': '#8D9CFF',
+    '--accent-ink': '#0F141A',
+    '--accent-soft': '#222A4D',
+    '--marker': '#D8B43F',
+    '--marker-ink': '#171200',
+    '--sel': 'rgba(141, 156, 255, .32)',
+    '--ok': '#5BC693',
+    '--ok-soft': '#163126',
+    '--err': '#F2867C',
+    '--code-bg': '#1C242E',
+    '--r-contains': '#8D9CFF',
+    '--r-isa': '#B9A4F5',
+    '--r-needs': '#5CC3D1',
+    '--r-causes': '#F0A35E',
+    '--r-contrast': '#F2867C',
+    '--r-extends': '#5BC693',
+    '--r-example': '#9AA4B0',
+  }),
+});
+
+// 允许作为实心文字容器底色的语义令牌白名单
+export const ALLOWED_TEXT_CONTAINER_FILL_TOKENS = Object.freeze(new Set([
+  '--paper',
+  '--sheet',
+  '--code-bg',
+  '--accent-soft',
+  '--ok-soft',
+  '--marker',
+  '--accent',
+  '--rule',
+  '--sel',
+]));
+
 const HIGHLIGHT_BG_TO_INK = Object.freeze({
   '--marker': '--marker-ink',
   '--accent': '--accent-ink',
 });
 const MIN_SOLID_FILL_OPACITY = 0.5;
+const WCAG_NORMAL_TEXT_RATIO = 4.5;
+const WCAG_LARGE_TEXT_RATIO = 3.0;
+const WHITELIST_CONTAINER_GUIDANCE =
+  '请改用白名单底色（var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，或 var(--marker) 配 var(--marker-ink)、var(--accent) 配 var(--accent-ink)）';
+
+function parseCssColorRgba(raw) {
+  const s = String(raw ?? '').trim();
+  const hex6 = /^#([0-9a-f]{6})$/i.exec(s);
+  if (hex6) {
+    const h = hex6[1];
+    return [
+      parseInt(h.slice(0, 2), 16),
+      parseInt(h.slice(2, 4), 16),
+      parseInt(h.slice(4, 6), 16),
+      1,
+    ];
+  }
+  const rgba = /^rgba?\(\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+))(?:\s*,\s*([+-]?(?:\d+\.?\d*|\.\d+)))?\s*\)$/i.exec(s);
+  if (rgba) {
+    const r = Number(rgba[1]);
+    const g = Number(rgba[2]);
+    const b = Number(rgba[3]);
+    const a = rgba[4] !== undefined ? Number(rgba[4]) : 1;
+    if ([r, g, b, a].every(Number.isFinite)) {
+      return [
+        Math.min(255, Math.max(0, r)),
+        Math.min(255, Math.max(0, g)),
+        Math.min(255, Math.max(0, b)),
+        Math.min(1, Math.max(0, a)),
+      ];
+    }
+  }
+  return null;
+}
+
+const PARSED_THEME_COLORS = Object.freeze({
+  light: Object.freeze(Object.fromEntries(
+    Object.entries(THEME_COLOR_TOKENS.light).map(([k, v]) => [k, Object.freeze(parseCssColorRgba(v))]),
+  )),
+  dark: Object.freeze(Object.fromEntries(
+    Object.entries(THEME_COLOR_TOKENS.dark).map(([k, v]) => [k, Object.freeze(parseCssColorRgba(v))]),
+  )),
+});
+
+function compositeSrgbOver(fgRgba, bgRgb, extraAlpha = 1) {
+  const a = Math.min(1, Math.max(0, fgRgba[3] * extraAlpha));
+  const inv = 1 - a;
+  return [
+    fgRgba[0] * a + bgRgb[0] * inv,
+    fgRgba[1] * a + bgRgb[1] * inv,
+    fgRgba[2] * a + bgRgb[2] * inv,
+  ];
+}
+
+function relativeLuminanceSrgb([r, g, b]) {
+  const lin = (v) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+}
+
+function wcagContrastRatio(rgb1, rgb2) {
+  const l1 = relativeLuminanceSrgb(rgb1);
+  const l2 = relativeLuminanceSrgb(rgb2);
+  const [hi, lo] = l1 >= l2 ? [l1, l2] : [l2, l1];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+// WCAG 2.2 SC 1.4.3 大号文字：>= 24px (18pt) 或 >= 18.66px (14pt) 且粗体
+function isWcagLargeText(fontSize, isBold) {
+  const sz = Number(fontSize);
+  if (!Number.isFinite(sz)) return false;
+  return sz >= 24 || (isBold && sz >= 18.66);
+}
+
+function classifyForbiddenFill(fill) {
+  if (!fill) return null;
+  if (/^url\s*\(/i.test(fill)) return `渐变或图案引用 ${fill}`;
+  if (/^color-mix\s*\(/i.test(fill)) return `color-mix 表达式 ${fill}`;
+  if (fill.startsWith('--')) {
+    return Object.prototype.hasOwnProperty.call(THEME_COLOR_TOKENS.light, fill)
+      ? null
+      : `未定义语义令牌 var(${fill})`;
+  }
+  return `硬编码色值 ${fill}`;
+}
+
+function isKnownThemeToken(token) {
+  return typeof token === 'string' && Object.prototype.hasOwnProperty.call(THEME_COLOR_TOKENS.light, token);
+}
+
+function isShapeOpaqueInBothThemes(shape) {
+  if (shape.fillAlpha < 1) return false;
+  if (!isKnownThemeToken(shape.fill)) return true;
+  return PARSED_THEME_COLORS.light[shape.fill][3] >= 1 && PARSED_THEME_COLORS.dark[shape.fill][3] >= 1;
+}
+
+function isPointInTransformedShape(gx, gy, shape) {
+  if (!shape.invMatrix) return false;
+  const local = applyMatrix(shape.invMatrix, gx, gy);
+  return isPointInShape(local.x, local.y, shape);
+}
+
+function computeDualThemeContrast(visibleStack, textToken) {
+  const out = {};
+  for (const mode of ['light', 'dark']) {
+    const palette = PARSED_THEME_COLORS[mode];
+    let bg = palette['--sheet'];
+    for (const sh of visibleStack) {
+      const c = palette[sh.fill];
+      if (!c) return null;
+      bg = compositeSrgbOver(c, bg, sh.fillAlpha);
+    }
+    const fgRgba = palette[textToken];
+    if (!fgRgba) return null;
+    const fg = fgRgba[3] < 1 ? compositeSrgbOver(fgRgba, bg, 1) : fgRgba;
+    out[mode] = wcagContrastRatio(fg, bg);
+  }
+  return out;
+}
 
 function parseOpacityValue(raw) {
   const s = String(raw ?? '').replace(/\s*!important\s*$/i, '').trim();
@@ -1555,11 +1867,15 @@ export function validateSvgMarkup(svg, opts = {}) {
     if (!plain) return;
     const spanFrame = activeText.spanStack[activeText.spanStack.length - 1];
     const inTextPath = activeText.textPathDepth > 0;
+    const gPt = inTextPath ? { x: null, y: null } : applyMatrix(activeText.matrix, activeText.curX, activeText.curY);
     activeText.segments.push({
       text: plain,
-      x: inTextPath ? null : activeText.curX,
-      y: inTextPath ? null : activeText.curY,
+      x: gPt.x,
+      y: gPt.y,
       fill: spanFrame ? spanFrame.fill : activeText.fill,
+      fontSize: spanFrame ? spanFrame.fontSize : activeText.fontSize,
+      isBold: spanFrame ? spanFrame.isBold : activeText.isBold,
+      unparseableTransform: activeText.unparseableTransform,
       stepStart: spanFrame ? spanFrame.stepStart : activeText.stepStart,
       stepEnd: spanFrame ? spanFrame.stepEnd : activeText.stepEnd,
     });
@@ -1576,10 +1892,13 @@ export function validateSvgMarkup(svg, opts = {}) {
     const curDataSayDepth = parentFrame ? parentFrame.dataSayDepth : 0;
     const curSayId = parentFrame ? parentFrame.sayId : 0;
     const curOffset = parentFrame ? { dx: parentFrame.dx, dy: parentFrame.dy } : { dx: 0, dy: 0 };
+    const curMatrix = parentFrame ? parentFrame.matrix : IDENTITY_MATRIX;
+    const curUnparseableTransform = parentFrame ? parentFrame.unparseableTransform : false;
     const curFill = parentFrame ? parentFrame.fill : null;
     const curFillRule = parentFrame ? parentFrame.fillRule : 'nonzero';
     const curOpacity = parentFrame ? parentFrame.opacity : 1;
     const curFillOpacity = parentFrame ? parentFrame.fillOpacity : 1;
+    const curFontWeightBold = parentFrame ? parentFrame.isBold : false;
     const curStepStart = parentFrame ? parentFrame.stepStart : 1;
     const curStepEnd = parentFrame ? parentFrame.stepEnd : Infinity;
 
@@ -1598,6 +1917,10 @@ export function validateSvgMarkup(svg, opts = {}) {
       const effectiveOpacity = curOpacity * (ownOpacity.opacity ?? 1);
       const effectiveFillOpacity = ownOpacity.fillOpacity ?? curFillOpacity;
       const effectiveFillAlpha = effectiveOpacity * effectiveFillOpacity;
+      const effectiveFontWeightBold = parseFontWeightBold(tok.attrs, curFontWeightBold);
+      const ownTransform = parseSvgTransformMatrix(tok.attrs);
+      const effectiveMatrix = multiplyMatrix(curMatrix, ownTransform.matrix);
+      const effectiveUnparseableTransform = curUnparseableTransform || ownTransform.unparseable;
       const ownStepRange = parseStepRange(attrs);
       const effectiveStepStart = ownStepRange ? Math.max(curStepStart, ownStepRange[0]) : curStepStart;
       const effectiveStepEnd = ownStepRange ? Math.min(curStepEnd, ownStepRange[1]) : curStepEnd;
@@ -1664,18 +1987,23 @@ export function validateSvgMarkup(svg, opts = {}) {
         smilViolations.push(`<${tok.tag}> 缺少合法的 attributeName 属性`);
       }
       if (curDefsDepth === 0) {
-        const isSolidFill = effectiveFill !== 'none' && effectiveFillAlpha >= MIN_SOLID_FILL_OPACITY;
+        const isVisibleFill = effectiveFill != null && effectiveFill !== 'none' && effectiveFillAlpha > 0;
+        const zeroOffset = { dx: 0, dy: 0 };
         if (CONNECTOR_PRIMITIVE_TAGS.has(tok.lower)) {
           metrics.connectorCount++;
           metrics.primitiveCount++;
-          if (tok.lower === 'path' && isSolidFill) {
-            const geom = parsePathGeometry(tok.attrs, curOffset);
+          if (tok.lower === 'path' && isVisibleFill) {
+            const geom = parsePathGeometry(tok.attrs, zeroOffset, false);
             if (geom) {
               solidShapes.push({
                 type: 'path',
                 ...geom,
                 fill: effectiveFill,
+                fillAlpha: effectiveFillAlpha,
                 fillRule: effectiveFillRule,
+                matrix: effectiveMatrix,
+                invMatrix: invertMatrix(effectiveMatrix),
+                unparseableTransform: effectiveUnparseableTransform,
                 order: ++paintOrder,
                 stepStart: effectiveStepStart,
                 stepEnd: effectiveStepEnd,
@@ -1686,15 +2014,19 @@ export function validateSvgMarkup(svg, opts = {}) {
           metrics.nonRectShapeCount++;
           metrics.primitiveCount++;
           let geom = null;
-          if (tok.lower === 'circle') geom = parseCircleGeometry(tok.attrs, curOffset, metrics.viewBox);
-          else if (tok.lower === 'ellipse') geom = parseEllipseGeometry(tok.attrs, curOffset, metrics.viewBox);
-          else if (tok.lower === 'polygon') geom = parsePolygonGeometry(tok.attrs, curOffset);
-          if (geom && isSolidFill) {
+          if (tok.lower === 'circle') geom = parseCircleGeometry(tok.attrs, zeroOffset, metrics.viewBox, false);
+          else if (tok.lower === 'ellipse') geom = parseEllipseGeometry(tok.attrs, zeroOffset, metrics.viewBox, false);
+          else if (tok.lower === 'polygon') geom = parsePolygonGeometry(tok.attrs, zeroOffset, false);
+          if (geom && isVisibleFill) {
             solidShapes.push({
               type: tok.lower,
               ...geom,
               fill: effectiveFill,
+              fillAlpha: effectiveFillAlpha,
               fillRule: effectiveFillRule,
+              matrix: effectiveMatrix,
+              invMatrix: invertMatrix(effectiveMatrix),
+              unparseableTransform: effectiveUnparseableTransform,
               order: ++paintOrder,
               stepStart: effectiveStepStart,
               stepEnd: effectiveStepEnd,
@@ -1714,8 +2046,22 @@ export function validateSvgMarkup(svg, opts = {}) {
               stepEnd: effectiveStepEnd,
             };
             rects.push(rectRec);
-            if (isSolidFill) {
-              solidShapes.push({ type: 'rect', ...rectRec });
+            if (isVisibleFill) {
+              const localGeom = parseRectGeometry(tok.attrs, zeroOffset, metrics.viewBox, false);
+              if (localGeom) {
+                solidShapes.push({
+                  type: 'rect',
+                  ...localGeom,
+                  fill: effectiveFill,
+                  fillAlpha: effectiveFillAlpha,
+                  matrix: effectiveMatrix,
+                  invMatrix: invertMatrix(effectiveMatrix),
+                  unparseableTransform: effectiveUnparseableTransform,
+                  order: rectOrder,
+                  stepStart: effectiveStepStart,
+                  stepEnd: effectiveStepEnd,
+                });
+              }
             }
           }
         }
@@ -1729,8 +2075,8 @@ export function validateSvgMarkup(svg, opts = {}) {
           const ty = parseSvgNumberAttr(tok.attrs, 'y', null, metrics.viewBox?.height, spanFontSize);
           const tdx = parseSvgNumberAttr(tok.attrs, 'dx', null, metrics.viewBox?.width, spanFontSize);
           const tdy = parseSvgNumberAttr(tok.attrs, 'dy', null, metrics.viewBox?.height, spanFontSize);
-          if (tx != null) activeText.curX = tx + activeText.offsetDx;
-          if (ty != null) activeText.curY = ty + activeText.offsetDy;
+          if (tx != null) activeText.curX = tx;
+          if (ty != null) activeText.curY = ty;
           if (tdx != null && activeText.curX != null) activeText.curX += tdx;
           if (tdy != null && activeText.curY != null) activeText.curY += tdy;
           if (activeText.x == null && activeText.curX != null) activeText.x = activeText.curX;
@@ -1751,10 +2097,13 @@ export function validateSvgMarkup(svg, opts = {}) {
           sayId: nextSayId,
           dx: curOffset.dx + ownShift.dx,
           dy: curOffset.dy + ownShift.dy,
+          matrix: effectiveMatrix,
+          unparseableTransform: effectiveUnparseableTransform,
           fill: effectiveFill,
           fillRule: effectiveFillRule,
           opacity: effectiveOpacity,
           fillOpacity: effectiveFillOpacity,
+          isBold: effectiveFontWeightBold,
           stepStart: effectiveStepStart,
           stepEnd: effectiveStepEnd,
         });
@@ -1764,10 +2113,8 @@ export function validateSvgMarkup(svg, opts = {}) {
           const rawY = parseSvgNumberAttr(tok.attrs, 'y', 0, metrics.viewBox?.height, textFontSize);
           const rawDx = parseSvgNumberAttr(tok.attrs, 'dx', null, metrics.viewBox?.width, textFontSize);
           const rawDy = parseSvgNumberAttr(tok.attrs, 'dy', null, metrics.viewBox?.height, textFontSize);
-          const offsetDx = curOffset.dx + ownShift.dx;
-          const offsetDy = curOffset.dy + ownShift.dy;
-          const initX = rawX + offsetDx + (rawDx ?? 0);
-          const initY = rawY + offsetDy + (rawDy ?? 0);
+          const initX = rawX + (rawDx ?? 0);
+          const initY = rawY + (rawDy ?? 0);
           activeText = {
             contentStart: tok.end,
             cursorPos: tok.end,
@@ -1777,9 +2124,11 @@ export function validateSvgMarkup(svg, opts = {}) {
             y: initY,
             curX: initX,
             curY: initY,
-            offsetDx,
-            offsetDy,
+            matrix: effectiveMatrix,
+            unparseableTransform: effectiveUnparseableTransform,
             fill: effectiveFill,
+            fontSize: textFontSize,
+            isBold: effectiveFontWeightBold,
             order: ++paintOrder,
             stepStart: effectiveStepStart,
             stepEnd: effectiveStepEnd,
@@ -1790,6 +2139,7 @@ export function validateSvgMarkup(svg, opts = {}) {
               stepStart: effectiveStepStart,
               stepEnd: effectiveStepEnd,
               fontSize: textFontSize,
+              isBold: effectiveFontWeightBold,
             }],
             segments: [],
           };
@@ -1798,12 +2148,13 @@ export function validateSvgMarkup(svg, opts = {}) {
           if (tok.lower === 'tspan') {
             const parentSpan = activeText.spanStack[activeText.spanStack.length - 1];
             const spanFontSize = parseFontSize(tok.attrs, parentSpan?.fontSize || 14);
+            const spanIsBold = parseFontWeightBold(tok.attrs, parentSpan?.isBold ?? effectiveFontWeightBold);
             const tx = parseSvgNumberAttr(tok.attrs, 'x', null, metrics.viewBox?.width, spanFontSize);
             const ty = parseSvgNumberAttr(tok.attrs, 'y', null, metrics.viewBox?.height, spanFontSize);
             const tdx = parseSvgNumberAttr(tok.attrs, 'dx', null, metrics.viewBox?.width, spanFontSize);
             const tdy = parseSvgNumberAttr(tok.attrs, 'dy', null, metrics.viewBox?.height, spanFontSize);
-            if (tx != null) activeText.curX = tx + activeText.offsetDx;
-            if (ty != null) activeText.curY = ty + activeText.offsetDy;
+            if (tx != null) activeText.curX = tx;
+            if (ty != null) activeText.curY = ty;
             if (tdx != null && activeText.curX != null) activeText.curX += tdx;
             if (tdy != null && activeText.curY != null) activeText.curY += tdy;
             if (activeText.x == null && activeText.curX != null) activeText.x = activeText.curX;
@@ -1813,6 +2164,7 @@ export function validateSvgMarkup(svg, opts = {}) {
               stepStart: effectiveStepStart,
               stepEnd: effectiveStepEnd,
               fontSize: spanFontSize,
+              isBold: spanIsBold,
             });
           } else if (tok.lower === 'textpath') {
             activeText.textPathDepth++;
@@ -1825,13 +2177,17 @@ export function validateSvgMarkup(svg, opts = {}) {
     } else if (tok.type === 'close') {
       if (tok.lower === 'text' && activeText) {
         flushActiveTextSegment(tok.start);
+        const rootPt = applyMatrix(activeText.matrix, activeText.x, activeText.y);
         textEntries.push({
           raw: src.slice(activeText.contentStart, tok.start),
           inDataSay: activeText.inDataSay,
           sayId: activeText.sayId,
-          x: activeText.x,
-          y: activeText.y,
+          x: rootPt.x,
+          y: rootPt.y,
           fill: activeText.fill,
+          fontSize: activeText.fontSize,
+          isBold: activeText.isBold,
+          unparseableTransform: activeText.unparseableTransform,
           order: activeText.order,
           stepStart: activeText.stepStart,
           stepEnd: activeText.stepEnd,
@@ -2071,9 +2427,19 @@ export function validateSvgMarkup(svg, opts = {}) {
   }
 
   // Gate: svg_highlight_contrast
-  // 高亮底色与前景色令牌配对校验（--marker 配 --marker-ink，--accent 配 --accent-ink）
+  // 严格语义色令牌白名单与浅色/暗色双主题 WCAG 2.2 SC 1.4.3 对比度校验
   if (gates.svg_root_and_viewbox && solidShapes.length > 0 && textEntries.length > 0) {
     const highlightViolations = [];
+    // 若填充图形使用了无法静态求值的复杂 transform 变换，直接拒绝以防止变换绕过
+    for (const shape of solidShapes) {
+      if (shape.unparseableTransform) {
+        metrics.highlightInkMismatches++;
+        const shapeLabel = SHAPE_TYPE_LABELS[shape.type] || '图形';
+        highlightViolations.push(
+          `${prefix}文字容器变换不合规：${shapeLabel}使用了无法静态求值的复杂 transform 变换，无法验证双主题文字对比度，请改用标准 translate()/matrix() 或直接写明坐标`,
+        );
+      }
+    }
     for (const entry of textEntries) {
       const segments = Array.isArray(entry.segments) && entry.segments.length
         ? entry.segments
@@ -2082,35 +2448,141 @@ export function validateSvgMarkup(svg, opts = {}) {
             x: entry.x,
             y: entry.y,
             fill: entry.fill,
+            fontSize: entry.fontSize ?? 14,
+            isBold: !!entry.isBold,
+            unparseableTransform: !!entry.unparseableTransform,
             stepStart: entry.stepStart,
             stepEnd: entry.stepEnd,
           }];
       for (const seg of segments) {
-        if (seg.x == null || seg.y == null || !seg.text || seg.stepStart > seg.stepEnd) continue;
-        // 按绘制逆序逐段扣除已覆盖步序区间，精确判定文字在各可见步骤下方的顶层实心图形
-        let uncovered = [[seg.stepStart, seg.stepEnd]];
-        for (let i = solidShapes.length - 1; i >= 0 && uncovered.length > 0; i--) {
-          const shape = solidShapes[i];
+        if (!seg.text || seg.stepStart > seg.stepEnd) continue;
+        const preview = seg.text.slice(0, 20);
+        if (seg.unparseableTransform) {
+          metrics.highlightInkMismatches++;
+          highlightViolations.push(
+            `${prefix}文字变换不合规：文字「${preview}」所在节点使用了无法静态求值的复杂 transform 变换，无法验证双主题对比度，请改用标准 translate()/matrix() 或直接写明坐标`,
+          );
+          continue;
+        }
+        if (seg.x == null || seg.y == null) continue;
+        if (seg.fill === 'none') continue;
+
+        // 找出覆盖该文字且在其下方绘制的所有可见填充图形（按绘制顺序升序）
+        const covering = [];
+        for (const shape of solidShapes) {
           if (shape.order >= entry.order) continue;
           if (shape.stepStart > shape.stepEnd) continue;
-          if (!uncovered.some(([uStart, uEnd]) => shape.stepStart <= uEnd && uStart <= shape.stepEnd)) continue;
-          if (!isPointInShape(seg.x, seg.y, shape)) continue;
-          const expectedInk = HIGHLIGHT_BG_TO_INK[shape.fill];
-          if (expectedInk && seg.fill !== expectedInk) {
+          if (shape.stepStart > seg.stepEnd || seg.stepStart > shape.stepEnd) continue;
+          if (!isPointInTransformedShape(seg.x, seg.y, shape)) continue;
+          covering.push(shape);
+        }
+        if (!covering.length) continue;
+
+        // 按步序切片：确保同一子区间内可见图形集合恒定
+        const cuts = new Set([seg.stepStart]);
+        if (Number.isFinite(seg.stepEnd)) cuts.add(seg.stepEnd + 1);
+        for (const sh of covering) {
+          if (sh.stepStart > seg.stepStart) cuts.add(sh.stepStart);
+          if (Number.isFinite(sh.stepEnd) && sh.stepEnd < seg.stepEnd) cuts.add(sh.stepEnd + 1);
+        }
+        const sortedCuts = [...cuts].sort((a, b) => a - b);
+        const subIntervals = [];
+        for (let ci = 0; ci < sortedCuts.length; ci++) {
+          const s = sortedCuts[ci];
+          const e = ci + 1 < sortedCuts.length ? sortedCuts[ci + 1] - 1 : seg.stepEnd;
+          if (s <= e && s >= seg.stepStart && e <= seg.stepEnd) subIntervals.push([s, e]);
+        }
+
+        const actualDesc = !seg.fill
+          ? '未指定（默认继承 var(--ink)）'
+          : seg.fill.startsWith('--')
+            ? `var(${seg.fill})`
+            : seg.fill;
+        const requiredRatio = isWcagLargeText(seg.fontSize, seg.isBold)
+          ? WCAG_LARGE_TEXT_RATIO
+          : WCAG_NORMAL_TEXT_RATIO;
+
+        for (const [subStart, subEnd] of subIntervals) {
+          const active = covering.filter((sh) => sh.stepStart <= subEnd && subStart <= sh.stepEnd);
+          if (!active.length) continue;
+          // 从最顶层完全不透明图形起算（其下方已被完全遮挡）
+          let baseIdx = 0;
+          for (let ai = active.length - 1; ai >= 0; ai--) {
+            if (isShapeOpaqueInBothThemes(active[ai])) {
+              baseIdx = ai;
+              break;
+            }
+          }
+          const visibleStack = active.slice(baseIdx);
+          const topShape = visibleStack[visibleStack.length - 1];
+          const topShapeLabel = SHAPE_TYPE_LABELS[topShape.type] || '图形';
+
+          // 1. 拒绝容器使用非语义色令牌（硬编码 hex/rgb/rgba、color-mix、渐变 url(#...) 或未知令牌）
+          const forbiddenShape = visibleStack.find((sh) => classifyForbiddenFill(sh.fill) !== null);
+          if (forbiddenShape) {
             metrics.highlightInkMismatches++;
-            const preview = seg.text.slice(0, 20);
-            const actualDesc = !seg.fill
-              ? '未指定（默认继承 var(--ink)）'
-              : seg.fill.startsWith('--')
-                ? `var(${seg.fill})`
-                : seg.fill;
-            const shapeLabel = SHAPE_TYPE_LABELS[shape.type] || '图形';
+            const reason = classifyForbiddenFill(forbiddenShape.fill);
+            const shLabel = SHAPE_TYPE_LABELS[forbiddenShape.type] || '图形';
             highlightViolations.push(
-              `${prefix}高亮配色不匹配：文字「${preview}」落在 fill:var(${shape.fill}) ${shapeLabel}内，但文字颜色为 ${actualDesc}（浅色或深色模式下对比度不足），请改用 style="fill:var(${expectedInk})"`,
+              `${prefix}文字容器底色不合规：文字「${preview}」落在含${reason}的${shLabel}内，暗色模式下易失真或对比度不足；${WHITELIST_CONTAINER_GUIDANCE}`,
             );
             break;
           }
-          uncovered = subtractStepRange(uncovered, shape.stepStart, shape.stepEnd);
+
+          // 2. 高亮实心容器（--marker / --accent）严格强制配对 --marker-ink / --accent-ink
+          const topExpectedInk = topShape.fillAlpha >= MIN_SOLID_FILL_OPACITY
+            ? HIGHLIGHT_BG_TO_INK[topShape.fill]
+            : null;
+          if (topExpectedInk && seg.fill !== topExpectedInk) {
+            metrics.highlightInkMismatches++;
+            highlightViolations.push(
+              `${prefix}高亮配色不匹配：文字「${preview}」落在 fill:var(${topShape.fill}) ${topShapeLabel}内，但文字颜色为 ${actualDesc}（浅色或深色模式下对比度不足），请改用 style="fill:var(${topExpectedInk})"`,
+            );
+            break;
+          }
+
+          // 3. 拒绝文字本身使用非语义色令牌（硬编码色值、color-mix、渐变或未知令牌）
+          if (seg.fill) {
+            const forbiddenText = classifyForbiddenFill(seg.fill);
+            if (forbiddenText) {
+              metrics.highlightInkMismatches++;
+              highlightViolations.push(
+                `${prefix}文字颜色不合规：文字「${preview}」落在 fill:var(${topShape.fill}) ${topShapeLabel}内，但文字使用了${forbiddenText}，请改用语义令牌（如 style="fill:var(--ink)"，高亮底色请配 var(--marker-ink)/var(--accent-ink)）`,
+              );
+              break;
+            }
+          }
+
+          // 4. 拒绝非白名单亮色/语义令牌作为实心文字框底色（如 --r-causes/--ok/--r-contrast/--err）
+          if (topShape.fillAlpha >= MIN_SOLID_FILL_OPACITY && !ALLOWED_TEXT_CONTAINER_FILL_TOKENS.has(topShape.fill)) {
+            metrics.highlightInkMismatches++;
+            const resolvedTextToken = seg.fill || '--ink';
+            const ratios = computeDualThemeContrast(visibleStack, resolvedTextToken);
+            const ratioNote = ratios
+              ? `（浅色 ${ratios.light.toFixed(2)}:1、暗色 ${ratios.dark.toFixed(2)}:1）`
+              : '';
+            highlightViolations.push(
+              `${prefix}文字容器底色不在白名单：文字「${preview}」落在实心 fill:var(${topShape.fill}) ${topShapeLabel}内${ratioNote}，var(${topShape.fill}) 仅限用于描边、箭头或文字本身，不可作实心文字框底色；${WHITELIST_CONTAINER_GUIDANCE}`,
+            );
+            break;
+          }
+
+          // 5. 对所有语义令牌容器与文字组合（含半透明/叠色）执行浅色与暗色双主题 WCAG 对比度检验
+          const resolvedTextToken = seg.fill || '--ink';
+          const ratios = computeDualThemeContrast(visibleStack, resolvedTextToken);
+          if (!ratios || ratios.light < requiredRatio || ratios.dark < requiredRatio) {
+            metrics.highlightInkMismatches++;
+            const ratioNote = ratios
+              ? `浅色 ${ratios.light.toFixed(2)}:1、暗色 ${ratios.dark.toFixed(2)}:1，均需 ≥ ${requiredRatio.toFixed(1)}:1`
+              : '无法解析双主题对比度';
+            const alphaNote = topShape.fillAlpha < 1
+              ? `（透明度 ${Number(topShape.fillAlpha.toFixed(2))} 叠色于 var(--sheet)）`
+              : '';
+            highlightViolations.push(
+              `${prefix}双主题对比度不足：文字「${preview}」（${actualDesc}）落在 fill:var(${topShape.fill})${alphaNote} ${topShapeLabel}内，${ratioNote}；${WHITELIST_CONTAINER_GUIDANCE}`,
+            );
+            break;
+          }
         }
       }
     }
@@ -2288,7 +2760,7 @@ export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt 
     '- data-step / data-say 仅允许用于带 steps 数组的 kind: "steps" 视图，静态 draw 视图禁止使用；steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应，话写在图里时每页只写一句短话包在 <g data-say> 里（每页不超过 ' + MAX_SAY_UNITS_PER_STEP + ' 字），不要堆成段落。\n' +
     '- 严禁使用平铺的纯文字矩形卡片框做文字幻灯片：请移除纯文字卡片框，每个标签 <text> 缩短到 ' + MAX_LABEL_UNITS + ' 字以内（汉字逐字计、英文按词计），整图标签合计不超过 ' + MAX_LABEL_TOTAL_UNITS + ' 字。\n' +
     '- 必须补充有效的视觉结构编码：至少包含关系连线/箭头（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的层级嵌套 <rect> 包含结构。\n' +
-    '- 高亮底色与文字前景色必须配对：在 fill:var(--marker) 图形上写文字必须显式声明 style="fill:var(--marker-ink)"，在 fill:var(--accent) 图形上写文字必须显式声明 style="fill:var(--accent-ink)"，不要省略 fill 或使用 var(--ink)/var(--ink-2)/var(--ink-3)。\n' +
+    '- 文字容器必须严格使用语义色白名单并满足浅色/暗色双主题 WCAG 对比度（≥ 4.5:1）：带文字图形严禁使用硬编码色值（hex/rgb/rgba）、color-mix(...) 或渐变（url(#...)）；推荐底色为 var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，fill:var(--marker) 必须配 style="fill:var(--marker-ink)"，fill:var(--accent) 必须配 style="fill:var(--accent-ink)"；--r-causes/--ok/--r-contrast/--err 仅限用于描边、箭头或文字本身，不可作实心文字框底色。\n' +
     '- 数学公式必须符合 KaTeX 语法：花括号严格配对，JSON 中反斜杠写两个（\\\\），公式里的 % 必须转义为 \\%；SVG <text> 数学式里的小于号 < 必须写成 &lt;（如 $0 &lt; p &lt; 1$），且不要把同一个公式拆分在多个 <tspan> 中；formula 视图的 parts[].sym 仅写纯 LaTeX。\n' +
     (snippet ? `\n【你上一次的无效输出（供参考定位问题）】\n${snippet}` : '')
   );
