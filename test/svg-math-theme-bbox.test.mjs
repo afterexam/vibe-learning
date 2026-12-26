@@ -272,8 +272,9 @@ test('SVG KaTeX formulas track dynamic prefers-color-scheme changes and maintain
         assert.equal(snap.current.katexColor, snap.refAccent, `${label}: fill="currentColor" formula matches --accent`);
         assert.equal(snap.ruleAccent.katexColor, snap.refAccent, `${label}: CSS class rule fill:var(--accent) formula matches --accent`);
         if (label === 'dark') {
-          assert.equal(snap.staticColor.katexColor, snap.refInk, `${label}: low-contrast static #b3261e formula is guarded to --ink in dark mode`);
-          const staticCr = contrastRatio(parseRgb(snap.staticColor.katexColor), bgRgb);
+          const staticRgb = parseRgb(snap.staticColor.katexColor);
+          assert.ok(staticRgb[0] > staticRgb[1] + 60 && staticRgb[0] > staticRgb[2] + 60, `${label}: static #b3261e formula stays red, only lighter, got ${snap.staticColor.katexColor}`);
+          const staticCr = contrastRatio(staticRgb, bgRgb);
           assert.ok(staticCr >= 4.5, `${label}.staticColor: guarded contrast ratio ${staticCr.toFixed(2)}:1 should be >= 4.5:1`);
         } else {
           assert.equal(snap.staticColor.katexColor, 'rgb(179, 38, 30)', `${label}: explicit static color stays #b3261e`);

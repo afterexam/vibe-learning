@@ -1273,8 +1273,8 @@ test('check.mjs integration: detects runtime .math-fallback and dark-mode low-co
           t: 'view',
           kind: 'draw',
           title: '暗色低对比度图',
-          alt: '硬编码暗色文字直接画在画布上',
-          svg: '<svg viewBox="0 0 400 120"><rect x="10" y="10" width="380" height="100" fill="none" stroke="var(--rule)"/><text x="200" y="66" text-anchor="middle" font-size="15" style="fill:#262d38">暗色不可读标签</text></svg>',
+          alt: '文字太透明，页面兜底也救不回来',
+          svg: '<svg viewBox="0 0 400 120"><rect x="10" y="10" width="380" height="100" fill="none" stroke="var(--rule)"/><text x="200" y="66" text-anchor="middle" font-size="15" opacity="0.25" style="fill:var(--ink)">暗色不可读标签</text></svg>',
         },
       ],
     }));
