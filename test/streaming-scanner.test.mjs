@@ -75,6 +75,7 @@ test('scanStep produces exact same objs and tail as full scan(text) across arbit
     '{"t":"view","kind":"draw","title":"Nested {diagram}","svg":"<svg viewBox=\\"0 0 200 100\\"><text x=\\"10\\" y=\\"20\\">$\\frac{1}{2}$</text></svg>"}',
     '{not valid json at all: [1, 2, }',
     '{"t":"view","kind":"steps","title":"Steps","steps":[{"md":"Step 1: $\\theta_1$"},{"md":"Step 2: \\"quoted\\""}],"svg":"<svg viewBox=\\"0 0 100 100\\"><rect data-step=\\"1\\" width=\\"10\\" height=\\"10\\"/></svg>"}',
+    '{"t":"fold","kind":"quiz","title":"参考答案与解析（含 $\\\\frac{1}{2}$）","md":"（1）选 A；\\n（2）代入 $\\\\theta$ 求解。"}',
     '{"t":"saved","path":"files/notes.md","note":"saved {ok}"}',
     '{"t":"text","md":"Trailing partial block with \\"quote\\" and {brace',
   ];
@@ -116,6 +117,127 @@ test('scanStep produces exact same objs and tail as full scan(text) across arbit
     assert.deepEqual(JSON.parse(JSON.stringify(inc.objs)), JSON.parse(JSON.stringify(full.objs)));
     assert.equal(inc.tail, full.tail);
   }
+  const foldBlock = st.blocks.find((b) => b.t === 'fold');
+  assert.ok(foldBlock, 'scanStep must preserve completed fold(kind:quiz) block');
+  assert.equal(foldBlock.kind, 'quiz');
+  assert.ok(foldBlock.title.includes('参考答案与解析'));
+  assert.ok(foldBlock.md.includes('选 A'));
+});
+
+test('toBlocks preserves valid fold blocks (with/without kind, pure fold) and drops malformed folds', () => {
+  const { ctx } = loadScannerContext();
+  const blocks = ctx.toBlocks([
+    { t: 'fold', kind: ' quiz ', title: '参考答案', md: '第一步推导' },
+    { t: 'fold', title: '无 kind 折叠块', md: '正文内容' },
+    { t: 'fold', kind: '   ', title: '空白 kind 折叠块', md: '正文内容 2' },
+    { t: 'fold', kind: 'raw', title: '老师原话', md: '原话内容' },
+    { t: 'fold', kind: 'quiz', title: '   ', md: '缺标题应丢弃' },
+    { t: 'fold', kind: 'quiz', title: '缺正文应丢弃', md: '   ' },
+    { t: 'fold', kind: 'quiz', title: '无 md 字段' },
+  ], '');
+  const plain = JSON.parse(JSON.stringify(blocks));
+  assert.deepEqual(plain, [
+    { t: 'fold', title: '参考答案', md: '第一步推导', kind: 'quiz' },
+    { t: 'fold', title: '无 kind 折叠块', md: '正文内容' },
+    { t: 'fold', title: '空白 kind 折叠块', md: '正文内容 2' },
+    { t: 'fold', title: '老师原话', md: '原话内容', kind: 'raw' },
+  ]);
+
+  // Pure fold answer must return the fold block rather than falling back to raw JSONL text or []
+  const pureRaw = '{"t":"fold","kind":"quiz","title":"仅折叠块回答","md":"完整解析"}';
+  const pureBlocks = JSON.parse(JSON.stringify(ctx.toBlocks(ctx.parseObjects(pureRaw), pureRaw)));
+  assert.deepEqual(pureBlocks, [
+    { t: 'fold', title: '仅折叠块回答', md: '完整解析', kind: 'quiz' },
+  ]);
+});
+
+test('liveTailHTML and pendingTailHTML render default-collapsed fold preview and clear SVG throttle timer', () => {
+  const html = fs.readFileSync(TEMPLATE_PATH, 'utf8');
+  const mathJs = fs.readFileSync(path.join(ROOT, 'vendor', 'vl-math.js'), 'utf8');
+
+  const sliceFn = (marker) => {
+    const idx = html.indexOf(marker);
+    assert(idx >= 0, `Marker not found: ${marker}`);
+    let brace = 0;
+    let end = -1;
+    for (let i = html.indexOf('{', idx); i < html.length; i++) {
+      if (html[i] === '{') brace++;
+      else if (html[i] === '}') {
+        brace--;
+        if (brace === 0) { end = i + 1; break; }
+      }
+    }
+    assert(end > idx, `Could not find end of ${marker}`);
+    return html.slice(idx, end);
+  };
+
+  let clearedTimers = 0;
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const ctx = vm.createContext({
+    window: {},
+    console: { warn() {} },
+    Date,
+    Math,
+    setTimeout,
+    clearTimeout() { clearedTimers++; },
+    arr: (v) => (Array.isArray(v) ? v : []),
+    str: (x) => typeof x === 'string' && x.trim().length > 0,
+    esc,
+    mathText: (s) => esc(s),
+    md: (s) => '<p>' + esc(s) + '</p>',
+    RENDER: { draw: () => '', steps: () => '' },
+    viewHTML: () => '<div class="view"></div>',
+    keySteps: (h) => h,
+    pendOf: () => null,
+    renderPending: () => {},
+    SVG_PREVIEW_THROTTLE_MS: 200,
+  });
+  ctx.globalThis = ctx.window;
+  vm.runInContext(mathJs, ctx);
+  vm.runInContext([
+    'const fixEscapes = (s) => window.VLMath.fixEscapes(s);',
+    sliceFn('function parseLoose(s)'),
+    sliceFn('function repair(s)'),
+    sliceFn('function foldTailHTML(o)'),
+    sliceFn('function liveTailHTML(L, tail)'),
+    sliceFn('function clearPendingPreview(p)'),
+    sliceFn('function pendingViewSig(o)'),
+    sliceFn('function pendingTailHTML(p, tail)'),
+  ].join('\n'), ctx);
+
+  // 1. Title-only unclosed fold (md not yet arrived)
+  const titleOnly = '{"t":"fold","kind":"quiz","title":"参考答案与解析';
+  const liveTitleHtml = ctx.liveTailHTML({ text: titleOnly }, 0);
+  assert.match(liveTitleHtml, /^<details class="fold fold-quiz typing"><summary>参考答案与解析<\/summary><\/details>$/);
+  assert.ok(!/\bopen\b/.test(liveTitleHtml), 'Streaming fold preview must stay collapsed (no open attr)');
+
+  // 2. Pending tail clears prior SVG throttle timer before rendering fold preview
+  const p = {
+    qid: 'q1',
+    t: '',
+    text: titleOnly,
+    scan: { blocks: [] },
+    svgPreview: { blockIdx: 0, tail: 0, lastSvgRenderedAt: 0, lastHTML: '<svg/>', timer: 12345 },
+  };
+  const pendTitleHtml = ctx.pendingTailHTML(p, 0);
+  assert.equal(pendTitleHtml, liveTitleHtml);
+  assert.equal(clearedTimers, 1, 'pendingTailHTML must clear existing SVG throttle timer');
+  assert.equal(p.svgPreview, null, 'pendingTailHTML must reset p.svgPreview');
+
+  // 3. Unclosed fold with partial md still renders collapsed (no spoiler)
+  const withMd = '{"t":"fold","kind":"quiz","title":"参考答案","md":"（1）选 A';
+  const liveMdHtml = ctx.liveTailHTML({ text: withMd }, 0);
+  assert.match(liveMdHtml, /^<details class="fold fold-quiz typing"><summary>参考答案<\/summary><div class="md"><p>（1）选 A<\/p><\/div><\/details>$/);
+  assert.ok(!/\bopen\b/.test(liveMdHtml), 'Streaming fold with md must stay collapsed');
+
+  p.text = withMd;
+  assert.equal(ctx.pendingTailHTML(p, 0), liveMdHtml);
+
+  // 4. Unclosed fold without kind & unclosed fold before title arrives
+  const noKind = '{"t":"fold","title":"无类型折叠';
+  assert.match(ctx.liveTailHTML({ text: noKind }, 0), /^<details class="fold typing"><summary>无类型折叠<\/summary><\/details>$/);
+  const noTitle = '{"t":"fold","kind":"quiz"';
+  assert.equal(ctx.liveTailHTML({ text: noTitle }, 0), '');
 });
 
 test('regression protection: completed blocks are parsed exactly once across streaming frames', () => {

@@ -170,7 +170,7 @@ button.trail-i:hover { color: var(--accent); }
 .status { font-size: 13px; color: var(--ink-3); display: flex; align-items: center; gap: 8px; }
 .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .25; } }
-.a-text.typing > :last-child::after { content: ""; display: inline-block; width: .45em; height: 1.05em; margin-left: 3px; vertical-align: -.15em; border-radius: 2px; background: var(--accent); animation: pulse 1s ease-in-out infinite; }
+.a-text.typing > :last-child::after, .fold.typing > summary::after { content: ""; display: inline-block; width: .45em; height: 1.05em; margin-left: 3px; vertical-align: -.15em; border-radius: 2px; background: var(--accent); animation: pulse 1s ease-in-out infinite; }
 .saved { align-self: flex-start; border: 1px solid var(--ok); background: var(--ok-soft); color: var(--ok); border-radius: 8px; padding: 6px 12px; font-size: 13.5px; cursor: pointer; text-align: left; }
 .composer { border-top: 1px solid var(--rule); background: var(--sheet); }
 .composer .grid { padding-top: 10px; padding-bottom: 12px; }
@@ -1409,6 +1409,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (!o || typeof o !== 'object') continue;
       if (o.t === 'text' && str(o.md)) blocks.push(o.ask === true ? { t: 'text', md: String(o.md), ask: true } : { t: 'text', md: String(o.md) });
       else if (o.t === 'view' && RENDER[o.kind]) blocks.push(o);
+      else if (o.t === 'fold' && str(o.title) && str(o.md)) {
+        const b = { t: 'fold', title: String(o.title), md: String(o.md) };
+        if (str(o.kind)) b.kind = String(o.kind).trim();
+        blocks.push(b);
+      }
       else if (o.t === 'saved' && str(o.path)) blocks.push({ t: 'saved', path: String(o.path), note: String(o.note || '') });
     }
     if (!blocks.length && str(raw)) blocks.push({ t: 'text', md: String(raw).trim() });
@@ -2212,10 +2217,15 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     return st;
   }
+  function foldTailHTML(o) {
+    const kind = str(o.kind) ? String(o.kind).trim() : '';
+    return '<details class="fold' + (kind ? ' fold-' + esc(kind) : '') + ' typing"><summary>' + mathText(o.title) + '</summary>' + (str(o.md) ? '<div class="md">' + md(o.md) + '</div>' : '') + '</details>';
+  }
   function liveTailHTML(L, tail) {
     const o = tail >= 0 ? repair((L.text || '').slice(tail)) : null;
     if (o && o.t === 'text' && str(o.md)) return '<div class="md a-text typing">' + md(o.md) + '</div>';
     if (o && o.t === 'view' && RENDER[o.kind]) return viewHTML(o, true);
+    if (o && o.t === 'fold' && str(o.title)) return foldTailHTML(o);
     return '';
   }
   function liveInner(L) {
@@ -2702,6 +2712,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (o && o.t === 'text' && str(o.md)) {
       clearPendingPreview(p);
       return '<div class="md a-text typing">' + md(o.md) + '</div>';
+    }
+    if (o && o.t === 'fold' && str(o.title)) {
+      clearPendingPreview(p);
+      return foldTailHTML(o);
     }
     if (o && o.t === 'view' && RENDER[o.kind]) {
       if (o.kind === 'draw' || o.kind === 'steps') {

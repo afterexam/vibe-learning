@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { renderTopic, HERE } from '../render.mjs';
 import { validateAnswer } from '../visual-validator.mjs';
 import { scanAnswer } from '../answer-repair.mjs';
+import { qaAnswerText } from '../serve.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HTML = fs.readFileSync(path.join(REPO, 'template.html'), 'utf8');
@@ -116,6 +117,59 @@ test('visual-validator 与 answer-repair 允许含 fold(kind:quiz) 的真题练�
   assert.equal(scanned.slots.length, 3);
   assert.equal(scanned.slots[2].obj.t, 'fold');
   assert.equal(scanned.slots[2].obj.kind, 'quiz');
+
+  // 串联前端解析与转换链路：validateAnswer -> parseObjects -> toBlocks -> blockHTML / answerText
+  const mathJs = fs.readFileSync(path.join(REPO, 'vendor', 'vl-math.js'), 'utf8');
+  const parserSrc = sliceHtml('const fixEscapes =', '// ---------- 页：开头那一页');
+  const blockHtmlSrc = sliceHtml('function blockHTML(b, key)', '// ---------- 解析 Claude 的输出');
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const arr = (v) => (Array.isArray(v) ? v : []);
+  const str = (v) => typeof v === 'string' && v.trim();
+  const win = {};
+  new Function('window', 'globalThis', mathJs)(win, win);
+  const pipeline = new Function(
+    'window', 'arr', 'str', 'esc', 'mathText', 'md', 'viewHTML', 'mediaSrc', 'S', 'RENDER', 'blockCache',
+    `${parserSrc}\n${blockHtmlSrc}\nreturn { parseObjects, toBlocks, blockHTML };`,
+  )(
+    win, arr, str, esc, (s) => esc(s), (s) => '<p>' + esc(s) + '</p>',
+    () => '<div class="view"></div>', () => '', { open: new Set() }, { draw: () => '' }, { get: () => undefined, set: (k, v) => v },
+  );
+
+  const objs = pipeline.parseObjects(raw);
+  const blocks = pipeline.toBlocks(objs, '');
+  assert.equal(blocks.length, 3, 'toBlocks must preserve all 3 blocks including fold(quiz)');
+  assert.equal(blocks[2].t, 'fold');
+  assert.equal(blocks[2].kind, 'quiz');
+  assert.ok(blocks[2].title.includes('参考答案与解析'));
+  assert.ok(blocks[2].md.includes('减区间'));
+
+  const foldHtml = pipeline.blockHTML(blocks[2], 'qa-e2e:2');
+  assert.match(foldHtml, /^<details class="fold fold-quiz" data-fold="qa-e2e:2"><summary>.*<\/summary><div class="md">.*<\/div><\/details>$/s);
+  assert.ok(!/\bopen\b/.test(foldHtml), 'Rendered fold(quiz) must default to collapsed');
+
+  const helpers = loadContextHelpers([]);
+  const txt = helpers.answerText({ blocks });
+  assert.ok(txt.includes('参考答案与解析'), 'answerText must preserve fold(quiz) title after toBlocks');
+  assert.ok(txt.includes('减区间'), 'answerText must preserve fold(quiz) body after toBlocks');
+});
+
+test('serve.mjs 的 qaAnswerText 保留 fold(kind:quiz) 与无 kind 折叠块并过滤 fold(kind:raw)', () => {
+  const blocks = [
+    { t: 'text', md: '真题题干：求导数。' },
+    { t: 'fold', kind: 'quiz', title: '参考答案与解析', md: '（1）一阶导数为 $2x$。' },
+    { t: 'fold', title: '补充提示', md: '注意定义域边界。' },
+    { t: 'fold', kind: 'raw', title: '老师原话', md: '这段原始字幕不应进入总结。' },
+  ];
+
+  const fromBlocks = qaAnswerText({ blocks });
+  assert.ok(fromBlocks.includes('真题题干：求导数。'));
+  assert.ok(fromBlocks.includes('【参考答案与解析】 （1）一阶导数为 $2x$。'));
+  assert.ok(fromBlocks.includes('【补充提示】 注意定义域边界。'));
+  assert.ok(!fromBlocks.includes('这段原始字幕不应进入总结'), 'qaAnswerText must exclude fold(kind:raw)');
+
+  const raw = blocks.map((b) => JSON.stringify(b)).join('\n');
+  const fromRaw = qaAnswerText({ raw });
+  assert.equal(fromRaw, fromBlocks, 'qaAnswerText should produce consistent output for blocks and raw JSONL');
 });
 
 test('answerText、qaGist 与 buildPrompt 完整保留 538 字符多小问真题、fold(quiz) 与非 steps 视图摘要，并排除 raw 字幕', () => {

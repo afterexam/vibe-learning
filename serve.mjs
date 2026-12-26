@@ -1418,6 +1418,12 @@ function qaAnswerText(d) {
   const take = (o) => {
     if (o && o.t === 'text' && typeof o.md === 'string') out.push(o.md);
     else if (o && o.t === 'view') { const v = viewText(o); if (v) out.push(v); }
+    else if (o && o.t === 'fold' && (typeof o.kind !== 'string' || o.kind.trim() !== 'raw')) {
+      const title = typeof o.title === 'string' ? o.title.trim() : '';
+      const body = typeof o.md === 'string' ? o.md.trim() : '';
+      const line = (title ? '【' + title + '】' : '') + (title && body ? ' ' : '') + body;
+      if (line) out.push(line);
+    }
   };
   if (Array.isArray(d.blocks)) d.blocks.forEach(take);
   else if (typeof d.raw === 'string') {
@@ -4350,4 +4356,5 @@ export {
   DREAM_SKIP,
   LIVE_BY_DIR,
   LIVE_ASKS,
+  qaAnswerText,
 };
