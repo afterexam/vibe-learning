@@ -1460,7 +1460,7 @@ export function parseSmilDurationMs(raw) {
 const SAFE_SMIL_BEGIN_RE = /^(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?)(?:\s*;\s*(?:indefinite|\+?\d+(?:\.\d+)?(?:ms|s|min|h)?))*$/i;
 const EXTERNAL_URL_RE = /url\(\s*['"]?(?!#)/i;
 const JS_URI_RE = /\bjavascript\s*:/i;
-// 与 vendor/vl-theme.css:L2-L64 严格同步的全量语义色令牌表（浅色 / 暗色双主题，由单测保障一致性）
+// 与 vendor/vl-theme.css:L2-L68 严格同步的全量语义色令牌表（浅色 / 暗色双主题，由单测保障一致性）
 export const THEME_COLOR_TOKENS = Object.freeze({
   light: Object.freeze({
     '--paper': '#F2F4F7',
@@ -1470,6 +1470,8 @@ export const THEME_COLOR_TOKENS = Object.freeze({
     '--ink-3': '#606A78',
     '--rule': '#DCE1E7',
     '--rule-ui': '#7C8796',
+    '--border-interactive-hover': '#596AD2',
+    '--border-interactive-active': '#3B51CC',
     '--accent': '#2E44C6',
     '--accent-ink': '#FFFFFF',
     '--accent-soft': '#E8EBFB',
@@ -1496,6 +1498,8 @@ export const THEME_COLOR_TOKENS = Object.freeze({
     '--ink-3': '#95A0AD',
     '--rule': '#27303B',
     '--rule-ui': '#687584',
+    '--border-interactive-hover': '#7586EB',
+    '--border-interactive-active': '#8D9CFF',
     '--accent': '#8D9CFF',
     '--accent-ink': '#0F141A',
     '--accent-soft': '#222A4D',
