@@ -8,13 +8,15 @@
 // 跟着窗口大小变：没有备注的页问答在窗口正中，大窗口里问答区等比放大，目录不超出窗口。
 // 整页会不会被滚动、文字有没有撑出框、图有没有比回答区还宽、每种图有没有画出来、脚本有没有报错。发现排版问题时退出码是 1；格式校验报错、找不到 Chrome、超时崩溃或没拿到检查结果等检查器故障时退出码是 2。
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { renderTopic, checkTopic, HERE } from './render.mjs';
 import { checkAnswer } from './serve.mjs';
 import { validateBlocks } from './visual-validator.mjs';
+import { MEASURE_DARK_CONTRAST } from './eval/visual-eval.mjs';
 const dir = path.resolve(process.argv[2] ?? '.');
 const lint = checkTopic(dir);
 for (const w of lint.warnings) console.warn('提醒：' + w);
@@ -333,6 +335,39 @@ const runner = `<script>
         }
       }
       checkSvgOverlap(svg, where);
+    }
+    const mathRoot = document.getElementById('stream') || document.getElementById('main') || document.body;
+    if (mathRoot) {
+      const hiddenAncestorSel = 'defs, clipPath, mask, pattern, marker, symbol, title, desc, .st-off, .st-frame:not(.on)';
+      const isNodeVisible = (el) => {
+        if (!el || el.closest(hiddenAncestorSel)) return false;
+        for (let cur = el; cur && cur !== mathRoot.parentElement; cur = cur.parentElement) {
+          const cs = getComputedStyle(cur);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+        }
+        return true;
+      };
+      for (const el of mathRoot.querySelectorAll('.math-fallback')) {
+        if (!isNodeVisible(el)) continue;
+        out.push({ where, kind: 'KaTeX 公式降级', detail: text(el) || 'math-fallback' });
+      }
+      for (const el of mathRoot.querySelectorAll('.katex-error')) {
+        if (!isNodeVisible(el)) continue;
+        out.push({ where, kind: 'KaTeX 公式报错', detail: text(el) || 'katex-error' });
+      }
+      const tw = document.createTreeWalker(mathRoot, NodeFilter.SHOW_TEXT);
+      for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+        const data = n.data || '';
+        if (!data.includes('VLMATHx')) continue;
+        const p = n.parentElement;
+        if (!p || p.closest('script, style, ' + hiddenAncestorSel) || !isNodeVisible(p)) continue;
+        const matches = data.match(/VLMATHx\\d+x/g);
+        if (matches) {
+          for (const tok of matches) {
+            out.push({ where, kind: '公式占位符残留', detail: tok + '（' + text(p) + '）' });
+          }
+        }
+      }
     }
     if (window.__BAD) out.push({ where, kind: '画的图里的脚本跑起来了', detail: '' });
     pageScroll(where);
@@ -1126,7 +1161,117 @@ const runner = `<script>
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-check-'));
 const file = path.join(tmp, 'index.html');
-fs.writeFileSync(file, pageHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
+const darkFile = path.join(tmp, 'dark.html');
+const baseProbeHtml = pageHtml.replace('<div class="app"', probe + '\n<div class="app"');
+fs.writeFileSync(file, baseProbeHtml.replace(/<\/html>\s*$/, runner + '\n</html>\n'));
+fs.writeFileSync(darkFile, baseProbeHtml);
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const freePort = () => new Promise((res, rej) => {
+  const s = net.createServer();
+  s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => res(port)); });
+  s.on('error', rej);
+});
+
+async function runDarkContrastCheck(chromeBin, htmlFile) {
+  const port = await freePort();
+  const darkProf = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-check-dark-'));
+  const args = [
+    '--headless=new',
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${darkProf}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-gpu',
+    '--hide-scrollbars',
+    '--window-size=1500,900',
+    'about:blank',
+  ];
+  if (process.platform === 'linux' || process.env.CI || process.getuid?.() === 0) args.unshift('--no-sandbox');
+  const child = spawn(chromeBin, args, { stdio: 'ignore' });
+  let spawnErr = null;
+  child.once('error', (e) => { spawnErr = e; });
+  let ws = null;
+  const deadline = Date.now() + 45000;
+  try {
+    const httpBase = `http://127.0.0.1:${port}`;
+    let versionReady = false;
+    while (Date.now() < deadline) {
+      if (spawnErr) throw spawnErr;
+      if (child.exitCode !== null) throw new Error(`Chrome 提前退出（exit ${child.exitCode}）`);
+      try {
+        const r = await fetch(`${httpBase}/json/version`);
+        if (r.ok) { versionReady = true; break; }
+      } catch { /* waiting */ }
+      await sleep(150);
+    }
+    if (!versionReady) throw new Error('等待 Chrome CDP 端口超时');
+
+    const target = await (await fetch(`${httpBase}/json/new?about:blank`, { method: 'PUT' })).json();
+    ws = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('连接 CDP WebSocket 超时')), Math.max(1000, deadline - Date.now()));
+      ws.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
+      ws.addEventListener('error', (e) => { clearTimeout(timer); reject(e?.error || new Error('CDP WebSocket 错误')); }, { once: true });
+    });
+
+    let seq = 0;
+    const pending = new Map();
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, timer } = pending.get(msg.id);
+        clearTimeout(timer);
+        pending.delete(msg.id);
+        resolve(msg.result ?? { __error: msg.error });
+      }
+    });
+    const send = (method, params = {}) => new Promise((resolve, reject) => {
+      const id = ++seq;
+      const left = Math.max(1000, deadline - Date.now());
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`CDP 调用 ${method} 超时`));
+      }, left);
+      pending.set(id, { resolve, timer });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+    const evalJs = async (expression) => (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }))?.result?.value;
+
+    await send('Page.enable');
+    await send('Runtime.enable');
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+    await send('Page.navigate', { url: pathToFileURL(htmlFile).href });
+
+    let rendered = false;
+    while (Date.now() < deadline) {
+      const ok = await evalJs(`Boolean(document.querySelector('#main .qa') && document.querySelector('#stream .dw > svg'))`);
+      if (ok) { rendered = true; break; }
+      await sleep(150);
+    }
+    if (!rendered) throw new Error('暗色模式页面未在超时内完成渲染');
+    await evalJs(`(async () => { if (document.fonts && document.fonts.ready) await document.fonts.ready; return 1; })()`);
+    await sleep(300);
+
+    const raw = await evalJs(MEASURE_DARK_CONTRAST);
+    const measured = JSON.parse(raw || '{}');
+    if (measured.isDark === false) throw new Error('prefers-color-scheme: dark 未生效');
+    return measured;
+  } finally {
+    try { ws?.close(); } catch { /* ignore */ }
+    if (child.exitCode === null && child.signalCode === null) {
+      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+      await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+          resolve();
+        }, 2500);
+        child.once('exit', () => { clearTimeout(timer); resolve(); });
+      });
+    }
+    try { fs.rmSync(darkProf, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 }); } catch { /* ignore */ }
+  }
+}
 
 let total = 0;
 let runnerErrors = 0;
@@ -1157,6 +1302,25 @@ for (const [label, size] of [['宽屏', '1500,900'], ['中等窗口', '1143,1000
   console.log(`${label}（${size.replace(',', '×')}）：${uniq.length} 处问题`);
   for (const x of uniq) console.log(`- [${x.where}] ${x.kind}${x.detail ? '：' + x.detail : ''}`);
 }
+
+try {
+  const darkRes = await runDarkContrastCheck(chrome, darkFile);
+  const darkIssues = Array.isArray(darkRes?.issues) ? darkRes.issues : [];
+  if (!darkIssues.length) {
+    console.log(`暗色宽屏（1500×900）：没问题。暗色模式下已检查 ${darkRes?.checked || 0} 处 SVG 文字与 KaTeX 公式，对比度均满足 WCAG AA。`);
+  } else {
+    total += darkIssues.length;
+    console.log(`暗色宽屏（1500×900）：${darkIssues.length} 处问题`);
+    for (const x of darkIssues) {
+      const kindLabel = x.kind === 'svg-katex' ? '暗色 SVG 公式对比度不足' : '暗色 SVG 文字对比度不足';
+      console.log(`- [暗色对比度] ${kindLabel}：「${x.text}」对比度 ${x.ratio}:1 < ${x.required}:1（${x.fg} on ${x.bg}）`);
+    }
+  }
+} catch (e) {
+  console.error(`暗色宽屏：暗色模式对比度检查失败（${String(e?.message || e).split('\n')[0]}）`);
+  runnerErrors++;
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
 if (runnerErrors) process.exit(2);
 process.exit(total ? 1 : 0);
