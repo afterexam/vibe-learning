@@ -467,3 +467,309 @@ test('headless Chrome verifies vendor/vl-svg.js dark-mode contrast guard fixes b
   assert.equal(darkRes2.tdGuarded, 'var(--marker-ink)');
   assert.ok(darkRes2.criticCr >= 4.5 && darkRes2.valueCr >= 4.5 && darkRes2.tdCr >= 4.5);
 });
+
+test('Server-side contrast blind spots: bare-canvas text, omitted-fill shapes, and low-opacity text are rejected by validateSvgMarkup()', () => {
+  const blindSpotCases = [
+    {
+      name: '1. Bare-canvas hardcoded #111111 text (no solidShapes in SVG)',
+      svg:
+        '<svg viewBox="0 0 400 120">' +
+        '<line x1="20" y1="60" x2="380" y2="60" style="stroke:var(--ink-2)"/>' +
+        '<text x="200" y="40" text-anchor="middle" fill="#111111">裸画布硬编码</text>' +
+        '</svg>',
+      expectedText: '裸画布硬编码',
+    },
+    {
+      name: '2. Bare-canvas var(--marker-ink) text (unreadable on dark --sheet)',
+      svg:
+        '<svg viewBox="0 0 400 120">' +
+        '<line x1="20" y1="60" x2="380" y2="60" style="stroke:var(--ink-2)"/>' +
+        '<text x="200" y="40" text-anchor="middle" style="fill:var(--marker-ink)">画布亮黄墨色</text>' +
+        '</svg>',
+      expectedText: '画布亮黄墨色',
+    },
+    {
+      name: '3. Bare-canvas var(--accent-ink) text (1.00:1 on light --sheet)',
+      svg:
+        '<svg viewBox="0 0 400 120">' +
+        '<line x1="20" y1="60" x2="380" y2="60" style="stroke:var(--ink-2)"/>' +
+        '<text x="200" y="40" text-anchor="middle" style="fill:var(--accent-ink)">画布强调反白</text>' +
+        '</svg>',
+      expectedText: '画布强调反白',
+    },
+    {
+      name: '4. Omitted-fill <rect> covering text (inherits .dw > svg fill:var(--ink) -> 1.00:1)',
+      svg:
+        '<svg viewBox="0 0 400 140">' +
+        '<rect x="40" y="30" width="160" height="60" rx="8" stroke="var(--rule)"/>' +
+        '<text x="120" y="66" text-anchor="middle">省略填充矩形</text>' +
+        '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+        '</svg>',
+      expectedText: 'fill="none"',
+    },
+    {
+      name: '5. Omitted-fill <circle> covering text',
+      svg:
+        '<svg viewBox="0 0 400 140">' +
+        '<circle cx="120" cy="70" r="45" stroke="var(--rule)"/>' +
+        '<text x="120" y="74" text-anchor="middle">省略填充圆</text>' +
+        '</svg>',
+      expectedText: 'fill="none"',
+    },
+    {
+      name: '6. Omitted-fill closed <path> covering text',
+      svg:
+        '<svg viewBox="0 0 400 140">' +
+        '<path d="M 40 30 H 200 V 100 H 40 Z" stroke="var(--rule)"/>' +
+        '<text x="120" y="66" text-anchor="middle">省略填充路径</text>' +
+        '</svg>',
+      expectedText: 'fill="none"',
+    },
+    {
+      name: '7. Low opacity="0.15" on bare-canvas <text>',
+      svg:
+        '<svg viewBox="0 0 400 120">' +
+        '<line x1="20" y1="80" x2="380" y2="80" style="stroke:var(--ink-2)"/>' +
+        '<text x="200" y="50" text-anchor="middle" opacity="0.15">极低透明字</text>' +
+        '</svg>',
+      expectedText: '极低透明字',
+    },
+    {
+      name: '8. Low fill-opacity="0.15" on <text> inside compliant container',
+      svg:
+        '<svg viewBox="0 0 400 140">' +
+        '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--paper);stroke:var(--rule)"/>' +
+        '<text x="120" y="66" text-anchor="middle" fill-opacity="0.15" style="fill:var(--ink)">低填充透明</text>' +
+        '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+        '</svg>',
+      expectedText: '低填充透明',
+    },
+    {
+      name: '9. Ancestor <g opacity="0.15"> + child <tspan fill-opacity="0.8">',
+      svg:
+        '<svg viewBox="0 0 400 120">' +
+        '<line x1="20" y1="80" x2="380" y2="80" style="stroke:var(--ink-2)"/>' +
+        '<g opacity="0.15"><text x="200" y="50" text-anchor="middle"><tspan fill-opacity="0.8">祖先透明</tspan></text></g>' +
+        '</svg>',
+      expectedText: '祖先透明',
+    },
+  ];
+
+  for (const tc of blindSpotCases) {
+    const r = validateSvgMarkup(tc.svg);
+    assert.equal(r.ok, false, `Expected blind-spot case to fail: ${tc.name}`);
+    assert.equal(r.gates.svg_highlight_contrast, false, `Expected svg_highlight_contrast=false for: ${tc.name}`);
+    assert.ok(r.metrics.highlightInkMismatches >= 1, `Expected highlightInkMismatches >= 1 for: ${tc.name}`);
+    assert.ok(
+      r.errors.some((e) => e.includes(tc.expectedText)),
+      `Expected actionable error mentioning ${tc.expectedText} for ${tc.name}, got: ${r.errors.join('; ')}`,
+    );
+  }
+
+  // Compliant counterparts must pass cleanly with zero false positives
+  const compliantSvg =
+    '<svg viewBox="0 0 480 160">' +
+    '<rect x="30" y="30" width="140" height="60" rx="8" fill="none" stroke="var(--rule)"/>' +
+    '<text x="100" y="66" text-anchor="middle" style="fill:var(--ink)">描边显式空</text>' +
+    '<g fill="none"><circle cx="240" cy="60" r="35" stroke="var(--rule)"/></g>' +
+    '<text x="240" y="65" text-anchor="middle" style="fill:var(--ink-2)">继承空填充</text>' +
+    '<line x1="170" y1="60" x2="205" y2="60" style="stroke:var(--ink-2)"/>' +
+    '<text x="240" y="135" text-anchor="middle" style="fill:var(--ink)">裸画布合规文字</text>' +
+    '</svg>';
+  const rOk = validateSvgMarkup(compliantSvg);
+  assert.equal(rOk.ok, true, `Expected compliant SVG to pass, got: ${rOk.errors.join('; ')}`);
+  assert.equal(rOk.gates.svg_highlight_contrast, true);
+  assert.equal(rOk.metrics.highlightInkMismatches, 0);
+});
+
+test('headless Chrome verifies dark-mode contrast guard fixes bare-canvas text and KaTeX sqrt foreignObject.vlm-fo without false path hits and restores losslessly', { skip: !CHROME }, async (t) => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-dark-katex-guard-'));
+  const chromeProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-chrome-katex-guard-'));
+  const topicDir = path.join(tmpHome, 'katex-topic');
+  fs.mkdirSync(path.join(topicDir, 'data', 'qa'), { recursive: true });
+  fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({
+    slug: 'katex-topic',
+    title: 'KaTeX 与裸画布暗色对比度',
+    scope: '裸画布文字与 KaTeX 根号公式双主题兜底回归测试',
+    learner: '测试学习者',
+    starters: ['公式和画布旁注在暗色下可读吗？'],
+  }));
+
+  const svgWithKatexAndBareText =
+    '<svg viewBox="0 0 720 260">' +
+    '<text id="t-bare-hardcoded" x="180" y="42" text-anchor="middle" font-size="16" fill="#111111">裸画布深灰字</text>' +
+    '<text id="t-bare-marker-ink" x="520" y="42" text-anchor="middle" font-size="16" style="fill:var(--marker-ink)">画布误用黄墨</text>' +
+    '<text id="t-bare-ok" x="360" y="236" text-anchor="middle" font-size="15" style="fill:var(--ink)">裸画布合规字</text>' +
+    '<rect id="r-marker" x="40" y="80" width="280" height="110" rx="10" style="fill:var(--marker);stroke:var(--r-causes);stroke-width:2"/>' +
+    '<text class="f-marker-sqrt" x="180" y="138" text-anchor="middle" font-size="18">$\\sqrt{x^2 + 1}$</text>' +
+    '<text class="f-bare-hardcoded" x="520" y="118" text-anchor="middle" font-size="18" fill="#111111">$\\sqrt{a^2 + b^2}$</text>' +
+    '<text class="f-bare-ok" x="520" y="176" text-anchor="middle" font-size="18">$E = mc^2$</text>' +
+    '<line x1="320" y1="135" x2="410" y2="135" stroke-width="2" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+
+  const qa = {
+    id: 'qa-katex-guard',
+    at: '2026-12-25T00:00:00Z',
+    q: '暗色模式下裸画布文字与 KaTeX 根号公式对比度是否达标？',
+    a: '',
+    blocks: [
+      { t: 'text', md: '验证暗色模式下裸画布文字与高亮容器内 KaTeX 根号公式的对比度兜底与浅色无损还原。' },
+      { t: 'view', kind: 'draw', title: '裸画布与 KaTeX 对比度测试', alt: '含裸画布文字与根号公式的示意图', svg: svgWithKatexAndBareText },
+    ],
+  };
+  fs.writeFileSync(path.join(topicDir, 'data', 'qa', 'qa-katex-guard.json'), JSON.stringify(qa, null, 2));
+
+  const port = await getFreePort();
+  const cdpPort = await getFreePort();
+  const base = `http://127.0.0.1:${port}`;
+  const srv = spawn(process.execPath, [path.join(HERE, 'serve.mjs'), 'run'], {
+    env: { ...process.env, VIBE_LEARNING_HOME: tmpHome, VIBE_LEARNING_PORT: String(port) },
+    stdio: 'ignore',
+  });
+  const chrome = spawn(CHROME, [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    `--remote-debugging-port=${cdpPort}`,
+    `--user-data-dir=${chromeProfile}`,
+    '--window-size=1280,820',
+    'about:blank',
+  ], { stdio: 'ignore' });
+
+  let ws = null;
+  t.after(async () => {
+    try { ws?.close(); } catch { /* ignore */ }
+    for (const proc of [chrome, srv]) {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        try { proc.kill('SIGTERM'); } catch { /* ignore */ }
+        await new Promise((resolve) => {
+          const timer = setTimeout(() => {
+            try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+            resolve();
+          }, 2000);
+          proc.once('exit', () => { clearTimeout(timer); resolve(); });
+        });
+      }
+    }
+    try { fs.rmSync(chromeProfile, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 }); } catch { /* ignore */ }
+    try { fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 }); } catch { /* ignore */ }
+  });
+
+  let ready = false;
+  for (let i = 0; i < 60; i++) {
+    try {
+      const r = await fetch(`${base}/__vl`);
+      if (r.ok) { ready = true; break; }
+    } catch { /* retry */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.ok(ready, 'serve.mjs did not become ready');
+
+  const cdp = await connectCdp(chrome, cdpPort);
+  ws = cdp.ws;
+  await cdp.send('Page.enable');
+
+  // 1. Load page in DARK mode
+  await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  await cdp.send('Page.navigate', { url: `${base}/katex-topic/` });
+  for (let i = 0; i < 60; i++) {
+    const done = await cdp.evalJs(`Boolean(document.querySelector('.dw > svg foreignObject.vlm-fo.f-marker-sqrt .katex'))`);
+    if (done) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+
+  const measure = async () => cdp.evalJs(`(() => {
+    const parseRgb = (s) => {
+      const m = /rgba?\\(\\s*([0-9.]+)\\s*,\\s*([0-9.]+)\\s*,\\s*([0-9.]+)/i.exec(s || '');
+      if (m) return { r: +m[1], g: +m[2], b: +m[3] };
+      const h = /^#([0-9a-f]{6})$/i.exec((s || '').trim());
+      return h ? { r: parseInt(h[1].slice(0, 2), 16), g: parseInt(h[1].slice(2, 4), 16), b: parseInt(h[1].slice(4, 6), 16) } : null;
+    };
+    const lum = (c) => {
+      const lin = (v) => { const s = v / 255; return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+      return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+    };
+    const cr = (c1, c2) => {
+      const l1 = lum(c1), l2 = lum(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const svg = document.querySelector('.dw > svg');
+    const sheetBg = parseRgb(getComputedStyle(document.documentElement).getPropertyValue('--sheet'));
+    const markerBg = parseRgb(getComputedStyle(svg.querySelector('[id$="r-marker"]')).fill);
+
+    const tHard = svg.querySelector('[id$="t-bare-hardcoded"]');
+    const tMarkInk = svg.querySelector('[id$="t-bare-marker-ink"]');
+    const tOk = svg.querySelector('[id$="t-bare-ok"]');
+
+    const foMarker = svg.querySelector('foreignObject.vlm-fo.f-marker-sqrt');
+    const boxMarker = foMarker.querySelector('.vlm-box');
+    const foBareHard = svg.querySelector('foreignObject.vlm-fo.f-bare-hardcoded');
+    const boxBareHard = foBareHard.querySelector('.vlm-box');
+    const foBareOk = svg.querySelector('foreignObject.vlm-fo.f-bare-ok');
+    const boxBareOk = foBareOk.querySelector('.vlm-box');
+
+    // Confirm KaTeX radical actually contains an internal <path> inside foreignObject
+    const katexInnerPathCount = foMarker.querySelectorAll('path').length;
+
+    return {
+      katexInnerPathCount,
+      tHardGuarded: tHard.getAttribute('data-vl-contrast-guard'),
+      tMarkInkGuarded: tMarkInk.getAttribute('data-vl-contrast-guard'),
+      tOkGuarded: tOk.hasAttribute('data-vl-contrast-guard'),
+      boxMarkerGuarded: boxMarker.getAttribute('data-vl-contrast-guard'),
+      boxBareHardGuarded: boxBareHard.getAttribute('data-vl-contrast-guard'),
+      boxBareOkGuarded: boxBareOk.hasAttribute('data-vl-contrast-guard'),
+      boxMarkerOrigColorAttr: boxMarker.getAttribute('data-vl-orig-color'),
+      boxMarkerInlineColor: boxMarker.style.color,
+      boxBareHardInlineColor: boxBareHard.style.color,
+      tHardCr: cr(parseRgb(getComputedStyle(tHard).fill), sheetBg),
+      tMarkInkCr: cr(parseRgb(getComputedStyle(tMarkInk).fill), sheetBg),
+      tOkCr: cr(parseRgb(getComputedStyle(tOk).fill), sheetBg),
+      boxMarkerCr: cr(parseRgb(getComputedStyle(boxMarker).color), markerBg),
+      boxBareHardCr: cr(parseRgb(getComputedStyle(boxBareHard).color), sheetBg),
+      boxBareOkCr: cr(parseRgb(getComputedStyle(boxBareOk).color), sheetBg),
+      guardCount: svg.querySelectorAll('[data-vl-contrast-guard]').length,
+      origColorAttrCount: svg.querySelectorAll('[data-vl-orig-color]').length,
+      origFillAttrCount: svg.querySelectorAll('[data-vl-orig-fill]').length,
+    };
+  })()`);
+
+  const darkRes = await measure();
+  assert.ok(darkRes.katexInnerPathCount >= 1, 'Expected KaTeX sqrt formula to contain internal <path> inside foreignObject');
+  assert.equal(darkRes.tHardGuarded, 'var(--ink)', 'Bare-canvas #111111 text must be guarded to var(--ink)');
+  assert.equal(darkRes.tMarkInkGuarded, 'var(--ink)', 'Bare-canvas var(--marker-ink) text must be guarded to var(--ink)');
+  assert.equal(darkRes.tOkGuarded, false, 'Compliant bare-canvas var(--ink) text must NOT be touched');
+  assert.equal(darkRes.boxMarkerGuarded, 'var(--marker-ink)', 'KaTeX sqrt inside --marker box must be guarded to var(--marker-ink)');
+  assert.equal(darkRes.boxBareHardGuarded, 'var(--ink)', 'Bare-canvas hardcoded #111111 KaTeX sqrt must be guarded to var(--ink)');
+  assert.equal(darkRes.boxBareOkGuarded, false, 'Compliant bare-canvas KaTeX formula must NOT be touched');
+  assert.ok(darkRes.tHardCr >= 4.5, `Dark bare #111111 CR ${darkRes.tHardCr.toFixed(2)} < 4.5`);
+  assert.ok(darkRes.tMarkInkCr >= 4.5, `Dark bare --marker-ink CR ${darkRes.tMarkInkCr.toFixed(2)} < 4.5`);
+  assert.ok(darkRes.tOkCr >= 4.5, `Dark bare --ink CR ${darkRes.tOkCr.toFixed(2)} < 4.5`);
+  assert.ok(darkRes.boxMarkerCr >= 4.5, `Dark KaTeX on --marker CR ${darkRes.boxMarkerCr.toFixed(2)} < 4.5`);
+  assert.ok(darkRes.boxBareHardCr >= 4.5, `Dark bare #111111 KaTeX CR ${darkRes.boxBareHardCr.toFixed(2)} < 4.5`);
+  assert.ok(darkRes.boxBareOkCr >= 4.5, `Dark compliant KaTeX CR ${darkRes.boxBareOkCr.toFixed(2)} < 4.5`);
+
+  // 2. Switch dynamically to LIGHT mode -> verify lossless restoration of both fill and color
+  await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+  await new Promise((r) => setTimeout(r, 150));
+  const lightRes = await measure();
+  assert.equal(lightRes.guardCount, 0, 'Light switch must remove all data-vl-contrast-guard attributes');
+  assert.equal(lightRes.origColorAttrCount, 0, 'Light switch must clean up all data-vl-orig-color attributes');
+  assert.equal(lightRes.origFillAttrCount, 0, 'Light switch must clean up all data-vl-orig-fill attributes');
+  assert.equal(lightRes.boxMarkerInlineColor, 'inherit', 'KaTeX .vlm-box inside --marker must restore original inline color');
+  assert.equal(lightRes.boxBareHardInlineColor, 'rgb(17, 17, 17)', 'Bare hardcoded KaTeX .vlm-box must restore original #111111 color');
+  assert.ok(lightRes.tHardCr >= 4.5, `Light restored #111111 text CR ${lightRes.tHardCr.toFixed(2)} < 4.5`);
+  assert.ok(lightRes.boxBareHardCr >= 4.5, `Light restored #111111 KaTeX CR ${lightRes.boxBareHardCr.toFixed(2)} < 4.5`);
+
+  // 3. Switch back to DARK mode -> verify guards re-engage cleanly
+  await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  await new Promise((r) => setTimeout(r, 150));
+  const darkRes2 = await measure();
+  assert.equal(darkRes2.tHardGuarded, 'var(--ink)');
+  assert.equal(darkRes2.tMarkInkGuarded, 'var(--ink)');
+  assert.equal(darkRes2.boxMarkerGuarded, 'var(--marker-ink)');
+  assert.equal(darkRes2.boxBareHardGuarded, 'var(--ink)');
+  assert.equal(darkRes2.tOkGuarded, false);
+  assert.equal(darkRes2.boxBareOkGuarded, false);
+  assert.ok(darkRes2.tHardCr >= 4.5 && darkRes2.tMarkInkCr >= 4.5 && darkRes2.boxMarkerCr >= 4.5 && darkRes2.boxBareHardCr >= 4.5);
+});

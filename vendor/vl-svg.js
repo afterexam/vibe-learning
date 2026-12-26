@@ -1228,13 +1228,23 @@
     for (const svg of svgs) {
       if (!svg || !svg.querySelectorAll) continue;
       svg.querySelectorAll('[data-vl-contrast-guard]').forEach((el) => {
-        const orig = el.getAttribute('data-vl-orig-fill');
-        const prio = el.getAttribute('data-vl-orig-fill-prio') || '';
-        if (orig) el.style.setProperty('fill', orig, prio);
-        else el.style.removeProperty('fill');
+        if (el.hasAttribute('data-vl-orig-color')) {
+          const origColor = el.getAttribute('data-vl-orig-color');
+          const colorPrio = el.getAttribute('data-vl-orig-color-prio') || '';
+          if (origColor) el.style.setProperty('color', origColor, colorPrio);
+          else el.style.removeProperty('color');
+          el.removeAttribute('data-vl-orig-color');
+          el.removeAttribute('data-vl-orig-color-prio');
+        }
+        if (el.hasAttribute('data-vl-orig-fill')) {
+          const origFill = el.getAttribute('data-vl-orig-fill');
+          const fillPrio = el.getAttribute('data-vl-orig-fill-prio') || '';
+          if (origFill) el.style.setProperty('fill', origFill, fillPrio);
+          else el.style.removeProperty('fill');
+          el.removeAttribute('data-vl-orig-fill');
+          el.removeAttribute('data-vl-orig-fill-prio');
+        }
         el.removeAttribute('data-vl-contrast-guard');
-        el.removeAttribute('data-vl-orig-fill');
-        el.removeAttribute('data-vl-orig-fill-prio');
         restored++;
       });
     }
@@ -1310,7 +1320,7 @@
 
       const shapes = [];
       svg.querySelectorAll('rect, circle, ellipse, polygon, path').forEach((sh) => {
-        if (sh.closest('defs, marker, clipPath, mask, .st-off')) return;
+        if (sh.closest('defs, marker, clipPath, mask, foreignObject, .st-off')) return;
         const cs = getComputedStyle(sh);
         if (cs.display === 'none' || cs.visibility === 'hidden') return;
         const rawFill = cs.fill;
@@ -1333,11 +1343,9 @@
         shapes.push({ el: sh, tag: sh.tagName.toLowerCase(), rect, colors, effAlpha });
       });
 
-      if (!shapes.length) continue;
-
       const textTargets = [];
       svg.querySelectorAll('text, tspan').forEach((el) => {
-        if (el.closest('defs, marker, clipPath, mask, title, desc, .st-off')) return;
+        if (el.closest('defs, marker, clipPath, mask, title, desc, foreignObject, .st-off')) return;
         if (!el.textContent || !el.textContent.trim()) return;
         const tag = el.tagName.toLowerCase();
         if (tag === 'text' && el.querySelector('tspan')) {
@@ -1349,18 +1357,37 @@
         }
         const cs = getComputedStyle(el);
         if (cs.display === 'none' || cs.visibility === 'hidden' || cs.fill === 'none') return;
+        const effOp = effectiveElementOpacity(el, svg);
+        const fillOp = parseFloat(cs.fillOpacity);
+        const effAlpha = effOp * (Number.isFinite(fillOp) ? Math.min(1, Math.max(0, fillOp)) : 1);
+        if (effAlpha <= 0) return;
         const rect = el.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) return;
         const fg = parseCssRgba(cs.fill);
         if (!fg || fg.a <= 0) return;
-        textTargets.push({ el, rect, fg });
+        textTargets.push({ el, rect, fg, effAlpha, prop: 'fill' });
+      });
+
+      svg.querySelectorAll('foreignObject.vlm-fo .vlm-box').forEach((el) => {
+        if (el.closest('defs, marker, clipPath, mask, title, desc, .st-off')) return;
+        if (!el.textContent || !el.textContent.trim()) return;
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return;
+        const effOp = effectiveElementOpacity(el, svg);
+        if (effOp <= 0) return;
+        const vlm = el.querySelector('.vlm');
+        let rect = vlm ? vlm.getBoundingClientRect() : el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const fg = parseCssRgba(cs.color);
+        if (!fg || fg.a <= 0) return;
+        textTargets.push({ el, rect, fg, effAlpha: effOp, prop: 'color' });
       });
 
       for (const t of textTargets) {
         const cx = t.rect.left + t.rect.width / 2;
         const cy = t.rect.top + t.rect.height / 2;
         let bgCandidates = [sheetRgb];
-        let hitCount = 0;
 
         for (let i = 0; i < shapes.length; i++) {
           const sh = shapes[i];
@@ -1374,7 +1401,6 @@
             const ny = (cy - (r.top + ry)) / ry;
             if (nx * nx + ny * ny > 1.05) continue;
           }
-          hitCount++;
           const next = [];
           for (const bg of bgCandidates) {
             for (const c of sh.colors) {
@@ -1385,40 +1411,48 @@
           bgCandidates = next.length > 8 ? [next[0], next[next.length - 1]] : next;
         }
 
-        if (!hitCount) continue;
-
-        const worstCr = (fgColor) => {
+        const worstCr = (fgColor, alphaMult) => {
           let m = Infinity;
           for (const bg of bgCandidates) {
-            const effFg = fgColor.a < 1 ? compositeRgbaOver(fgColor, fgColor.a, bg) : fgColor;
+            const a = Math.min(1, Math.max(0, fgColor.a * alphaMult));
+            const effFg = a < 1 ? compositeRgbaOver(fgColor, a, bg) : fgColor;
             const cr = wcagContrast(effFg, bg);
             if (cr < m) m = cr;
           }
           return m;
         };
 
-        const curCr = worstCr(t.fg);
+        const curCr = worstCr(t.fg, t.effAlpha);
         if (curCr >= 4.5) continue;
 
-        const markerCr = worstCr(markerInkRgb);
-        const inkCr = worstCr(inkRgb);
+        const markerCr = worstCr(markerInkRgb, t.effAlpha);
+        const inkCr = worstCr(inkRgb, t.effAlpha);
         const chosenToken = markerCr >= inkCr ? 'var(--marker-ink)' : 'var(--ink)';
         const bestCr = Math.max(markerCr, inkCr);
         if (bestCr > curCr + 0.1) {
-          writes.push({ el: t.el, token: chosenToken });
+          writes.push({ el: t.el, prop: t.prop, token: chosenToken });
         }
       }
     }
 
-    // 2. 纯写阶段：记录原始 inline fill 并应用高对比度令牌
+    // 2. 纯写阶段：记录原始 inline fill / color 并应用高对比度令牌
     for (let i = 0; i < writes.length; i++) {
-      const { el, token } = writes[i];
-      if (!el.hasAttribute('data-vl-contrast-guard')) {
-        el.setAttribute('data-vl-orig-fill', el.style.getPropertyValue('fill') || '');
-        el.setAttribute('data-vl-orig-fill-prio', el.style.getPropertyPriority('fill') || '');
+      const { el, prop, token } = writes[i];
+      if (prop === 'color') {
+        if (!el.hasAttribute('data-vl-contrast-guard')) {
+          el.setAttribute('data-vl-orig-color', el.style.getPropertyValue('color') || '');
+          el.setAttribute('data-vl-orig-color-prio', el.style.getPropertyPriority('color') || '');
+        }
+        el.setAttribute('data-vl-contrast-guard', token);
+        el.style.setProperty('color', token);
+      } else {
+        if (!el.hasAttribute('data-vl-contrast-guard')) {
+          el.setAttribute('data-vl-orig-fill', el.style.getPropertyValue('fill') || '');
+          el.setAttribute('data-vl-orig-fill-prio', el.style.getPropertyPriority('fill') || '');
+        }
+        el.setAttribute('data-vl-contrast-guard', token);
+        el.style.setProperty('fill', token);
       }
-      el.setAttribute('data-vl-contrast-guard', token);
-      el.style.setProperty('fill', token);
     }
     return writes.length;
   }
