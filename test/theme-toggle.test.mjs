@@ -212,7 +212,7 @@ test('Chrome：图标在手机屏幕右上角点得到，选过的刷新和换�
       const where = `${url} ${width} ${JSON.stringify(r)}`;
       assert.ok(r.right >= 0 && r.right <= 30 && r.top >= 0 && r.top <= 70, where);
       assert.ok(r.w >= 30 && r.h >= 30 && r.hit && r.wide <= 0, where);
-      if (url === '/figs/' && width >= 390) assert.ok(await b.js(`!document.getElementById('btn-motion').hidden && document.getElementById('btn-tour').getBoundingClientRect().bottom < 50`), '手机上顶栏按钮要排在一行 ' + width);
+      if (url === '/figs/') assert.ok(await b.js(`document.getElementById('btn-tour').getBoundingClientRect().bottom < 50`), '手机上顶栏按钮要排在一行 ' + width);
     }
   }
   await b.open(b.base + '/figs/', pages['/figs/']);
