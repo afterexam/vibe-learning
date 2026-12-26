@@ -421,7 +421,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .sq { display: grid; grid-template-columns: minmax(0, var(--lw, 1fr)) minmax(0, 1fr); column-gap: 20px; }
 .sq-lanes { position: relative; display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); }
 .sq-head { text-align: center; padding-bottom: 4px; }
-.sq-head span { display: inline-block; max-width: calc(100% - 4px); font-size: 12.5px; font-weight: 600; line-height: 1.35; padding: 3px 9px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); overflow-wrap: anywhere; }
+.sq-head > div > span { display: inline-block; max-width: calc(100% - 4px); font-size: 12.5px; font-weight: 600; line-height: 1.35; padding: 3px 9px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); overflow-wrap: anywhere; }
 .sq-cell { min-height: 48px; }
 .sq-life { position: absolute; top: 0; bottom: 0; border-left: 1.5px dashed var(--rule); }
 .sq-arr { position: absolute; top: 24px; height: 0; border-top: 2px solid var(--accent); }
@@ -907,14 +907,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const steps = objArr(v.steps, 10);
       const actors = arr(v.actors).filter((a) => isObj(a) && a.id).slice(0, 5);
       if (!actors.length) {
-        return '<ol class="fl">' + steps.map((s, i) => '<li><span class="fn">' + (i + 1) + '</span><div><b>' + esc(s.title) + '</b><div class="md">' + md(s.body || '') + '</div></div></li>').join('') + '</ol>';
+        return '<ol class="fl">' + steps.map((s, i) => '<li><span class="fn">' + (i + 1) + '</span><div><b>' + mathText(s.title) + '</b><div class="md">' + md(s.body || '') + '</div></div></li>').join('') + '</ol>';
       }
       // 时序图：每个角色一条竖线，每一步画一条从谁到谁的箭头，旁边写这一步在干什么
       const n = actors.length;
       const col = (id) => actors.findIndex((a) => a.id === id);
       const mid = (i) => ((i + 0.5) / n) * 100;
       const lives = actors.map((_, i) => '<span class="sq-life" style="left:' + pct(mid(i)) + '"></span>').join('');
-      let h = '<div class="sq" style="--n:' + n + ';--lw:' + Math.max(0.8, n * 0.3).toFixed(1) + 'fr"><div class="sq-lanes sq-head">' + actors.map((a) => '<div><span>' + esc(a.name || a.id) + '</span></div>').join('') + '</div><div class="sq-gap"></div>';
+      let h = '<div class="sq" style="--n:' + n + ';--lw:' + Math.max(0.8, n * 0.3).toFixed(1) + 'fr"><div class="sq-lanes sq-head">' + actors.map((a) => '<div><span>' + mathText(a.name || a.id) + '</span></div>').join('') + '</div><div class="sq-gap"></div>';
       steps.forEach((s, k) => {
         const a = col(s.from);
         const b = col(s.to);
@@ -927,7 +927,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         } else if (at >= 0 || a >= 0) {
           g = '<span class="sq-num at" style="left:' + pct(mid(at >= 0 ? at : a)) + '">' + (k + 1) + '</span>';
         }
-        h += '<div class="sq-lanes sq-cell">' + lives + g + '</div><div class="sq-txt"><b><i>' + (k + 1) + '</i>' + esc(s.title) + '</b>' + (s.body ? '<div class="md">' + md(s.body) + '</div>' : '') + '</div>';
+        h += '<div class="sq-lanes sq-cell">' + lives + g + '</div><div class="sq-txt"><b><i>' + (k + 1) + '</i>' + mathText(s.title) + '</b>' + (s.body ? '<div class="md">' + md(s.body) + '</div>' : '') + '</div>';
       });
       return h + '</div>';
     },

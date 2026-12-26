@@ -599,8 +599,39 @@ export function countTextWords(rawText) {
   return latinWords + Math.ceil(cjk / 2);
 }
 
-// 统计一段 SVG <text> 的「字」数：CJK 字符逐字计，拉丁词/数字串按词计，标点（含全角标点）不计
+// 统计一段 SVG <text> 的「字」数：CJK 字符逐字计，拉丁词/数字串按词计，标点（含全角标点）不计；
+// 对 $...$ 等 LaTeX 数学片段剥离宏命令与环境包裹后再按实际视觉信息量计字。
 const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/g;
+
+function countPlainTextUnits(text) {
+  if (!text) return 0;
+  const cjk = (text.match(CJK_CHAR_RE) || []).length;
+  const rest = text.replace(CJK_CHAR_RE, ' ');
+  const latin = rest.split(/[^\p{L}\p{N}_+#'’.-]+/u).filter((t) => /[\p{L}\p{N}]/u.test(t)).length;
+  return cjk + latin;
+}
+
+function countMathTextUnits(tex) {
+  if (!String(tex ?? '').trim()) return 0;
+  const stripped = String(tex)
+    .replace(/\\(?:begin|end)\s*\{[^}]*\}/g, ' ')
+    .replace(/\\[A-Za-z]+/g, ' ')
+    .replace(/\\[^A-Za-z]/g, ' ');
+  const cjk = (stripped.match(CJK_CHAR_RE) || []).length;
+  const rest = stripped.replace(CJK_CHAR_RE, ' ');
+  const tokens = rest.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  let multiWords = 0;
+  let shortTokens = 0;
+  for (const t of tokens) {
+    if (t.length === 1 || /^\p{N}+$/u.test(t)) {
+      shortTokens++;
+    } else {
+      multiWords++;
+    }
+  }
+  return Math.max(1, cjk + multiWords + Math.ceil(shortTokens / 2));
+}
+
 export function countTextUnits(rawText) {
   const plain = String(rawText ?? '')
     .replace(/<[^>]+>/g, ' ')
@@ -608,10 +639,12 @@ export function countTextUnits(rawText) {
     .replace(/\s+/g, ' ')
     .trim();
   if (!plain) return 0;
-  const cjk = (plain.match(CJK_CHAR_RE) || []).length;
-  const rest = plain.replace(CJK_CHAR_RE, ' ');
-  const latin = rest.split(/[^\p{L}\p{N}_+#'’.-]+/u).filter((t) => /[\p{L}\p{N}]/u.test(t)).length;
-  return cjk + latin;
+  const tokens = scanMath(plain, { preserveCode: false });
+  let total = 0;
+  for (const tok of tokens) {
+    total += tok.type === 'math' ? countMathTextUnits(tok.tex) : countPlainTextUnits(tok.raw);
+  }
+  return total;
 }
 
 // 解析 viewBox="minX minY width height"
