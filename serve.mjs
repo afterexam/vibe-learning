@@ -3822,11 +3822,21 @@ async function customSubmit(req, res, dir) {
     report('自定义 API 交回的回答格式不对：' + msg.replace(/（[^）]*）/, '').slice(0, 80), { level: 'warning', tags: subTags('format'), extra: { slug: path.basename(dir), node_id: qa.id, check_error: msg, submitted_as: Array.isArray(body?.blocks) ? 'blocks' : 'text', output_chars: text.length, output_head: head(text), output_tail: tail(text, 800) }, fingerprint: ['custom-submit-format', msg.replace(/\d+/g, 'N').replace(/（[^）]*）/, '').slice(0, 40)] });
     return json(res, 422, { error: 'format', message: msg, errors: r.errors, gates: r.gates });
   }
-  // 和后台答完时一样存：原文放 raw，学习页用自己的解析换成 blocks（提问的页面自己也会马上存一份 blocks）
-  const raw = r.repaired ? r.objs.map((o) => JSON.stringify(o)).join('\n') : text;
+  // 无论是否经过 repairJson 修复，统一把通过校验的 r.objs 规范化为单行 JSONL 落盘并回传，
+  // 避免第三方模型输出的多行美化 JSON 或含裸换行的 SVG 在前端解析时被静默丢图或降级覆盖。
+  const raw = r.objs.map((o) => JSON.stringify(o)).join('\n');
   writeJson(path.join(dir, 'data', 'qa', qa.id + '.json'), { ...qa, raw });
   console.log(new Date().toISOString(), '自定义 API 答完，已存', path.basename(dir), qa.id, raw.length + ' 字');
-  return json(res, 200, { ok: true, id: qa.id, objects: r.objs.length, gates: r.gates });
+  return json(res, 200, {
+    ok: true,
+    id: qa.id,
+    objects: r.objs.length,
+    gates: r.gates,
+    text: raw,
+    raw,
+    blocks: r.objs,
+    repaired: !!r.repaired,
+  });
 }
 
 // ---------- 本机的 AI ----------
