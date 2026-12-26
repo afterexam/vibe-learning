@@ -17,9 +17,27 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  test:
+  # 每一份占一台机器，同时跑。--test-shard 由 node 按文件名顺序轮流分，每个测试文件恰好在一份里
+  part:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: tests 1/5, run: npm test -- --test-shard=1/5 }
+          - { name: tests 2/5, run: npm test -- --test-shard=2/5 }
+          - { name: tests 3/5, run: npm test -- --test-shard=3/5 }
+          - { name: tests 4/5, run: npm test -- --test-shard=4/5 }
+          - { name: tests 5/5, run: npm test -- --test-shard=5/5 }
+          - name: syntax and layout
+            run: |
+              bash scripts/check-syntax.sh
+              node check.mjs test/fixtures/ci-sample
+              VL_CHECK_SKIP_SVG_AUTOFIT=1 node check.mjs test/fixtures/ci-sample
+          - name: eval dry-run
+            run: node eval/visual-eval.mjs --dry-run --limit 2 --out eval-out
     env:
       CHROME: /usr/bin/google-chrome
     steps:
@@ -57,29 +75,27 @@ jobs:
           fi
           "$CHROME" --version
 
-      - name: Syntax check (JS, Bash, JSON, PowerShell)
-        run: bash scripts/check-syntax.sh
-
-      # npm test（node --test）会并行跑 test-home-index.mjs、test-incremental-sync.mjs 和 test/*.test.mjs
-      - name: Tests (npm test)
-        run: npm test
-
-      - name: Live visual eval pipeline (dry-run, mock model)
-        run: node eval/visual-eval.mjs --dry-run --limit 2 --out eval-out
-
-      - name: Layout check (check.mjs, 4 window sizes)
-        run: node check.mjs test/fixtures/ci-sample
-
-      - name: Raw SVG bounds check (check.mjs, VL_CHECK_SKIP_SVG_AUTOFIT=1)
-        env:
-          VL_CHECK_SKIP_SVG_AUTOFIT: '1'
-        run: node check.mjs test/fixtures/ci-sample
+      - name: ${{ matrix.name }}
+        run: ${{ matrix.run }}
 
       - name: Upload dry-run output
-        if: always()
+        if: always() && matrix.name == 'eval dry-run'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-dry-run
           path: eval-out/
           retention-days: 7
           if-no-files-found: ignore
+
+  # 总结果。stitch-auto-merge.yml 只认 `test` 这个名字，所以上面每一份都要在 needs 里：
+  # 有一份没成功，这里就是失败，不能是跳过。整次运行被取消时它也跟着取消，和以前一样
+  test:
+    needs: [part]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: All parts passed
+        run: |
+          echo "part: ${{ needs.part.result }}"
+          [ "${{ needs.part.result }}" = success ]
