@@ -4790,10 +4790,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function connectLocal() {
     if (!/^https?:$/.test(location.protocol)) return Promise.resolve(null);
     return fetch('api/rev', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((first) => (first && first.docs ? makeService(first) : null), () => null);
+      .then((r) => (r.ok ? r.json().then((first) => ({ first, etag: r.headers.get('etag') || '' })) : null))
+      .then((res) => (res && res.first && res.first.docs ? makeService(res.first, res.etag) : null), () => null);
   }
-  function makeService(first) {
+  function makeService(first, initialEtag) {
     S.modes = Array.isArray(first.modes) && first.modes.length ? first.modes : ['deep'];
     const q = encodeURIComponent;
     const fail = (code, extra) => Object.assign(new Error(code), { code }, extra);
@@ -4908,6 +4908,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     let polling = false;
     let pollAgain = false;
+    let lastRevEtag = initialEtag || '';
     async function poll() {
       if (polling) { pollAgain = true; return; }
       polling = true;
@@ -4919,7 +4920,19 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         const offs = [];
         for (const [id, b] of liveBuf) if (!exSet.has(id)) offs.push(id + ':' + b.text.length + ':' + b.reset);
         if (offs.length) qs.push('liveOffsets=' + q(offs.join(',')));
-        const r = await call(qs.length ? 'api/rev?' + qs.join('&') : 'api/rev');
+        const url = qs.length ? 'api/rev?' + qs.join('&') : 'api/rev';
+        const headers = (!ex.length && !liveBuf.size && !S.lives.length && lastRevEtag)
+          ? { 'If-None-Match': lastRevEtag }
+          : {};
+        const resp = await fetch(url, { cache: 'no-store', headers });
+        const etag = resp.headers.get('etag');
+        if (resp.status === 304) {
+          if (etag) lastRevEtag = etag;
+          for (const s of subs) if (sigOf(s) !== s.sig) fire(s);
+          return;
+        }
+        if (!resp.ok) throw fail('unavailable');
+        const r = await resp.json();
         revs = r.docs || {};
         const rawLv = Array.isArray(r.lives) ? r.lives : r.live ? [r.live] : [];
         const seenLive = new Set();
@@ -4954,6 +4967,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         if (Array.isArray(r.modes) && r.modes.length) { S.modes = r.modes; renderAskModes(); }
         if (r.page !== page) { page = r.page; pageChanged(); }
         if (r.topic !== topicRev) { topicRev = r.topic; topicChanged(); }
+        lastRevEtag = etag || '';
         for (const s of subs) if (sigOf(s) !== s.sig) fire(s);
       } catch { /* 服务暂时连不上，下一轮再试 */ } finally {
         polling = false;

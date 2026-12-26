@@ -111,8 +111,8 @@ async function startServer(t, { extraEnv = {} } = {}) {
   }
   assert.equal(ready, true, 'serve.mjs did not become ready in time');
 
-  async function req(method, urlPath, body) {
-    const headers = {};
+  async function req(method, urlPath, body, extraHeaders = {}) {
+    const headers = { ...extraHeaders };
     if (method !== 'GET') headers.Origin = base;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     const res = await fetch(`${base}${urlPath}`, {
@@ -123,7 +123,7 @@ async function startServer(t, { extraEnv = {} } = {}) {
     const text = await res.text();
     let json = null;
     try { json = JSON.parse(text); } catch { /* ignore */ }
-    return { status: res.status, text, json };
+    return { status: res.status, text, json, headers: res.headers };
   }
 
   return { tmp, vlHome, base, req };
@@ -395,4 +395,397 @@ test('300 files + 300 QAs with 10 concurrent revAsync calls stays non-blocking a
   assert.equal(Object.keys(results[0].docs).length, 300);
   assert.equal(qaScans, 1, `Expected 1 coalesced scan for 10 concurrent calls, got ${qaScans}`);
   assert.ok(ticksDuringScan >= 1, `Expected event loop to remain responsive (timer ticks during scan >= 1, got ${ticksDuringScan})`);
+});
+
+test('100 QA + 100 files idle polling at 2000ms intervals hits REV_CACHE with <= 10 fs calls per poll', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-rev-idle-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const dir = seedTopic(tmp, 'idle-100', { filesCount: 100, qaCount: 100 });
+  const qaDir = path.join(dir, 'data', 'qa');
+  invalidateRevCache(dir);
+
+  // Cold warm-up
+  const first = await revAsync(dir);
+  assert.equal(Object.keys(first.docs).length, 100);
+  assert.ok(first.files.startsWith('100:'));
+
+  const tracked = ['stat', 'readdir', 'realpath', 'readFile'];
+  const orig = {};
+  let totalCalls = 0;
+  let qaReaddirs = 0;
+  for (const name of tracked) {
+    orig[name] = fsp[name];
+    fsp[name] = function (p, ...args) {
+      totalCalls++;
+      if (name === 'readdir' && path.resolve(String(p)) === path.resolve(qaDir)) qaReaddirs++;
+      return orig[name].call(this, p, ...args);
+    };
+  }
+
+  try {
+    const perPollCalls = [];
+    for (let i = 0; i < 5; i++) {
+      await sleep(2000);
+      totalCalls = 0;
+      const r = await revAsync(dir);
+      assert.equal(Object.keys(r.docs).length, 100);
+      assert.equal(qaReaddirs, 0, `Poll ${i + 1} unexpectedly rescanned data/qa`);
+      perPollCalls.push(totalCalls);
+    }
+    const avgCalls = perPollCalls.reduce((a, b) => a + b, 0) / perPollCalls.length;
+    assert.ok(avgCalls <= 10, `Expected avg <= 10 fs calls per 2000ms idle poll, got ${avgCalls.toFixed(2)} (${JSON.stringify(perPollCalls)})`);
+    assert.ok(Math.min(...perPollCalls) <= 4, `Expected O(1) fingerprint hit <= 4 fs calls, got ${JSON.stringify(perPollCalls)}`);
+  } finally {
+    for (const name of tracked) fsp[name] = orig[name];
+  }
+});
+
+test('HTTP GET /:slug/api/rev supports ETag/304 negotiation, immediate external dir detection, fallback nested file verify, and live bypass', async (t) => {
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-rev-etag-bin-'));
+  t.after(() => fs.rmSync(binDir, { recursive: true, force: true }));
+
+  const mockClaude = path.join(binDir, 'claude');
+  fs.writeFileSync(mockClaude, `#!${process.execPath}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const emit = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+const delta = (t) => emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: t } } });
+(async () => {
+  const p1 = JSON.stringify({ t: 'text', md: 'etag-live-bypass' }) + '\\n';
+  delta(p1);
+  await sleep(1200);
+  emit({ type: 'result', subtype: 'success', is_error: false, result: p1 });
+})();
+`, { mode: 0o755 });
+
+  const h = await startServer(t, {
+    extraEnv: {
+      VIBE_LEARNING_REV_VERIFY_MS: '350',
+      VIBE_LEARNING_AGENT: 'claude',
+      PATH: `${binDir}:${process.env.PATH || ''}`,
+    },
+  });
+  const dir = seedTopic(h.vlHome, 'etag-topic', { filesCount: 3, qaCount: 2 });
+  const nestedDir = path.join(dir, 'files', 'nested');
+  const nestedFile = path.join(nestedDir, 'note.md');
+  fs.mkdirSync(nestedDir, { recursive: true });
+  fs.writeFileSync(nestedFile, '# initial\n', 'utf8');
+
+  // 1. Initial GET without If-None-Match -> 200 with ETag & Cache-Control: no-cache
+  const r0 = await h.req('GET', '/etag-topic/api/rev');
+  assert.equal(r0.status, 200);
+  const etag0 = r0.headers.get('etag');
+  assert.ok(etag0 && etag0.startsWith('"'), `Expected strong ETag, got ${etag0}`);
+  assert.equal(r0.headers.get('cache-control'), 'no-cache');
+  assert.equal(Object.keys(r0.json.docs).length, 2);
+
+  // 2. Idle poll with matching If-None-Match -> 304 Not Modified with 0-byte body
+  const r304 = await h.req('GET', '/etag-topic/api/rev', undefined, { 'If-None-Match': etag0 });
+  assert.equal(r304.status, 304);
+  assert.equal(r304.text, '');
+  assert.equal(r304.headers.get('etag'), etag0);
+  assert.equal(r304.headers.get('cache-control'), 'no-cache');
+
+  // 3. Backward compatibility: omitting If-None-Match still returns 200 + full JSON
+  const r200Again = await h.req('GET', '/etag-topic/api/rev');
+  assert.equal(r200Again.status, 200);
+  assert.equal(r200Again.headers.get('etag'), etag0);
+  assert.equal(Object.keys(r200Again.json.docs).length, 2);
+
+  // 4. Server write (POST add) -> immediately returns 200 with new ETag
+  const addRes = await h.req('POST', '/etag-topic/api/add?col=qa', {
+    q: 'Write invalidation',
+    blocks: [{ t: 'text', md: 'ok' }],
+  });
+  assert.equal(addRes.status, 200);
+  const rAfterAdd = await h.req('GET', '/etag-topic/api/rev', undefined, { 'If-None-Match': etag0 });
+  assert.equal(rAfterAdd.status, 200);
+  const etag1 = rAfterAdd.headers.get('etag');
+  assert.ok(etag1 && etag1 !== etag0);
+  assert.ok(`qa/${addRes.json.id}` in rAfterAdd.json.docs);
+
+  // 5. External create & delete in data/qa/ -> immediately detected via dir mtime without waiting for fallback verify
+  await sleep(25);
+  const extQa = path.join(dir, 'data', 'qa', 'q-external.json');
+  writeJson(extQa, { id: 'q-external', at: '2026-01-03T00:00:00Z', q: 'ext', blocks: [] });
+  const rExtAdd = await h.req('GET', '/etag-topic/api/rev', undefined, { 'If-None-Match': etag1 });
+  assert.equal(rExtAdd.status, 200);
+  const etag2 = rExtAdd.headers.get('etag');
+  assert.ok(etag2 && etag2 !== etag1);
+  assert.ok('qa/q-external' in rExtAdd.json.docs);
+
+  await sleep(25);
+  fs.unlinkSync(extQa);
+  const rExtDel = await h.req('GET', '/etag-topic/api/rev', undefined, { 'If-None-Match': etag2 });
+  assert.equal(rExtDel.status, 200);
+  const etag3 = rExtDel.headers.get('etag');
+  assert.ok(etag3 && etag3 !== etag2);
+  assert.equal('qa/q-external' in rExtDel.json.docs, false);
+
+  // 6. External topic.json edit -> immediately detected via topic.json mtime/size
+  await sleep(25);
+  writeJson(path.join(dir, 'topic.json'), {
+    schema: 2,
+    slug: 'etag-topic',
+    title: 'Topic Updated Externally',
+    learner: 'tester',
+    scope: 'rev async test',
+    brief: 'brief',
+    starters: ['q1'],
+  });
+  const rTopicEdit = await h.req('GET', '/etag-topic/api/rev', undefined, { 'If-None-Match': etag3 });
+  assert.equal(rTopicEdit.status, 200);
+  const etag4 = rTopicEdit.headers.get('etag');
+  assert.ok(etag4 && etag4 !== etag3);
+  assert.ok(rTopicEdit.json.topic > rExtDel.json.topic);
+
+  // 7. External in-place overwrite of nested files/sub/note.md -> detected after fallback verify window
+  await sleep(25);
+  const filesBefore = rTopicEdit.json.files;
+  fs.writeFileSync(nestedFile, '# updated in place\n', 'utf8');
+  await sleep(400);
+  const rNested = await h.req('GET', '/etag-topic/api/rev', undefined, { 'If-None-Match': etag4 });
+  assert.equal(rNested.status, 200);
+  const etag5 = rNested.headers.get('etag');
+  assert.ok(etag5 && etag5 !== etag4);
+  assert.notEqual(rNested.json.files, filesBefore, 'Expected fallback full verify to pick up nested file overwrite');
+
+  // 8. Active live stream bypasses 304 even when client sends matching idle ETag
+  const askPromise = fetch(`${h.base}/etag-topic/api/ask`, {
+    method: 'POST',
+    headers: { Origin: h.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      qa: { id: 'live-etag-1', q: 'Bypass 304?' },
+      turns: [{ role: 'user', content: 'Bypass 304?' }],
+    }),
+  });
+  let liveResp = null;
+  for (let i = 0; i < 30; i++) {
+    const r = await h.req('GET', '/etag-topic/api/rev', undefined, { 'If-None-Match': etag5 });
+    if (r.status === 200 && r.json?.live?.id === 'live-etag-1') {
+      liveResp = r;
+      break;
+    }
+    await sleep(50);
+  }
+  assert.ok(liveResp, 'Expected active live stream to bypass 304 even with matching If-None-Match');
+  assert.equal(liveResp.headers.get('etag'), null, 'Live response should not emit idle ETag');
+  assert.equal(liveResp.headers.get('cache-control'), 'no-store');
+  const askRes = await askPromise;
+  await askRes.text();
+});
+
+function loadTemplateServiceHarness(fetchImpl) {
+  const html = fs.readFileSync(path.join(REPO, 'template.html'), 'utf8');
+  const startMarker = '// ---------- 本机服务 ----------';
+  const endMarker = '// Claude Code 重新生成了学习页：';
+  const start = html.indexOf(startMarker);
+  const end = html.indexOf(endMarker, start);
+  assert.ok(start >= 0 && end > start, 'Failed to locate connectLocal/makeService in template.html');
+  const slice = html.slice(start, end);
+
+  const listeners = new Map();
+  let intervalCb = null;
+  const stats = { liveChanged: 0, renderAskModes: 0, pageChanged: 0, topicChanged: 0 };
+  const S = { pends: new Map(), lives: [], liveAt: 0, modes: ['deep'] };
+  const doc = {
+    visibilityState: 'visible',
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+  };
+
+  const factory = new Function(
+    'location', 'fetch', 'window', 'document', 'setInterval', 'S', 'VLC',
+    'liveChanged', 'renderAskModes', 'pageChanged', 'topicChanged',
+    `${slice}\nreturn { connectLocal, makeService };`,
+  );
+  const { connectLocal, makeService } = factory(
+    { protocol: 'http:' },
+    fetchImpl,
+    {},
+    doc,
+    (fn) => { intervalCb = fn; return 1; },
+    S,
+    null,
+    () => { stats.liveChanged++; },
+    () => { stats.renderAskModes++; },
+    () => { stats.pageChanged++; },
+    () => { stats.topicChanged++; },
+  );
+
+  async function triggerPoll() {
+    assert.ok(intervalCb, 'Expected makeService to register polling interval');
+    intervalCb();
+    // Flush microtasks for async poll() and any triggered fire(s)
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    await sleep(10);
+  }
+
+  return { connectLocal, makeService, triggerPoll, stats, S };
+}
+
+function makeMockResp({ status = 200, etag = '', jsonData = null, jsonError = null } = {}) {
+  const hdrs = new Map();
+  if (etag) hdrs.set('etag', etag);
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    headers: { get: (k) => hdrs.get(String(k).toLowerCase()) ?? null },
+    async json() {
+      if (jsonError) throw jsonError;
+      return jsonData;
+    },
+  };
+}
+
+test('template.html poll() does not advance lastRevEtag when resp.json() throws mid-body', async () => {
+  const revHeadersSeen = [];
+  let revCall = 0;
+
+  const harness = loadTemplateServiceHarness(async (url, init = {}) => {
+    if (url.startsWith('api/rev')) {
+      revCall++;
+      revHeadersSeen.push((init.headers && init.headers['If-None-Match']) || '');
+      if (revCall === 1) {
+        return makeMockResp({
+          status: 200,
+          etag: '"etag-v1"',
+          jsonData: { docs: { 'qa/q1': 100 }, topic: 100, page: 100, modes: ['deep'] },
+        });
+      }
+      if (revCall === 2) {
+        // Headers arrived with new ETag, then connection dropped mid-body during resp.json()
+        return makeMockResp({
+          status: 200,
+          etag: '"etag-v2"',
+          jsonError: new TypeError('network error: aborted mid-body'),
+        });
+      }
+      if (revCall === 3) {
+        // Server returns 304 only if client sent the new ETag; since client must still send etag-v1, return 200
+        if (init.headers && init.headers['If-None-Match'] === '"etag-v2"') {
+          return makeMockResp({ status: 304, etag: '"etag-v2"' });
+        }
+        return makeMockResp({
+          status: 200,
+          etag: '"etag-v2"',
+          jsonData: { docs: { 'qa/q1': 200 }, topic: 200, page: 100, modes: ['deep'] },
+        });
+      }
+      return makeMockResp({ status: 304, etag: '"etag-v2"' });
+    }
+    if (url.startsWith('api/col')) {
+      return makeMockResp({
+        status: 200,
+        jsonData: { docs: [{ id: 'q1', data: { id: 'q1', at: '2026-01-01T00:00:00Z', q: 'v1' } }] },
+      });
+    }
+    if (url.startsWith('api/doc')) {
+      return makeMockResp({
+        status: 200,
+        jsonData: { data: { id: 'q1', at: '2026-01-01T00:00:00Z', q: 'v2' } },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  });
+
+  const svc = await harness.connectLocal();
+  assert.ok(svc, 'connectLocal() should return service');
+
+  const snapshots = [];
+  svc.db.collection('qa').orderBy('at').onSnapshot((snap) => {
+    snapshots.push(snap.docs.map((d) => d.data()));
+  });
+  await sleep(10);
+  assert.equal(snapshots.length, 1);
+  assert.equal(snapshots[0][0].q, 'v1');
+
+  // Poll #1: resp.json() fails mid-body; ETag must stay '"etag-v1"'
+  await harness.triggerPoll();
+  assert.equal(revHeadersSeen[1], '"etag-v1"');
+  assert.equal(harness.stats.topicChanged, 0);
+  assert.equal(snapshots.length, 1);
+
+  // Poll #2: must still send '"etag-v1"', receive 200 with v2, and update topic + doc
+  await harness.triggerPoll();
+  assert.equal(revHeadersSeen[2], '"etag-v1"', 'Expected poll() to keep old ETag after resp.json() error');
+  assert.equal(harness.stats.topicChanged, 1, 'Expected topicChanged() to fire once v2 succeeded');
+  assert.equal(snapshots.length, 2, 'Expected subscriber to receive v2 snapshot');
+  assert.equal(snapshots[1][0].q, 'v2');
+
+  // Poll #3: now that v2 was applied, poll() should send '"etag-v2"'
+  await harness.triggerPoll();
+  assert.equal(revHeadersSeen[3], '"etag-v2"', 'Expected poll() to commit new ETag after applying v2');
+});
+
+test('template.html poll() retries failed subscriptions (s.sig === null) on 304 Not Modified', async () => {
+  let revCall = 0;
+  let docCall = 0;
+
+  const harness = loadTemplateServiceHarness(async (url) => {
+    if (url.startsWith('api/rev')) {
+      revCall++;
+      if (revCall === 1) {
+        return makeMockResp({
+          status: 200,
+          etag: '"etag-1"',
+          jsonData: { docs: { 'qa/q1': 100 }, topic: 100, page: 100, modes: ['deep'] },
+        });
+      }
+      if (revCall === 2) {
+        return makeMockResp({
+          status: 200,
+          etag: '"etag-2"',
+          jsonData: { docs: { 'qa/q1': 200 }, topic: 100, page: 100, modes: ['deep'] },
+        });
+      }
+      return makeMockResp({ status: 304, etag: '"etag-2"' });
+    }
+    if (url.startsWith('api/col')) {
+      return makeMockResp({
+        status: 200,
+        jsonData: { docs: [{ id: 'q1', data: { id: 'q1', at: '2026-01-01T00:00:00Z', q: 'v1' } }] },
+      });
+    }
+    if (url.startsWith('api/doc')) {
+      docCall++;
+      if (docCall === 1) {
+        // First document fetch fails -> fire(s) resets s.sig = null
+        return makeMockResp({ status: 500 });
+      }
+      return makeMockResp({
+        status: 200,
+        jsonData: { data: { id: 'q1', at: '2026-01-01T00:00:00Z', q: 'v2' } },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  });
+
+  const svc = await harness.connectLocal();
+  assert.ok(svc);
+
+  const snapshots = [];
+  svc.db.collection('qa').orderBy('at').onSnapshot((snap) => {
+    snapshots.push(snap.docs.map((d) => d.data()));
+  });
+  await sleep(10);
+  assert.equal(snapshots.length, 1);
+  assert.equal(snapshots[0][0].q, 'v1');
+
+  // Poll #1: rev returns 200 with updated qa/q1 and etag-2, but api/doc fails -> s.sig becomes null
+  await harness.triggerPoll();
+  assert.equal(docCall, 1);
+  assert.equal(snapshots.length, 1, 'Failed api/doc should not emit updated snapshot');
+
+  // Poll #2: rev returns 304 Not Modified, but poll() must still retry fire(s) since s.sig === null
+  await harness.triggerPoll();
+  assert.equal(docCall, 2, 'Expected 304 poll to retry failed subscription');
+  assert.equal(snapshots.length, 2, 'Expected retried fire(s) to emit v2 snapshot');
+  assert.equal(snapshots[1][0].q, 'v2');
+
+  // Poll #3: rev returns 304 again, and since s.sig now matches sigOf(s), fire(s) should not refire
+  await harness.triggerPoll();
+  assert.equal(docCall, 2, 'Up-to-date subscription should not refire on subsequent 304');
 });
