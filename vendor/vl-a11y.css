@@ -171,6 +171,11 @@ main[tabindex="-1"]:focus {
   padding: 2px 8px;
   line-height: 1.3;
 }
+.toc-chap {
+  min-height: 24px;
+  padding: 3px 0;
+  box-sizing: border-box;
+}
 
 /* 行内链接样式按钮、备注删除、备注选色、首页项目删除 */
 .linkish {
@@ -245,7 +250,7 @@ main[tabindex="-1"]:focus {
 .vl-motion-btn[aria-pressed="true"],
 .vl-motion-btn.on {
   color: var(--accent, #2E44C6);
-  border-color: color-mix(in srgb, var(--accent, #2E44C6) 50%, var(--rule, #D5DCE4));
+  border-color: var(--border-interactive-active, #3B51CC);
   background: var(--accent-soft, rgba(46, 68, 198, .08));
   font-weight: 600;
 }

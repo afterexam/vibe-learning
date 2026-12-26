@@ -19,7 +19,7 @@ import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopicAsync, codeRevAsync, listTopicSlugsAsync, statTopicLightFingerprint, sameLightFingerprint, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
 import { SVG_POLICY, createGateMap, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, appendMathErrorTelemetry, summarizeTelemetry, isAskBack } from './visual-validator.mjs';
-import { HOST, UPLOAD_NAME, createAccess, randomToken, validAppToken } from './access.mjs';
+import { HOST, UPLOAD_NAME, createAccess, randomToken, validAppToken, COMPRESS_MIN_BYTES, pickEncoding, compressBuffer, variantEtag, sendCompressed } from './access.mjs';
 import { appRule, createPermissions, grantTools, isPathInsideDir, topicFile } from './permissions.mjs';
 import { repairAnswer } from './answer-repair.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, reportFeedback, crumb, inRequest, routeOf, count, head, tail, hostOf, task, taskOutcome, taskDefault, taskAttrs, step, startStep } from './sentry.mjs';
@@ -170,7 +170,7 @@ async function handle(req, res) {
   const url = new URL(req.url, BASE);
   if (url.pathname === '/__vl') return json(res, 200, { app: APP, pid: process.pid, code: CODE });
   // 页面用的几个开源库（Markdown、清理 HTML、公式），放在本机，不从网上取
-  if (url.pathname.startsWith('/_vendor/') && req.method === 'GET') return sendVendor(res, url.pathname.slice(9));
+  if (url.pathname.startsWith('/_vendor/') && req.method === 'GET') return sendVendor(req, res, url.pathname.slice(9));
   const parts = url.pathname.split('/').filter(Boolean);
 
   // 首页：学过的项目，和开新项目的输入框
@@ -227,7 +227,7 @@ async function handle(req, res) {
   const p = url.searchParams;
   switch (`${req.method} ${parts[2]}`) {
     case 'GET rev':
-      return json(res, 200, await revAsync(dir, p));
+      return sendRev(req, res, dir, p);
     case 'POST upload':
       return saveUpload(req, res, dir);
     case 'POST cancel':
@@ -673,19 +673,42 @@ async function getHomeSnapshot() {
   }
   return snap;
 }
-async function sendHome(req, res) {
-  const snap = await getHomeSnapshot();
-  if (etagMatches(req.headers['if-none-match'], snap.etag)) {
-    res.writeHead(304, { ETag: snap.etag, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+function sendJsonSnapshot(req, res, snap, cacheControl) {
+  if (!snap.raw) snap.raw = Buffer.from(snap.body, 'utf8');
+  const enc = snap.raw.length >= COMPRESS_MIN_BYTES ? pickEncoding(req?.headers?.['accept-encoding']) : '';
+  const etag = variantEtag(snap.etag, enc);
+  if (cacheControl !== 'no-store' && req && etagMatches(req.headers['if-none-match'], etag)) {
+    res.writeHead(304, {
+      ETag: etag,
+      'Cache-Control': cacheControl,
+      Vary: 'Accept-Encoding',
+      'X-Content-Type-Options': 'nosniff',
+    });
     return res.end();
   }
-  res.writeHead(200, {
+  let bodyBuf = snap.raw;
+  if (enc === 'br') {
+    if (!snap.br) snap.br = compressBuffer(snap.raw, 'br');
+    bodyBuf = snap.br;
+  } else if (enc === 'gzip') {
+    if (!snap.gzip) snap.gzip = compressBuffer(snap.raw, 'gzip');
+    bodyBuf = snap.gzip;
+  }
+  const isHead = req?.method === 'HEAD';
+  const headers = {
     'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-cache',
-    ETag: snap.etag,
+    'Cache-Control': cacheControl,
+    ETag: etag,
+    Vary: 'Accept-Encoding',
     'X-Content-Type-Options': 'nosniff',
-  });
-  return res.end(snap.body);
+  };
+  if (enc) headers['Content-Encoding'] = enc;
+  if (!isHead) headers['Content-Length'] = bodyBuf.length;
+  res.writeHead(200, headers);
+  return res.end(isHead ? undefined : bodyBuf);
+}
+async function sendHome(req, res) {
+  return sendJsonSnapshot(req, res, await getHomeSnapshot(), 'no-cache');
 }
 // course：打开的是哪门课的页（没有就是首页）
 async function homePage(course) {
@@ -2227,27 +2250,10 @@ async function getProfileSnapshot() {
   return snap;
 }
 async function sendProfile(req, res) {
-  const snap = await getProfileSnapshot();
-  if (etagMatches(req.headers['if-none-match'], snap.etag)) {
-    res.writeHead(304, { ETag: snap.etag, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
-    return res.end();
-  }
-  res.writeHead(200, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-cache',
-    ETag: snap.etag,
-    'X-Content-Type-Options': 'nosniff',
-  });
-  return res.end(snap.body);
+  return sendJsonSnapshot(req, res, await getProfileSnapshot(), 'no-cache');
 }
 function sendProfileSnapNoStore(res, snap) {
-  res.writeHead(200, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    ETag: snap.etag,
-    'X-Content-Type-Options': 'nosniff',
-  });
-  return res.end(snap.body);
+  return sendJsonSnapshot(res.req, res, snap, 'no-store');
 }
 async function profilePage() {
   const [tpl, snap] = await Promise.all([fsp.readFile(path.join(HERE, 'profile.html'), 'utf8'), getProfileSnapshot()]);
@@ -2520,14 +2526,62 @@ async function listFilesAsync(dir, { sort = true } = {}) {
 
 // ---------- 页面用的开源库：vendor/ 下的文件 ----------
 const VENDOR_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2' };
-function sendVendor(res, rel) {
+const VENDOR_COMPRESSIBLE = new Set(['.js', '.css']);
+const VENDOR_CACHE = new Map(); // absPath -> { mtimeMs, size, raw, etag, br, gzip }
+async function sendVendor(req, res, rel) {
   const base = path.join(HERE, 'vendor');
   const f = path.resolve(base, rel);
-  const type = VENDOR_TYPES[path.extname(f)];
-  if (!type || !f.startsWith(base + path.sep) || !fs.existsSync(f)) return json(res, 404, { error: 'not_found' });
-  // vl- 开头的是这个项目自己的脚本（比如自定义 API），会跟着更新，不让浏览器缓存
-  res.writeHead(200, { 'Content-Type': type, 'Cache-Control': path.basename(f).startsWith('vl-') ? 'no-cache' : 'max-age=86400', 'X-Content-Type-Options': 'nosniff' });
-  fs.createReadStream(f).pipe(res);
+  const ext = path.extname(f).toLowerCase();
+  const type = VENDOR_TYPES[ext];
+  if (!type || !f.startsWith(base + path.sep)) return json(res, 404, { error: 'not_found' });
+  let st;
+  try { st = await fsp.stat(f); } catch {
+    VENDOR_CACHE.delete(f);
+    return json(res, 404, { error: 'not_found' });
+  }
+  if (!st.isFile()) return json(res, 404, { error: 'not_found' });
+  let entry = VENDOR_CACHE.get(f);
+  if (!entry || entry.mtimeMs !== st.mtimeMs || entry.size !== st.size) {
+    let raw;
+    try { raw = await fsp.readFile(f); } catch {
+      VENDOR_CACHE.delete(f);
+      return json(res, 404, { error: 'not_found' });
+    }
+    const etag = '"' + crypto.createHash('sha256').update(raw).digest('base64url') + '"';
+    entry = { mtimeMs: st.mtimeMs, size: st.size, raw, etag, br: null, gzip: null };
+    VENDOR_CACHE.set(f, entry);
+  }
+  // vl- 开头的是这个项目自己的脚本（比如自定义 API），会跟着更新，每次协商验证
+  const cacheControl = path.basename(f).startsWith('vl-') ? 'no-cache' : 'max-age=86400';
+  const compressible = VENDOR_COMPRESSIBLE.has(ext);
+  const enc = compressible && entry.raw.length >= COMPRESS_MIN_BYTES ? pickEncoding(req.headers['accept-encoding']) : '';
+  const etag = compressible ? variantEtag(entry.etag, enc) : entry.etag;
+  if (etagMatches(req.headers['if-none-match'], etag)) {
+    const h304 = { ETag: etag, 'Cache-Control': cacheControl, 'X-Content-Type-Options': 'nosniff' };
+    if (compressible) h304.Vary = 'Accept-Encoding';
+    res.writeHead(304, h304);
+    return res.end();
+  }
+  let bodyBuf = entry.raw;
+  if (enc === 'br') {
+    if (!entry.br) entry.br = compressBuffer(entry.raw, 'br');
+    bodyBuf = entry.br;
+  } else if (enc === 'gzip') {
+    if (!entry.gzip) entry.gzip = compressBuffer(entry.raw, 'gzip');
+    bodyBuf = entry.gzip;
+  }
+  const isHead = req.method === 'HEAD';
+  const headers = {
+    'Content-Type': type,
+    'Cache-Control': cacheControl,
+    ETag: etag,
+    'X-Content-Type-Options': 'nosniff',
+  };
+  if (compressible) headers.Vary = 'Accept-Encoding';
+  if (enc) headers['Content-Encoding'] = enc;
+  if (!isHead) headers['Content-Length'] = bodyBuf.length;
+  res.writeHead(200, headers);
+  return res.end(isHead ? undefined : bodyBuf);
 }
 
 // ---------- 课程：截图和视频 ----------
@@ -2747,11 +2801,17 @@ function parseLiveOffsets(raw) {
 }
 
 // 页面每两秒问一次：页面代码、项目本身（topic.json）、每份问答、资料目录各自的变化。变了的才重新取。
-// 按项目目录合并并发扫描并做短 TTL 快照缓存；服务端写入通过 markTopicDirty/markTopicDirtyForPath 立即失效，
-// lives/live 始终绕过缓存逐请求实时计算。
-const REV_TTL_MS = 750;
-const REV_CACHE = new Map(); // resolved dir -> { snap, expiresAt, gen }
-const REV_INFLIGHT = new Map(); // resolved dir -> Promise<{ snap, gen }>
+// 缓存以事件失效（markTopicDirty/markTopicDirtyForPath）+ O(1) 目录/topic.json mtime 指纹校验为主，
+// 并保留较长兜底全量核验周期以感知嵌套子文件的原地覆盖；并发冷启动合用一次 scanRevDisk；
+// lives/live 始终绕过缓存与 304 协商，逐请求实时计算。
+const REV_FULL_VERIFY_MS = (() => {
+  const raw = process.env.VIBE_LEARNING_REV_VERIFY_MS;
+  if (raw === undefined || raw === '') return 30_000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 30_000;
+})();
+const REV_CACHE = new Map(); // resolved dir -> { snap, body, etag, fp, fullVerifyAt, gen }
+const REV_INFLIGHT = new Map(); // resolved dir -> Promise<{ entry, gen }>
 const REV_GEN = new Map(); // resolved dir -> number
 
 function invalidateRevCache(dir) {
@@ -2759,6 +2819,43 @@ function invalidateRevCache(dir) {
   const key = path.resolve(dir);
   REV_GEN.set(key, (REV_GEN.get(key) || 0) + 1);
   REV_CACHE.delete(key);
+}
+
+async function statRevFingerprint(dir) {
+  const [topicSt, filesMtime, ...colMtimes] = await Promise.all([
+    fsp.stat(path.join(dir, 'topic.json')).then((st) => ({ mtimeMs: st.mtimeMs, size: st.size }), () => ({ mtimeMs: 0, size: 0 })),
+    fsp.stat(path.join(dir, 'files')).then((st) => st.mtimeMs, () => 0),
+    ...COLS.map((col) => fsp.stat(path.join(dir, 'data', col)).then((st) => st.mtimeMs, () => 0)),
+  ]);
+  return {
+    topicMtime: topicSt.mtimeMs,
+    topicSize: topicSt.size,
+    filesDirMtime: filesMtime,
+    colMtimes,
+  };
+}
+
+function sameRevFingerprint(a, b) {
+  if (!a || !b) return false;
+  if (a.topicMtime !== b.topicMtime || a.topicSize !== b.topicSize || a.filesDirMtime !== b.filesDirMtime) return false;
+  if (a.colMtimes.length !== b.colMtimes.length) return false;
+  for (let i = 0; i < a.colMtimes.length; i++) {
+    if (a.colMtimes[i] !== b.colMtimes[i]) return false;
+  }
+  return true;
+}
+
+function sameStringArray(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function buildRevEntry(snap, fp, gen, fullVerifyAt) {
+  const body = JSON.stringify(snap);
+  const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
+  return { snap, body, etag, fp, fullVerifyAt, gen };
 }
 
 async function scanColDocsAsync(dir) {
@@ -2779,9 +2876,10 @@ async function scanColDocsAsync(dir) {
 }
 
 async function scanRevDisk(dir) {
-  const [page, topic, files, docs, modes] = await Promise.all([
+  // 先取轻量目录指纹，再扫描目录内容，避免扫描中途发生的外部写入被旧内容覆盖为最新指纹
+  const fp = await statRevFingerprint(dir);
+  const [page, files, docs, modes] = await Promise.all([
     codeRevAsync(),
-    fsp.stat(path.join(dir, 'topic.json')).then((st) => st.mtimeMs, () => 0),
     listFilesAsync(dir, { sort: false }),
     scanColDocsAsync(dir),
     availableModesAsync(),
@@ -2791,30 +2889,51 @@ async function scanRevDisk(dir) {
     if (files[i].mtime > maxMtime) maxMtime = files[i].mtime;
   }
   return {
-    page,
-    topic,
-    files: files.length + ':' + maxMtime,
-    docs,
-    modes,
+    fp,
+    snap: {
+      page,
+      topic: fp.topicMtime,
+      files: files.length + ':' + maxMtime,
+      docs,
+      modes,
+    },
   };
 }
 
-async function getRevSnapshot(dir) {
+async function getRevEntry(dir) {
   const key = path.resolve(dir);
   const wantGen = REV_GEN.get(key) || 0;
   const now = Date.now();
   const cached = REV_CACHE.get(key);
-  if (cached && cached.gen === wantGen && cached.expiresAt > now) {
-    return cached.snap;
+  if (cached && cached.gen === wantGen && cached.fullVerifyAt > now) {
+    const [fp, page, modes] = await Promise.all([
+      statRevFingerprint(dir),
+      codeRevAsync(),
+      availableModesAsync(),
+    ]);
+    if ((REV_GEN.get(key) || 0) === wantGen && sameRevFingerprint(cached.fp, fp)) {
+      if (cached.snap.page === page && sameStringArray(cached.snap.modes, modes)) {
+        return cached;
+      }
+      const updated = buildRevEntry(
+        { ...cached.snap, page, modes },
+        cached.fp,
+        wantGen,
+        cached.fullVerifyAt,
+      );
+      if ((REV_GEN.get(key) || 0) === wantGen) REV_CACHE.set(key, updated);
+      return updated;
+    }
   }
   const startScan = () => {
     const startGen = REV_GEN.get(key) || 0;
     const p = scanRevDisk(dir)
-      .then((snap) => {
+      .then(({ snap, fp }) => {
+        const entry = buildRevEntry(snap, fp, startGen, Date.now() + REV_FULL_VERIFY_MS);
         if ((REV_GEN.get(key) || 0) === startGen) {
-          REV_CACHE.set(key, { snap, expiresAt: Date.now() + REV_TTL_MS, gen: startGen });
+          REV_CACHE.set(key, entry);
         }
-        return { snap, gen: startGen };
+        return { entry, gen: startGen };
       })
       .finally(() => {
         if (REV_INFLIGHT.get(key) === p) REV_INFLIGHT.delete(key);
@@ -2823,24 +2942,18 @@ async function getRevSnapshot(dir) {
     return p;
   };
   let res = await (REV_INFLIGHT.get(key) || startScan());
-  if (res.gen < wantGen) {
+  if (res.gen < (REV_GEN.get(key) || 0)) {
     res = await (REV_INFLIGHT.get(key) || startScan());
   }
-  return res.snap;
+  return res.entry;
 }
 
-async function revAsync(dir, params) {
-  const snap = await getRevSnapshot(dir);
-  const out = {
-    page: snap.page,
-    topic: snap.topic,
-    files: snap.files,
-    docs: snap.docs,
-    modes: snap.modes,
-  };
+function buildLiveRev(dir, params) {
+  const liveMap = LIVE_BY_DIR.get(dir);
+  if (!liveMap || !liveMap.size) return [];
   const exclude = new Set(String(params?.get('excludeLive') || '').split(',').filter(Boolean));
   const offsets = parseLiveOffsets(params?.get('liveOffsets'));
-  const Ls = [...(LIVE_BY_DIR.get(dir)?.values() || [])].map((L) => {
+  return [...liveMap.values()].map((L) => {
     const reset = L.reset || 0;
     const base = { id: L.id, q: L.q, thread: L.thread, elapsed: Date.now() - L.started, status: L.status, done: L.done, reset };
     if (exclude.has(L.id)) return base;
@@ -2853,8 +2966,51 @@ async function revAsync(dir, params) {
     base.text = L.text;
     return base;
   });
+}
+
+async function revAsync(dir, params) {
+  const entry = await getRevEntry(dir);
+  const out = {
+    page: entry.snap.page,
+    topic: entry.snap.topic,
+    files: entry.snap.files,
+    docs: entry.snap.docs,
+    modes: entry.snap.modes,
+  };
+  const Ls = buildLiveRev(dir, params);
   if (Ls.length) { out.lives = Ls; out.live = Ls[0]; }
   return out;
+}
+
+async function sendRev(req, res, dir, params) {
+  const entry = await getRevEntry(dir);
+  const Ls = buildLiveRev(dir, params);
+  if (Ls.length) {
+    return json(res, 200, {
+      page: entry.snap.page,
+      topic: entry.snap.topic,
+      files: entry.snap.files,
+      docs: entry.snap.docs,
+      modes: entry.snap.modes,
+      lives: Ls,
+      live: Ls[0],
+    });
+  }
+  if (etagMatches(req.headers['if-none-match'], entry.etag)) {
+    res.writeHead(304, {
+      ETag: entry.etag,
+      'Cache-Control': 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    return res.end();
+  }
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    ETag: entry.etag,
+    'X-Content-Type-Options': 'nosniff',
+  });
+  return res.end(entry.body);
 }
 
 // ---------- 提问：交给本机的 AI，一行一行流回页面 ----------
@@ -3751,21 +3907,67 @@ function availableModes() {
   if (wajoKey()) ms.push('balanced');
   return ms;
 }
+const MODES_CACHE_TTL_MS = 10_000;
+let modesCache = null; // { envKey, expiresAt, settingsFp, wajoFp, agent, hasWajo, modes }
+let modesInflight = null;
 async function availableModesAsync() {
-  let want = String(process.env.VIBE_LEARNING_AGENT || '').toLowerCase();
-  if (!want) {
-    let s = {};
-    try { const parsed = JSON.parse(await fsp.readFile(path.join(ROOT, 'settings.json'), 'utf8')); if (parsed && typeof parsed === 'object') s = parsed; } catch { /* 没有 */ }
-    want = String(s.agent || '').toLowerCase();
+  const envAgent = String(process.env.VIBE_LEARNING_AGENT || '').toLowerCase();
+  const hasFastKey = Boolean(process.env.VIBE_LEARNING_FAST_KEY);
+  const envWajo = String(process.env.VIBE_LEARNING_WAJO_KEY || '').trim();
+  const envKey = `${envAgent}\0${hasFastKey ? '1' : '0'}\0${envWajo ? '1' : '0'}`;
+  const now = Date.now();
+  if (modesCache && modesCache.envKey === envKey && modesCache.expiresAt > now) {
+    return modesCache.modes;
   }
-  if (want !== 'openai' && want !== 'api') return ['deep'];
-  const ms = ['deep'];
-  if (process.env.VIBE_LEARNING_FAST_KEY) ms.push('fast');
-  const wk = process.env.VIBE_LEARNING_WAJO_KEY
-    ? String(process.env.VIBE_LEARNING_WAJO_KEY).trim()
-    : (await fsp.readFile(path.join(ROOT, 'wajo-key'), 'utf8').catch(() => '')).trim();
-  if (wk) ms.push('balanced');
-  return ms;
+  if (modesInflight && modesInflight.envKey === envKey) return modesInflight.promise;
+  const prev = modesCache;
+  const entry = { envKey, promise: null };
+  entry.promise = (async () => {
+    let want = envAgent;
+    let settingsFp = prev?.settingsFp ?? null;
+    let agent = prev?.agent ?? '';
+    if (!want) {
+      const settingsPath = path.join(ROOT, 'settings.json');
+      const fp = await fsp.stat(settingsPath).then((st) => `${st.mtimeMs}:${st.size}`, () => '0:0');
+      if (fp !== settingsFp) {
+        settingsFp = fp;
+        agent = '';
+        if (fp !== '0:0') {
+          try {
+            const parsed = JSON.parse(await fsp.readFile(settingsPath, 'utf8'));
+            if (parsed && typeof parsed === 'object') agent = String(parsed.agent || '').toLowerCase();
+          } catch { /* 没有 */ }
+        }
+      }
+      want = agent;
+    }
+    let wajoFp = prev?.wajoFp ?? null;
+    let hasWajo = prev?.hasWajo ?? false;
+    let modes;
+    if (want !== 'openai' && want !== 'api') {
+      modes = ['deep'];
+    } else {
+      modes = ['deep'];
+      if (hasFastKey) modes.push('fast');
+      if (envWajo) {
+        modes.push('balanced');
+      } else {
+        const wajoPath = path.join(ROOT, 'wajo-key');
+        const fp = await fsp.stat(wajoPath).then((st) => `${st.mtimeMs}:${st.size}`, () => '0:0');
+        if (fp !== wajoFp) {
+          wajoFp = fp;
+          hasWajo = fp !== '0:0' && Boolean((await fsp.readFile(wajoPath, 'utf8').catch(() => '')).trim());
+        }
+        if (hasWajo) modes.push('balanced');
+      }
+    }
+    modesCache = { envKey, expiresAt: Date.now() + MODES_CACHE_TTL_MS, settingsFp, wajoFp, agent, hasWajo, modes };
+    return modes;
+  })().finally(() => {
+    if (modesInflight === entry) modesInflight = null;
+  });
+  modesInflight = entry;
+  return entry.promise;
 }
 // 均衡模式：Wajo 的 Fo（mcp.api.wajo.ai/mcp，X-API-Key: wak_…）。key 放环境变量 VIBE_LEARNING_WAJO_KEY，
 // 或数据目录里的 wajo-key 文件（随时放进去就生效，不用重启）。绝不发给前端。
@@ -4113,8 +4315,12 @@ function readBody(req, res, max = MAX_BODY) {
 }
 
 function json(res, code, v) {
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-  res.end(JSON.stringify(v));
+  const raw = Buffer.from(JSON.stringify(v), 'utf8');
+  sendCompressed(res, code, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  }, raw);
 }
 
 export {

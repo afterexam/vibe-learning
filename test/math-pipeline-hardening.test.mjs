@@ -120,6 +120,91 @@ test('换行后面跟着 exists、less、mid、parallel、sim：公式外是换�
   }
 });
 
+test('fixEscapes 对全部 LATEX_BFNRT_COMMANDS 启用数学区域门控：非公式文本与代码中的 \\n/\\t 原样保留', () => {
+  const md = (raw) => JSON.parse(fixEscapes(`{"md":"${raw}"}`)).md;
+
+  // 选择题选项 \ne)
+  assert.equal(md('a) 选项一\\nb) 选项二\\ne) 选项五'), 'a) 选项一\nb) 选项二\ne) 选项五');
+  // 英文缩写 \ne.g.
+  assert.equal(md('First line\\ne.g. example'), 'First line\ne.g. example');
+  // 变量赋值 \ne = 2.718、\nu = 0
+  assert.equal(md('x = 1\\ne = 2.718\\nu = 0'), 'x = 1\ne = 2.718\nu = 0');
+  // instance JS 代码块 {\ne.preventDefault();
+  assert.equal(
+    md('```js\\nbtn.onclick = (e) => {\\ne.preventDefault();\\n};\\n```'),
+    '```js\nbtn.onclick = (e) => {\ne.preventDefault();\n};\n```',
+  );
+  // Tab 缩进代码：\to / \text / \top / \tau / \tiny / \rm
+  assert.equal(
+    md('```js\\n\\to = 1;\\n\\ttext = 2;\\n\\ttop = 3;\\n\\ttau = 4;\\n\\ttiny = 5;\\n```'),
+    '```js\n\to = 1;\n\ttext = 2;\n\ttop = 3;\n\ttau = 4;\n\ttiny = 5;\n```',
+  );
+  assert.equal(
+    md('\\to = 1\\n\\ttext = 2\\n\\ttop = 3\\n\\ttau = 4\\n\\ttiny = 5\\n\\rm = 6'),
+    '\to = 1\n\ttext = 2\n\ttop = 3\n\ttau = 4\n\ttiny = 5\n\rm = 6',
+  );
+  // 含 $HOME / $USER 的 Shell 围栏代码块与行内代码：代码里的 $ 不得误开启数学区域
+  assert.equal(
+    md('```sh\\necho $HOME\\ne.g. $USER\\n\\top = 1\\n```'),
+    '```sh\necho $HOME\ne.g. $USER\n\top = 1\n```',
+  );
+  assert.equal(
+    md('路径 `$HOME` 与 `$USER`\\ne.g. `$PATH`\\to'),
+    '路径 `$HOME` 与 `$USER`\ne.g. `$PATH`\to',
+  );
+  assert.equal(
+    md('运行 `echo $HOME && printf \\to $USER`\\ne.g. done'),
+    '运行 `echo $HOME && printf \to $USER`\ne.g. done',
+  );
+  // 行内代码中的 $ 与后续真公式共存：代码内跳过，公式内正常修复
+  assert.equal(
+    md('变量 `$HOME` 满足 $a \\ne b$ 且\\ne.g. 成立'),
+    '变量 `$HOME` 满足 $a \\ne b$ 且\ne.g. 成立',
+  );
+  // 转义反斜杠 \\\( 与 \\\\( 不是数学定界符，内部 \ne.g. 仍为普通换行
+  assert.equal(md('\\\\\\(not math\\ne.g.\\\\\\)'), '\\\\(not math\ne.g.\\\\)');
+  assert.equal(md('\\\\\\\\(not math\\ne.g.\\\\\\\\)'), '\\\\(not math\ne.g.\\\\)');
+});
+
+test('fixEscapes 识别 $...$、$$...$$、\\(...\\)、\\[...\\]、tex/sym 与裸 display 环境并修复内部命令', () => {
+  const md = (raw) => JSON.parse(fixEscapes(`{"md":"${raw}"}`)).md;
+
+  // $...$ 与 $$...$$
+  assert.equal(
+    md('$a \\ne b, \\nu \\to 0, \\text{总}, \\top, \\tau, \\tiny, \\rm x$'),
+    '$a \\ne b, \\nu \\to 0, \\text{总}, \\top, \\tau, \\tiny, \\rm x$',
+  );
+  assert.equal(
+    md('$$a \\ne b \\quad \\frac{1}{2} \\to \\tau$$'),
+    '$$a \\ne b \\quad \\frac{1}{2} \\to \\tau$$',
+  );
+
+  // \(...\) 单反斜杠与双反斜杠写法
+  assert.equal(md('\\(a \\ne b \\to c\\)'), '\\(a \\ne b \\to c\\)');
+  assert.equal(md('\\\\(a \\ne b \\to c\\\\)'), '\\(a \\ne b \\to c\\)');
+
+  // \[...\] 单反斜杠与双反斜杠写法
+  assert.equal(md('\\[x \\notin A \\implies \\frac{1}{2}\\]'), '\\[x \\notin A \\implies \\frac{1}{2}\\]');
+  assert.equal(md('\\\\[x \\notin A \\implies \\frac{1}{2}\\\\]'), '\\[x \\notin A \\implies \\frac{1}{2}\\]');
+
+  // \(...\) / \[...\] 外部的 \ne 仍保持为换行
+  assert.equal(md('\\(a \\ne b\\)\\ne.g. \\[c \\to d\\]\\nu = 0'), '\\(a \\ne b\\)\ne.g. \\[c \\to d\\]\nu = 0');
+
+  // tex 与 sym 字段整串放行
+  assert.equal(JSON.parse(fixEscapes('{"kind":"formula","tex":"a \\ne b \\to \\frac{1}{2}"}')).tex, 'a \\ne b \\to \\frac{1}{2}');
+  assert.equal(JSON.parse(fixEscapes('{"sym":"\\theta \\to \\tau"}')).sym, '\\theta \\to \\tau');
+
+  // 裸 \begin{align}...\end{align}（单反斜杠与双反斜杠）
+  assert.equal(
+    md('\\begin{align} a &\\ne b \\\\\\\\ c &\\to d \\end{align}'),
+    '\\begin{align} a &\\ne b \\\\ c &\\to d \\end{align}',
+  );
+  assert.equal(
+    md('\\\\begin{align*} a &\\ne b \\\\\\\\ c &\\to d \\\\end{align*}'),
+    '\\begin{align*} a &\\ne b \\\\ c &\\to d \\end{align*}',
+  );
+});
+
 test('texFix restores corrupted LaTeX control chars without corrupting tab indentation in multiline align', () => {
   assert.equal(texFix('\frac{1}{2} + \theta + \beta + \rightarrow'), '\\frac{1}{2} + \\theta + \\beta + \\rightarrow');
   const aligned = '\\begin{align}\n\ta &= b \\\\\n\tc &= d\n\\end{align}';

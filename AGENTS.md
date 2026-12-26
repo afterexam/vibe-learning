@@ -80,7 +80,7 @@
 
 - 本机复现离线 CI 全量检查（与 `.github/workflows/ci.yml` 一致，见 `docs/ci.md`）：
   1. 静态语法检查：`npm run lint`（执行 `scripts/check-syntax.sh`，对顶层 `*.mjs`、`eval/*.mjs`、`mac/*.mjs`、`test/*.mjs` 及第一方 `vendor/vl-*.js` 逐文件跑 `node --check`，对 `install.sh`、`scripts/*.sh`、`.githooks/pre-commit` 跑 `bash -n`，用 `JSON.parse` 校验 `package.json`、`plugin.json`、`mcp_config.json`、`eval/questions.json`，并用 `pwsh` 的 `Parser::ParseFile` 校验 `install.ps1`——CI 下强制要求 `pwsh`，本机未安装时输出警告并跳过）
-  2. 全量测试（已改用系统分配空闲端口，默认并发直接跑）：`npm test`
+  2. 全量测试（端口由 `scripts/unique-test-ports.mjs` 分配，不会撞，默认并发直接跑）：`npm test`
   3. 评测流水线 dry-run（假模型，不花额度）：`node eval/visual-eval.mjs --dry-run --limit 2 --out /tmp/eval-out`
   4. 四视口排版与交互检查：`node check.mjs test/fixtures/ci-sample`（与 CI 正式阻塞门禁一致）
   - 启用本地提交前检查钩子：`npm run hooks:install`（等价于 `git config core.hooksPath .githooks`，在 `git commit` 前自动运行 `scripts/check-syntax.sh`）。
