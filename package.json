@@ -14,7 +14,7 @@
     "check": "node check.mjs",
     "lint": "bash scripts/check-syntax.sh",
     "hooks:install": "git config core.hooksPath .githooks",
-    "test": "node --test"
+    "test": "node --test --import ./scripts/unique-test-ports.mjs"
   },
   "engines": { "node": ">=18" },
   "optionalDependencies": {

@@ -10,7 +10,7 @@ on:
     types: [completed]
     branches: [main, 'stitch/**']
   schedule:
-    - cron: "17,47 * * * *" # 兜底：上面的事件漏了，也会半小时内补上
+    - cron: "17,47 * * * *" # 兜底：上面的事件漏了再补。GitHub 会跳过很多次，实际隔几个小时才跑，不能指望它准时
   workflow_dispatch:
     inputs:
       dry_run:
@@ -38,12 +38,12 @@ jobs:
           (github.event.workflow_run.name == 'ci' ||
            github.event.workflow_run.name == 'eval-live-visual')))))
     runs-on: ubuntu-24.04
-    timeout-minutes: 60 # 要等 ci 跑完，一轮里可能测不止一个 PR
+    timeout-minutes: 90 # 要等 ci 跑完，一轮里可能测不止一个 PR，合完还要等 main 的 ci
     permissions:
       contents: write # 合并、建删测试用的临时分支
       pull-requests: write # 合并、测试没过时留言
       checks: read # 看检查结果
-      actions: write # 启动 ci
+      actions: write # 启动 ci，接着启动下一轮
     steps:
       - name: Check and merge one Stitch PR
         id: merge
@@ -175,8 +175,10 @@ jobs:
               if (now.commit.sha !== main.commit.sha) { say(`#${number}：等测试时 main 变了，下次再来`); break; }
               const again = await blocker(number);
               if (again.why || again.sha !== sha) { say(`#${number}：不合，${again.why || '等测试时 PR 有新提交'}`); continue; }
+              let mergedSha;
               try {
-                await github.rest.pulls.merge({ ...repo, pull_number: number, sha, merge_method: 'merge' });
+                const { data } = await github.rest.pulls.merge({ ...repo, pull_number: number, sha, merge_method: 'merge' });
+                mergedSha = data.sha;
               } catch (e) {
                 say(`#${number}：GitHub 没让合（${e.status}）`);
                 continue;
@@ -184,14 +186,16 @@ jobs:
               say(`#${number}：已合`);
               core.setOutput('merged', 'true');
               core.setOutput('pr_number', String(number));
+              core.setOutput('merged_sha', mergedSha);
               break; // 一次只合一个，等 main 的 ci 过了再合下一个
             }
             await core.summary.write();
 
       # 用工作流自带的 token 合并不会触发 main 上 push 的 ci，单独派发；
       # 若配置了最小权限仓库密钥 STITCH_AUTO_MERGE_TOKEN（Actions: Read and write），
-      # 派发出的 main ci 绿灯后会立刻唤醒本工作流继续处理下一个排队 PR，否则由定时任务兜底。
+      # 派发出的 main ci 绿灯后会立刻唤醒本工作流继续处理下一个排队 PR；没配就由后面的 Next round 接着合。
       - name: Dispatch main CI
+        id: dispatch
         if: steps.merge.outputs.merged == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
@@ -204,7 +208,7 @@ jobs:
             const customToken = process.env.HAS_CUSTOM_TOKEN === 'true';
             const tokenHint = customToken
               ? '使用自定义密钥 STITCH_AUTO_MERGE_TOKEN（main CI 绿灯后会自动触发下一次检查）'
-              : '使用默认 GITHUB_TOKEN（未配置 STITCH_AUTO_MERGE_TOKEN，main CI 绿灯后由定时任务兜底）';
+              : '使用默认 GITHUB_TOKEN（未配置 STITCH_AUTO_MERGE_TOKEN，main CI 绿灯后由下一步接着合）';
             try {
               await github.rest.actions.createWorkflowDispatch({
                 ...context.repo,
@@ -214,6 +218,7 @@ jobs:
               const msg = `已为 #${prNumber} 派发 main 分支的 ci.yml（${tokenHint}）`;
               core.info(msg);
               await core.summary.addRaw(`${msg}\n\n`).write();
+              core.setOutput('ok', 'true');
             } catch (e) {
               const status = e.status ?? 'unknown';
               const detail = e.message ? `：${e.message}` : '';
@@ -224,3 +229,30 @@ jobs:
               core.warning(warn);
               await core.summary.addRaw(`> ⚠️ ${warn}\n\n`).write();
             }
+
+      # 自带的 token 派发的 ci 跑完不会触发 workflow_run，但可以用它直接启动本工作流（workflow_dispatch 是例外）。
+      # 所以在这里等 main 的 test 出结果，绿了就启动下一轮；红了停下，等人修。没有可合的 PR 时，下一轮什么也不合，自然停住
+      - name: Next round
+        if: steps.dispatch.outputs.ok == 'true' && env.HAS_CUSTOM_TOKEN != 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          HAS_CUSTOM_TOKEN: ${{ secrets.STITCH_AUTO_MERGE_TOKEN != '' }}
+          MERGED_SHA: ${{ steps.merge.outputs.merged_sha }}
+        with:
+          script: |
+            const ref = process.env.MERGED_SHA;
+            let state = 'running';
+            for (let i = 0; i < 75 && state === 'running'; i++) { // 最多 25 分钟，ci 自己的上限是 20 分钟
+              await new Promise((r) => setTimeout(r, 20000));
+              const runs = (await github.paginate(github.rest.checks.listForRef, { ...context.repo, ref, per_page: 100 }))
+                .filter((r) => r.name === 'test' && r.app?.slug === 'github-actions')
+                .sort((a, b) => b.id - a.id);
+              if (runs.length && runs[0].status === 'completed') state = runs[0].conclusion;
+            }
+            const say = async (s) => { core.info(s); await core.summary.addRaw(`${s}\n\n`).write(); };
+            if (state !== 'success') {
+              await say(`main 的 test 是 ${state}，不接着合`);
+              return;
+            }
+            await github.rest.actions.createWorkflowDispatch({ ...context.repo, workflow_id: 'stitch-auto-merge.yml', ref: 'main', inputs: { dry_run: 'false' } });
+            await say('main 的 test 过了，已启动下一轮');

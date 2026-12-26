@@ -46,23 +46,61 @@ export function findChrome(envObj = process.env) {
 
 // ---------- 打分要用的：页面里量 ----------
 export const MEASURE = `(() => {
-  const main = document.getElementById('main');
+  const main = document.getElementById('main') || document.body;
   const mw = main ? main.getBoundingClientRect().width : innerWidth;
-  const vis = (el, stop) => { for (let e = el; e && e !== stop; e = e.parentElement) { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false; } return true; };
+  const HIDDEN_SEL = 'defs, clipPath, mask, pattern, marker, symbol, .st-off, .st-frame:not(.on)';
+  const vis = (el, stop) => {
+    if (!el || el.closest(HIDDEN_SEL)) return false;
+    for (let e = el; e && e !== stop; e = e.parentElement) {
+      const cs = getComputedStyle(e);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+    }
+    return true;
+  };
+  const countLeakedTokens = (root) => {
+    if (!root) return 0;
+    let total = 0;
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      const data = n.data || '';
+      if (!data.includes('VLMATHx')) continue;
+      const p = n.parentElement;
+      if (!p || p.closest('script, style, title, desc, ' + HIDDEN_SEL)) continue;
+      if (!vis(p, root.parentElement)) continue;
+      const matches = data.match(/VLMATHx\\d+x/g);
+      if (matches) total += matches.length;
+    }
+    return total;
+  };
+  const nonFallbackTextOf = (root) => {
+    let s = '';
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      const p = n.parentElement;
+      if (!p || p.closest('.view-fallback, .math-fallback, .katex-error, script, style, ' + HIDDEN_SEL)) continue;
+      if (!vis(p, root)) continue;
+      s += n.data || '';
+    }
+    return s.trim();
+  };
   const PRIMS = ${JSON.stringify(PRIMITIVE_SELECTOR)};
   const figs = [...document.querySelectorAll('#main .view-fig')].map((f, i) => {
     const r = f.getBoundingClientRect();
     const kind = ([...f.classList].find((c) => c.startsWith('v-')) || '').slice(2);
     const fallbackHints = [...f.querySelectorAll('.view-fallback')].filter((h) => vis(h, f)).length;
+    const mathFallbacks = [...f.querySelectorAll('.math-fallback')].filter((h) => vis(h, f)).length;
+    const katexErrors = [...f.querySelectorAll('.katex-error')].filter((h) => vis(h, f)).length;
+    const leakedMathTokens = countLeakedTokens(f);
     const figVisible = vis(f, main) && r.width > 0 && r.height > 0;
     let hasDomContent = false;
     if (figVisible) {
       for (const c of f.children) {
-        if (c.matches('figcaption, .view-fallback') || !vis(c, f)) continue;
+        if (c.matches('figcaption, .view-fallback, .math-fallback, .katex-error') || !vis(c, f)) continue;
         const cr = c.getBoundingClientRect();
         if (cr.width <= 0 || cr.height <= 0) continue;
-        const nonFallbackText = (c.innerText || c.textContent || '').trim();
-        const hasStructChild = c.querySelector('li, td, th, dt, dd, pre, code, span, b, div, svg, .katex') !== null;
+        const nonFallbackText = nonFallbackTextOf(c);
+        const hasStructChild = [...c.querySelectorAll('li, td, th, dt, dd, pre, code:not(.math-fallback), span:not(.katex-error), b, div, svg, .katex')]
+          .some((el) => !el.closest('.view-fallback, .math-fallback, .katex-error') && vis(el, c));
         if (nonFallbackText.length > 0 || hasStructChild) {
           hasDomContent = true;
           break;
@@ -107,9 +145,307 @@ export const MEASURE = `(() => {
       }
     }
     const tooWide = r.width > mw + 2 || (innerWidth >= 900 && dwOverflowPx > 2);
-    return { i, kind, width: Math.round(r.width), height: Math.round(r.height), dwOverflowPx, tooWide, svgs, primitives, fallbackHints, hasDomContent, texts, overlaps, outside };
+    return {
+      i, kind, width: Math.round(r.width), height: Math.round(r.height), dwOverflowPx, tooWide,
+      svgs, primitives, fallbackHints, mathFallbacks, katexErrors, leakedMathTokens,
+      hasDomContent, texts, overlaps, outside,
+    };
   });
-  return JSON.stringify({ figs, mainWidth: Math.round(mw), title: document.title, status: (document.getElementById('ask-status') || {}).textContent || '' });
+  const mathFallbacks = main ? [...main.querySelectorAll('.math-fallback')].filter((h) => vis(h, main.parentElement)).length : 0;
+  const katexErrors = main ? [...main.querySelectorAll('.katex-error')].filter((h) => vis(h, main.parentElement)).length : 0;
+  const leakedMathTokens = countLeakedTokens(main);
+  return JSON.stringify({
+    figs,
+    mathFallbacks,
+    katexErrors,
+    leakedMathTokens,
+    mainWidth: Math.round(mw),
+    title: document.title,
+    status: (document.getElementById('ask-status') || {}).textContent || '',
+  });
+})()`;
+
+export const MEASURE_DARK_CONTRAST = `(() => {
+  const HIDDEN_SEL = 'defs, clipPath, mask, pattern, marker, symbol, title, desc, .st-off, .st-frame:not(.on)';
+  const parseCssRgba = (raw) => {
+    const s = String(raw || '').trim();
+    if (!s || s === 'none' || s === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+    const hex = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(s);
+    if (hex) {
+      const h = hex[1];
+      if (h.length <= 4) {
+        return {
+          r: parseInt(h[0] + h[0], 16),
+          g: parseInt(h[1] + h[1], 16),
+          b: parseInt(h[2] + h[2], 16),
+          a: h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1,
+        };
+      }
+      return {
+        r: parseInt(h.slice(0, 2), 16),
+        g: parseInt(h.slice(2, 4), 16),
+        b: parseInt(h.slice(4, 6), 16),
+        a: h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
+      };
+    }
+    const rgb = /^rgba?\\(\\s*([0-9.]+)\\s*[,\\s]\\s*([0-9.]+)\\s*[,\\s]\\s*([0-9.]+)(?:\\s*[,/]\\s*([0-9.]+%?))?\\s*\\)$/i.exec(s);
+    if (rgb) {
+      let a = 1;
+      if (rgb[4] != null) a = rgb[4].endsWith('%') ? parseFloat(rgb[4]) / 100 : parseFloat(rgb[4]);
+      return { r: parseFloat(rgb[1]), g: parseFloat(rgb[2]), b: parseFloat(rgb[3]), a: Math.min(1, Math.max(0, Number.isFinite(a) ? a : 1)) };
+    }
+    const srgb = /^color\\(\\s*srgb\\s+([0-9.]+)\\s+([0-9.]+)\\s+([0-9.]+)(?:\\s*\\/\\s*([0-9.]+%?))?\\s*\\)$/i.exec(s);
+    if (srgb) {
+      let a = 1;
+      if (srgb[4] != null) a = srgb[4].endsWith('%') ? parseFloat(srgb[4]) / 100 : parseFloat(srgb[4]);
+      return {
+        r: parseFloat(srgb[1]) * 255,
+        g: parseFloat(srgb[2]) * 255,
+        b: parseFloat(srgb[3]) * 255,
+        a: Math.min(1, Math.max(0, Number.isFinite(a) ? a : 1)),
+      };
+    }
+    return null;
+  };
+  const compositeOver = (fg, alpha, bg) => {
+    const a = Math.min(1, Math.max(0, alpha));
+    const inv = 1 - a;
+    return { r: fg.r * a + bg.r * inv, g: fg.g * a + bg.g * inv, b: fg.b * a + bg.b * inv, a: 1 };
+  };
+  const relLum = (c) => {
+    const lin = (v) => {
+      const s = Math.min(255, Math.max(0, v)) / 255;
+      return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+  };
+  const wcagContrast = (c1, c2) => {
+    const l1 = relLum(c1), l2 = relLum(c2);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
+  const fmtRgb = (c) => 'rgb(' + Math.round(c.r) + ',' + Math.round(c.g) + ',' + Math.round(c.b) + ')';
+  const isVisible = (el) => {
+    if (!el || el.closest(HIDDEN_SEL)) return false;
+    for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+      const cs = getComputedStyle(cur);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+    }
+    return true;
+  };
+  const effectiveOpacity = (el, stop) => {
+    let op = 1;
+    for (let cur = el; cur && cur !== stop && cur.nodeType === 1; cur = cur.parentElement) {
+      const v = parseFloat(getComputedStyle(cur).opacity);
+      if (Number.isFinite(v)) op *= Math.min(1, Math.max(0, v));
+      if (op <= 0) return 0;
+    }
+    return op;
+  };
+  const resolveGradientStops = (svg, fillStr, visited) => {
+    const m = /url\\(\\s*['"]?#([^'")\\s]+)['"]?\\s*\\)/i.exec(String(fillStr || ''));
+    if (!m) return null;
+    const id = m[1];
+    const seen = visited || new Set();
+    if (seen.has(id)) return null;
+    seen.add(id);
+    const grad = (svg && svg.querySelector && typeof CSS !== 'undefined' && CSS.escape ? svg.querySelector('#' + CSS.escape(id)) : null) || document.getElementById(id);
+    if (!grad) return null;
+    const stops = grad.querySelectorAll('stop');
+    if (stops.length) {
+      const out = [];
+      stops.forEach((st) => {
+        const cs = getComputedStyle(st);
+        const c = parseCssRgba(cs.stopColor || st.getAttribute('stop-color') || '#000000');
+        const op = parseFloat(cs.stopOpacity);
+        if (c) out.push({ r: c.r, g: c.g, b: c.b, a: c.a * (Number.isFinite(op) ? op : 1) });
+      });
+      return out.length ? out : null;
+    }
+    const href = grad.getAttribute('href') || grad.getAttribute('xlink:href');
+    if (href && href.startsWith('#')) return resolveGradientStops(svg, 'url(' + href + ')', seen);
+    return null;
+  };
+  const rootStyle = getComputedStyle(document.documentElement);
+  const paperRgb = parseCssRgba(rootStyle.getPropertyValue('--paper')) || { r: 15, g: 20, b: 26, a: 1 };
+  const sheetRgb = parseCssRgba(rootStyle.getPropertyValue('--sheet')) || paperRgb;
+  const resolveContainerBg = (el) => {
+    const layers = [];
+    for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+      const bg = parseCssRgba(getComputedStyle(cur).backgroundColor);
+      if (bg && bg.a > 0) {
+        layers.push(bg);
+        if (bg.a >= 0.999) break;
+      }
+    }
+    let acc = sheetRgb;
+    for (let i = layers.length - 1; i >= 0; i--) {
+      acc = compositeOver(layers[i], layers[i].a, acc);
+    }
+    return acc;
+  };
+  const ctmScale = (ctm) => (ctm ? Math.min(Math.hypot(ctm.a, ctm.b), Math.hypot(ctm.c, ctm.d)) : 0);
+  const isLargeText = (px, weightRaw) => {
+    const w = parseInt(String(weightRaw || '400'), 10);
+    const bold = String(weightRaw || '').toLowerCase() === 'bold' || (Number.isFinite(w) && w >= 700);
+    return px >= 24 || (bold && px >= 18.66);
+  };
+  const root = document.getElementById('main') || document.body;
+  const issues = [];
+  let checked = 0;
+  const svgs = root ? [...root.querySelectorAll('svg')] : [];
+  for (const svg of svgs) {
+    if (!isVisible(svg)) continue;
+    const svgRect = svg.getBoundingClientRect();
+    if (svgRect.width < 40 || svgRect.height < 20) continue;
+    const baseBg = resolveContainerBg(svg);
+    const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\\s,]+/).map(Number);
+    const fallbackScale = (vb.length === 4 && vb[2] > 0 && vb[3] > 0) ? Math.min(svgRect.width / vb[2], svgRect.height / vb[3]) : 1;
+    const svgCTM = svg.getScreenCTM && svg.getScreenCTM();
+    const baseScale = ctmScale(svgCTM) || fallbackScale || 1;
+
+    const shapes = [];
+    for (const sh of svg.querySelectorAll('rect, circle, ellipse, polygon, path')) {
+      if (!isVisible(sh)) continue;
+      const cs = getComputedStyle(sh);
+      const rawFill = cs.fill;
+      if (!rawFill || rawFill === 'none') continue;
+      const effOp = effectiveOpacity(sh, svg);
+      const fillOp = parseFloat(cs.fillOpacity);
+      const effAlpha = effOp * (Number.isFinite(fillOp) ? Math.min(1, Math.max(0, fillOp)) : 1);
+      if (effAlpha <= 0) continue;
+      let colors = null;
+      if (/^url\\(/i.test(rawFill)) {
+        colors = resolveGradientStops(svg, rawFill);
+      } else {
+        const parsed = parseCssRgba(rawFill);
+        if (parsed && parsed.a > 0) colors = [parsed];
+      }
+      if (!colors || !colors.length) continue;
+      const rect = sh.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      shapes.push({ el: sh, tag: sh.tagName.toLowerCase(), rect, colors, effAlpha });
+    }
+
+    const sampleBackgrounds = (targetEl, rect) => {
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      let bgs = [baseBg];
+      for (let i = 0; i < shapes.length; i++) {
+        const sh = shapes[i];
+        if ((sh.el.compareDocumentPosition(targetEl) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) continue;
+        const r = sh.rect;
+        if (cx < r.left || cx > r.right || cy < r.top || cy > r.bottom) continue;
+        let hit = true;
+        if (sh.tag === 'circle' || sh.tag === 'ellipse') {
+          const rx = r.width / 2, ry = r.height / 2;
+          const nx = (cx - (r.left + rx)) / rx, ny = (cy - (r.top + ry)) / ry;
+          if (nx * nx + ny * ny > 1.05) hit = false;
+        } else if (sh.tag === 'path' || sh.tag === 'polygon') {
+          try {
+            if (typeof sh.el.isPointInFill === 'function' && typeof DOMPoint === 'function') {
+              const ctm = sh.el.getScreenCTM && sh.el.getScreenCTM();
+              if (ctm) {
+                const pt = new DOMPoint(cx, cy).matrixTransform(ctm.inverse());
+                hit = sh.el.isPointInFill(pt);
+              }
+            }
+          } catch { /* fallback to bbox */ }
+        }
+        if (!hit) continue;
+        const next = [];
+        for (const bg of bgs) {
+          for (const c of sh.colors) {
+            const a = Math.min(1, Math.max(0, c.a * sh.effAlpha));
+            next.push(a <= 0 ? bg : compositeOver(c, a, bg));
+          }
+        }
+        bgs = next.length > 8 ? [next[0], next[next.length - 1]] : next;
+      }
+      return bgs;
+    };
+
+    const evalContrast = (kind, label, fgColor, fgAlpha, bgs, fontPx, fontWeight) => {
+      const required = isLargeText(fontPx, fontWeight) ? 3.0 : 4.5;
+      let worst = Infinity;
+      let worstBg = bgs[0];
+      let worstFg = fgColor;
+      for (const bg of bgs) {
+        const effA = Math.min(1, Math.max(0, fgColor.a * fgAlpha));
+        const effFg = effA < 1 ? compositeOver(fgColor, effA, bg) : fgColor;
+        const cr = wcagContrast(effFg, bg);
+        if (cr < worst) { worst = cr; worstBg = bg; worstFg = effFg; }
+      }
+      checked++;
+      if (worst < required) {
+        issues.push({
+          kind,
+          text: String(label || '').replace(/\\s+/g, ' ').trim().slice(0, 40),
+          fg: fmtRgb(worstFg),
+          bg: fmtRgb(worstBg),
+          ratio: Number(worst.toFixed(2)),
+          required,
+        });
+      }
+    };
+
+    for (const el of svg.querySelectorAll('text, tspan')) {
+      if (!isVisible(el)) continue;
+      const txt = (el.textContent || '').trim();
+      if (!txt) continue;
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'text' && el.querySelector('tspan')) {
+        let hasDirect = false;
+        for (let n = el.firstChild; n; n = n.nextSibling) {
+          if (n.nodeType === 3 && n.data && n.data.trim()) { hasDirect = true; break; }
+        }
+        if (!hasDirect) continue;
+      }
+      const cs = getComputedStyle(el);
+      if (!cs.fill || cs.fill === 'none') continue;
+      const fg = parseCssRgba(cs.fill);
+      if (!fg || fg.a <= 0) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      const effOp = effectiveOpacity(el, svg);
+      const fillOp = parseFloat(cs.fillOpacity);
+      const fgAlpha = effOp * (Number.isFinite(fillOp) ? Math.min(1, Math.max(0, fillOp)) : 1);
+      if (fgAlpha <= 0) continue;
+      const elScale = ctmScale(el.getScreenCTM && el.getScreenCTM()) || baseScale;
+      const fontPx = (parseFloat(cs.fontSize) || 14) * elScale;
+      const bgs = sampleBackgrounds(el, rect);
+      evalContrast('svg-text', txt, fg, fgAlpha, bgs, fontPx, cs.fontWeight);
+    }
+
+    for (const fo of svg.querySelectorAll('foreignObject.vlm-fo')) {
+      if (!isVisible(fo)) continue;
+      const box = fo.querySelector('.vlm') || fo.querySelector('.vlm-box') || fo;
+      if (!isVisible(box)) continue;
+      const txt = (box.textContent || '').trim();
+      if (!txt) continue;
+      const rect = box.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      const colorEl = fo.querySelector('.katex') || fo.querySelector('.vlm') || fo.querySelector('.vlm-box') || fo;
+      const cs = getComputedStyle(colorEl);
+      const fg = parseCssRgba(cs.color);
+      if (!fg || fg.a <= 0) continue;
+      const fgAlpha = effectiveOpacity(colorEl, svg);
+      if (fgAlpha <= 0) continue;
+      let bgs = sampleBackgrounds(fo, rect);
+      for (const layerEl of [fo.querySelector('.vlm-box'), fo.querySelector('.vlm')]) {
+        if (!layerEl) continue;
+        const lbg = parseCssRgba(getComputedStyle(layerEl).backgroundColor);
+        if (lbg && lbg.a > 0) bgs = bgs.map((bg) => compositeOver(lbg, lbg.a, bg));
+      }
+      const fontPx = parseFloat(cs.fontSize) || 14;
+      evalContrast('svg-katex', txt, fg, fgAlpha, bgs, fontPx, cs.fontWeight);
+    }
+  }
+  return JSON.stringify({
+    isDark: !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches),
+    checked,
+    violations: issues.length,
+    issues: issues.slice(0, 20),
+  });
 })()`;
 
 const SVG_PARSE = (svgs) => `(() => { const P = new DOMParser(); return JSON.stringify(${JSON.stringify(svgs)}.map((s) => { const d = P.parseFromString(s, 'image/svg+xml'); const e = d.querySelector('parsererror'); return e ? (e.textContent || 'parsererror').slice(0, 200) : ''; })); })()`;
@@ -233,6 +569,13 @@ export function getRenderedStats(r) {
   const renderedSvgs = r?.layout?.renderedSvgs ?? figs.reduce((a, f) => a + (f.svgs || 0), 0);
   const primitives = r?.layout?.primitives ?? figs.reduce((a, f) => a + (f.primitives || 0), 0);
   const fallbackHints = r?.layout?.fallbackHints ?? figs.reduce((a, f) => a + (f.fallbackHints || 0), 0);
+  const figMathFallbacks = figs.reduce((a, f) => a + (f.mathFallbacks || 0), 0);
+  const figKatexErrors = figs.reduce((a, f) => a + (f.katexErrors || 0), 0);
+  const figLeakedMathTokens = figs.reduce((a, f) => a + (f.leakedMathTokens || 0), 0);
+  const mathFallbacks = Math.max(r?.layout?.mathFallbacks || 0, figMathFallbacks);
+  const katexErrors = Math.max(r?.layout?.katexErrors || 0, figKatexErrors);
+  const leakedMathTokens = Math.max(r?.layout?.leakedMathTokens || 0, figLeakedMathTokens);
+  const darkContrastViolations = r?.dark?.contrastViolations ?? r?.layout?.darkContrastViolations ?? 0;
 
   let svgFigs = 0;
   let htmlFigs = 0;
@@ -240,14 +583,17 @@ export function getRenderedStats(r) {
   let blankSvgFigs = 0;
   let healthyHtmlFigs = 0;
   let emptyHtmlFigs = 0;
+  let degradedMathFigs = 0;
 
   for (const f of figs) {
     const kind = String(f?.kind || '');
     const fFallbacks = f?.fallbackHints || 0;
+    const fMathIssues = (f?.mathFallbacks || 0) + (f?.katexErrors || 0) + (f?.leakedMathTokens || 0);
     if (SVG_VIEW_KIND_SET.has(kind)) {
       svgFigs++;
       if ((f?.svgs || 0) >= 1 && (f?.primitives || 0) > 0 && fFallbacks === 0) {
-        healthySvgFigs++;
+        if (fMathIssues === 0) healthySvgFigs++;
+        else degradedMathFigs++;
       } else {
         blankSvgFigs++;
       }
@@ -258,7 +604,8 @@ export function getRenderedStats(r) {
         ? ((f?.texts || 0) > 0 || (f?.width || 0) > 0)
         : !!f.hasDomContent;
       if (hasDom && hasHeight && fFallbacks === 0) {
-        healthyHtmlFigs++;
+        if (fMathIssues === 0) healthyHtmlFigs++;
+        else degradedMathFigs++;
       } else {
         emptyHtmlFigs++;
       }
@@ -269,13 +616,18 @@ export function getRenderedStats(r) {
   const declaredViews = Math.max(r?.views || 0, totalFigs);
   const missingFigs = Math.max(0, (r?.views || 0) - totalFigs);
   const healthyFigs = healthySvgFigs + healthyHtmlFigs;
-  const unhealthyFigs = blankSvgFigs + emptyHtmlFigs + missingFigs;
+  const unhealthyFigs = blankSvgFigs + emptyHtmlFigs + degradedMathFigs + missingFigs;
   const hasSvgViews = svgFigs > 0 || (r?.kinds || []).some((k) => SVG_VIEW_KIND_SET.has(k)) || (r?.svg?.count || 0) > 0;
 
   return {
     renderedSvgs,
     primitives,
     fallbackHints,
+    mathFallbacks,
+    katexErrors,
+    leakedMathTokens,
+    degradedMathFigs,
+    darkContrastViolations,
     totalFigs,
     declaredViews,
     missingFigs,
@@ -294,10 +646,11 @@ export function getRenderedStats(r) {
 export function score(r) {
   // 客观分（满分 100），按视图类型分轨逐图评测（SVG_VIEW_KINDS 校验 SVG/图元，其余 11 类校验可见非空 DOM）：
   // 格式与视觉门禁 30（checkTopic 无错误且 visual-validator 门禁通过；json_format -30、view_required -20、其余每项 -15）；
-  // 至少一张图 15；逐图渲染健康分 15（全部声明视图有效渲染、无回退提示且磁盘 SVG 全部能解析得满分，异常按健康率/失败数扣分或清零）；
+  // 至少一张图 15；逐图渲染健康分 15（全部声明视图有效渲染、无回退/公式降级且磁盘 SVG 全部能解析得满分，异常按健康率/失败数扣分或清零）；
   // 布局分（字不压字 15 每处扣 3；字不出图/图不超宽/无回退/无空白图 10 每处扣 2）在有图且至少有一张图有效渲染时发放；
   // 用了一步步翻 / data-step / data-say / SMIL 动画 10；check.mjs 正常跑完 6 视口且没有新问题 5；
-  // 页面运行时异常 pageErrors 每条扣 5（最多扣 20）。
+  // 页面运行时异常 pageErrors 每条扣 5（最多扣 20）；
+  // KaTeX 降级/报错/占位符残留每处扣 8/8/10（最多扣 25）；暗色模式低对比度违例每处扣 5（最多扣 20）。
   if (!r?.answered) return 0;
   let s = 0;
   if (!r.format?.errors?.length) {
@@ -317,6 +670,10 @@ export function score(r) {
     healthyFigs,
     unhealthyFigs,
     fallbackHints,
+    mathFallbacks,
+    katexErrors,
+    leakedMathTokens,
+    darkContrastViolations,
   } = getRenderedStats(r);
   const svgInvalid = r.svg?.invalid || 0;
   if (r.views > 0) s += 15;
@@ -337,7 +694,9 @@ export function score(r) {
   if (r.anim?.any) s += 10;
   if (r.check && !r.check.failed && (r.check.newIssues?.length || 0) === 0) s += 5;
   const pageErrPenalty = Math.min(20, 5 * (r.pageErrors?.length || 0));
-  return Math.max(0, s - pageErrPenalty);
+  const mathPenalty = Math.min(25, 8 * mathFallbacks + 8 * katexErrors + 10 * leakedMathTokens);
+  const darkContrastPenalty = Math.min(20, 5 * darkContrastViolations);
+  return Math.max(0, s - pageErrPenalty - mathPenalty - darkContrastPenalty);
 }
 
 export function checkDryRunGate(results, baseline) {
@@ -349,6 +708,10 @@ export function checkDryRunGate(results, baseline) {
       renderedSvgs,
       primitives,
       fallbackHints,
+      mathFallbacks,
+      katexErrors,
+      leakedMathTokens,
+      darkContrastViolations,
       missingFigs,
       blankSvgFigs,
       emptyHtmlFigs,
@@ -368,7 +731,12 @@ export function checkDryRunGate(results, baseline) {
     if (emptyHtmlFigs > 0) reasons.push(`存在空白 HTML 图块(${emptyHtmlFigs})`);
     if (missingFigs > 0) reasons.push(`未渲染出全部图块(缺${missingFigs})`);
     if (fallbackHints > 0) reasons.push(`存在渲染回退提示(${fallbackHints})`);
-    if ((r.views || 0) > 0 && healthyFigs === 0 && blankSvgFigs === 0 && emptyHtmlFigs === 0 && missingFigs === 0) {
+    if (mathFallbacks > 0) reasons.push(`存在 KaTeX 降级(${mathFallbacks})`);
+    if (katexErrors > 0) reasons.push(`存在 KaTeX 错误(${katexErrors})`);
+    if (leakedMathTokens > 0) reasons.push(`存在未替换公式占位符(${leakedMathTokens})`);
+    if (r.dark?.failed) reasons.push(`暗色模式检查失败(${r.dark.error || 'unknown'})`);
+    if (darkContrastViolations > 0) reasons.push(`暗色对比度不足(${darkContrastViolations})`);
+    if ((r.views || 0) > 0 && healthyFigs === 0 && blankSvgFigs === 0 && emptyHtmlFigs === 0 && missingFigs === 0 && mathFallbacks === 0 && katexErrors === 0 && leakedMathTokens === 0) {
       reasons.push('有效渲染图块不足(0)');
     }
     if (hasSvgViews && !r.anim?.any) reasons.push('缺少一步步/动画');
@@ -402,6 +770,10 @@ export function summaryMd(res) {
       renderedSvgs,
       primitives,
       fallbackHints,
+      mathFallbacks,
+      katexErrors,
+      leakedMathTokens,
+      darkContrastViolations,
       healthyFigs,
       declaredViews,
       blankSvgFigs,
@@ -414,6 +786,10 @@ export function summaryMd(res) {
     if (emptyHtmlFigs) anomalies.push(`空HTML ${emptyHtmlFigs}`);
     if (missingFigs) anomalies.push(`缺图 ${missingFigs}`);
     if (fallbackHints) anomalies.push(`回退 ${fallbackHints}`);
+    if (mathFallbacks) anomalies.push(`公式降级 ${mathFallbacks}`);
+    if (katexErrors) anomalies.push(`KaTeX错 ${katexErrors}`);
+    if (leakedMathTokens) anomalies.push(`占位符 ${leakedMathTokens}`);
+    if (darkContrastViolations) anomalies.push(`暗色对比度 ${darkContrastViolations}`);
     const svgPart = (r.svg?.count || renderedSvgs)
       ? `SVG ${renderedSvgs}/${r.svg?.count ?? 0} · ${primitives} 图元`
       : '纯HTML';
@@ -432,11 +808,28 @@ export function summaryMd(res) {
   const notes = [];
   if (res.baseline?.failed) notes.push(`- 基线 check.mjs 失败：${esc(res.baseline.error || 'exit ' + res.baseline.exit)}`);
   for (const r of res.results) {
-    const { blankSvgFigs, emptyHtmlFigs, missingFigs, fallbackHints } = getRenderedStats(r);
+    const {
+      blankSvgFigs,
+      emptyHtmlFigs,
+      missingFigs,
+      fallbackHints,
+      mathFallbacks,
+      katexErrors,
+      leakedMathTokens,
+      darkContrastViolations,
+    } = getRenderedStats(r);
     if (blankSvgFigs > 0) notes.push(`- \`${r.id}\` 空白 SVG 图块：${blankSvgFigs} 张`);
     if (emptyHtmlFigs > 0) notes.push(`- \`${r.id}\` 空白 HTML 图块：${emptyHtmlFigs} 张`);
     if (missingFigs > 0) notes.push(`- \`${r.id}\` 缺失渲染图块：${missingFigs} 张`);
     if (fallbackHints > 0) notes.push(`- \`${r.id}\` 渲染回退提示：${fallbackHints} 处`);
+    if (mathFallbacks > 0) notes.push(`- \`${r.id}\` KaTeX 降级节点：${mathFallbacks} 处`);
+    if (katexErrors > 0) notes.push(`- \`${r.id}\` KaTeX 错误节点：${katexErrors} 处`);
+    if (leakedMathTokens > 0) notes.push(`- \`${r.id}\` 未替换公式占位符：${leakedMathTokens} 处`);
+    if (r.dark?.failed) notes.push(`- \`${r.id}\` 暗色模式检查失败：${esc(r.dark.error || 'unknown')}`);
+    if (darkContrastViolations > 0) notes.push(`- \`${r.id}\` 暗色对比度不足：${darkContrastViolations} 处`);
+    for (const issue of (r.dark?.issues || []).slice(0, 5)) {
+      notes.push(`- \`${r.id}\` 暗色对比度（${esc(issue.kind)}）：「${esc(issue.text)}」对比度 ${issue.ratio}:1 < ${issue.required}:1（${esc(issue.fg)} on ${esc(issue.bg)}）`);
+    }
     for (const e of r.format?.errors || []) notes.push(`- \`${r.id}\` 格式：${esc(e)}`);
     for (const e of (r.visual?.errors || []).slice(0, 8)) notes.push(`- \`${r.id}\` 视觉门禁（${esc((r.visual.failedGates || []).join(', '))}）：${esc(e)}`);
     for (const e of r.svg?.errors || []) notes.push(`- \`${r.id}\` SVG 解析：${esc(e)}`);
@@ -447,7 +840,7 @@ export function summaryMd(res) {
   }
   if (notes.length) { L.push(''); L.push('<details><summary>细节</summary>'); L.push(''); L.push(...notes.slice(0, 80)); L.push(''); L.push('</details>'); }
   L.push('');
-  L.push(`截图（每题整页 + 每张图）、回答原文、results.json 在本次运行的 artifact \`live-visual-eval\` 里。分数是启发式：格式与视觉门禁 30 · 有图 15 · 逐图渲染健康（SVG 含图元且可解析 / 非 SVG 含可见 DOM 且无回退）15 · 字不重叠 15（需至少一张有效图） · 不出界/不超宽/无回退/无空白图 10（需至少一张有效图） · 一步步/动画 10 · check.mjs ${EXPECTED_CHECK_VIEWPORTS.length} 视口健康且无新问题 5 · 页面报错每条扣 5（封顶 20）。`);
+  L.push(`截图（每题整页 + 暗色整页 + 每张图）、回答原文、results.json 在本次运行的 artifact \`live-visual-eval\` 里。分数是启发式：格式与视觉门禁 30 · 有图 15 · 逐图渲染健康（SVG 含图元且可解析 / 非 SVG 含可见 DOM 且无回退/公式降级）15 · 字不重叠 15（需至少一张有效图） · 不出界/不超宽/无回退/无空白图 10（需至少一张有效图） · 一步步/动画 10 · check.mjs ${EXPECTED_CHECK_VIEWPORTS.length} 视口健康且无新问题 5 · 页面报错每条扣 5（封顶 20） · KaTeX 降级/错误/占位符残留扣分（封顶 25） · 暗色对比度不足每处扣 5（封顶 20）。`);
   return L.join('\n') + '\n';
 }
 
@@ -620,7 +1013,20 @@ async function main() {
       format: { errors: [], warnings: [] },
       visual: { ok: false, failedGates: [], errors: [], gates: {} },
       svg: { count: 0, rendered: 0, primitives: 0, invalid: 0, errors: [] },
-      layout: { overlaps: 0, outside: 0, tooWide: 0, renderedSvgs: 0, primitives: 0, fallbackHints: 0, figs: [] },
+      layout: {
+        overlaps: 0,
+        outside: 0,
+        tooWide: 0,
+        renderedSvgs: 0,
+        primitives: 0,
+        fallbackHints: 0,
+        mathFallbacks: 0,
+        katexErrors: 0,
+        leakedMathTokens: 0,
+        darkContrastViolations: 0,
+        figs: [],
+      },
+      dark: { checked: 0, contrastViolations: 0, issues: [], failed: false, error: '' },
       anim: {}, check: null, pageErrors: [], screens: [],
     };
     const tab = await openTab(chrome);
@@ -685,6 +1091,9 @@ async function main() {
       const renderedSvgs = m.figs.reduce((a, f) => a + (f.svgs || 0), 0);
       const primitives = m.figs.reduce((a, f) => a + (f.primitives || 0), 0);
       const fallbackHints = m.figs.reduce((a, f) => a + (f.fallbackHints || 0), 0);
+      const mathFallbacks = Math.max(m.mathFallbacks || 0, m.figs.reduce((a, f) => a + (f.mathFallbacks || 0), 0));
+      const katexErrors = Math.max(m.katexErrors || 0, m.figs.reduce((a, f) => a + (f.katexErrors || 0), 0));
+      const leakedMathTokens = Math.max(m.leakedMathTokens || 0, m.figs.reduce((a, f) => a + (f.leakedMathTokens || 0), 0));
       r.svg.rendered = renderedSvgs;
       r.svg.primitives = primitives;
       r.layout = {
@@ -694,8 +1103,43 @@ async function main() {
         renderedSvgs,
         primitives,
         fallbackHints,
+        mathFallbacks,
+        katexErrors,
+        leakedMathTokens,
+        darkContrastViolations: 0,
         figs: m.figs,
       };
+      // 复用当前 CDP 标签页模拟 prefers-color-scheme: dark，等待主题样式与 data-vl-contrast-guard 生效后采样暗色对比度与截图，再恢复浅色
+      try {
+        await tab.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+        await sleep(250);
+        const darkRaw = await tab.ev(MEASURE_DARK_CONTRAST);
+        const darkMeasured = JSON.parse(darkRaw || '{}');
+        r.dark = {
+          checked: darkMeasured.checked || 0,
+          contrastViolations: darkMeasured.violations || 0,
+          issues: Array.isArray(darkMeasured.issues) ? darkMeasured.issues : [],
+          failed: darkMeasured.isDark === false,
+          error: darkMeasured.isDark === false ? 'prefers-color-scheme: dark 未生效' : '',
+        };
+        r.layout.darkContrastViolations = r.dark.contrastViolations;
+        if (await tab.shot(path.join(OUT, 'screens', item.id + '-page-dark.png'))) {
+          r.screens.push(item.id + '-page-dark.png');
+        }
+      } catch (darkErr) {
+        r.dark = {
+          checked: 0,
+          contrastViolations: 0,
+          issues: [],
+          failed: true,
+          error: String(darkErr?.message || darkErr).slice(0, 200),
+        };
+      } finally {
+        try {
+          await tab.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+          await sleep(150);
+        } catch { /* ignore */ }
+      }
       const figStats = getRenderedStats(r);
       r.layout.healthyFigs = figStats.healthyFigs;
       r.layout.blankSvgFigs = figStats.blankSvgFigs;

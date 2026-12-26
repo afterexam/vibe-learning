@@ -132,6 +132,16 @@ test('vendor/vl-theme.css light & dark tokens satisfy WCAG 2.2 SC 1.4.3 and SC 1
         assert.ok(cr >= 3.0, `${mode} ${tok} (${t[tok]}) on ${bgName} contrast ${cr.toFixed(2)}:1 < 3.0:1`);
       }
     }
+
+    // SC 1.4.11: Shared interactive hover & active border tokens >= 3.0:1 on --sheet, --paper, and --accent-soft
+    for (const tok of ['--border-interactive-hover', '--border-interactive-active']) {
+      assert.ok(t[tok], `${mode} must define ${tok} in vendor/vl-theme.css`);
+      const fg = parseHex(t[tok]);
+      for (const [bgName, bg] of [['--sheet', sheet], ['--paper', paper], ['--accent-soft', accentSoft]]) {
+        const cr = contrastRatio(fg, bg);
+        assert.ok(cr >= 3.0, `${mode} ${tok} (${t[tok]}) on ${bgName} (${t[bgName]}) contrast ${cr.toFixed(2)}:1 < 3.0:1`);
+      }
+    }
   }
 });
 
@@ -555,6 +565,74 @@ test('template.html: .inv and .inv:hover borders meet WCAG 2.2 SC 1.4.11 (>= 3.0
       }
     }
   }
+});
+
+function findLowContrastInteractiveMixBorders(src, isHtml = false) {
+  const cssBlocks = isHtml
+    ? [...src.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1])
+    : [src];
+  const violations = [];
+  const interactiveSelRe = /(:hover|\.on\b|\[aria-pressed="true"\]|:active|:focus(?:-visible|-within)?)/;
+  const lowContrastMixBorderRe = /border(?:-color)?\s*:[^;]*color-mix\([^;]*var\(--rule(?:\s*,[^)]*)?\)/i;
+
+  for (const rawCss of cssBlocks) {
+    const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const m of css.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
+      const selector = m[1].trim().replace(/\s+/g, ' ');
+      const body = m[2].trim();
+      if (!selector || !interactiveSelRe.test(selector)) continue;
+      if (lowContrastMixBorderRe.test(body)) {
+        violations.push({ selector, body });
+      }
+    }
+  }
+  return violations;
+}
+
+test('interactive hover & active borders across vl-a11y.css, template.html, and home.html use shared semantic tokens without color-mix(..., var(--rule))', () => {
+  const a11yCss = fs.readFileSync(path.join(HERE, 'vendor', 'vl-a11y.css'), 'utf8');
+  const tmpl = fs.readFileSync(path.join(HERE, 'template.html'), 'utf8');
+  const home = fs.readFileSync(path.join(HERE, 'home.html'), 'utf8');
+
+  // Verify active border rules use var(--border-interactive-active)
+  const motionOnMatch = a11yCss.match(/\.vl-motion-btn\[aria-pressed="true"\],\s*\.vl-motion-btn\.on\s*\{([^}]*)\}/);
+  assert.ok(motionOnMatch, 'Expected .vl-motion-btn[aria-pressed="true"], .vl-motion-btn.on rule in vendor/vl-a11y.css');
+  assert.match(motionOnMatch[1], /border-color:\s*var\(--border-interactive-active,\s*#3B51CC\)\s*;/);
+
+  for (const sel of ['.ico.on', '.btn.on']) {
+    const body = getCssRuleBody(tmpl, sel);
+    assert.match(body, /border-color:\s*var\(--border-interactive-active\)\s*;/, `template.html ${sel} must use var(--border-interactive-active)`);
+  }
+
+  // Verify hover border rules use var(--border-interactive-hover)
+  for (const sel of ['.modesel-btn:hover', '.card:hover', '.ico:hover', '.rt-card:hover']) {
+    const body = getCssRuleBody(tmpl, sel);
+    assert.match(body, /border-color:\s*var\(--border-interactive-hover\)\s*;/, `template.html ${sel} must use var(--border-interactive-hover)`);
+  }
+  for (const sel of ['.modesel-btn:hover', '.proj:hover', '.model:hover', '.starters button:hover']) {
+    const body = getCssRuleBody(home, sel);
+    assert.match(body, /border-color:\s*var\(--border-interactive-hover\)\s*;/, `home.html ${sel} must use var(--border-interactive-hover)`);
+  }
+
+  // Static repository scan: no interactive border-color may use color-mix(..., var(--rule))
+  for (const [file, src, isHtml] of [
+    ['vendor/vl-a11y.css', a11yCss, false],
+    ['template.html', tmpl, true],
+    ['home.html', home, true],
+  ]) {
+    const violations = findLowContrastInteractiveMixBorders(src, isHtml);
+    assert.deepEqual(
+      violations,
+      [],
+      `${file} must not use color-mix(..., var(--rule)) on interactive border-color: ${JSON.stringify(violations)}`,
+    );
+  }
+
+  // Self-check: ensure the static scanner reliably catches a reverted color-mix(..., var(--rule)) rule
+  const sampleRegression = '.proj:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--rule)); }';
+  assert.equal(findLowContrastInteractiveMixBorders(sampleRegression, false).length, 1);
+  const sampleFallbackRegression = '.vl-motion-btn.on { border-color: color-mix(in srgb, var(--accent, #2E44C6) 50%, var(--rule, #D5DCE4)); }';
+  assert.equal(findLowContrastInteractiveMixBorders(sampleFallbackRegression, false).length, 1);
 });
 
 async function connectCdp(chromeProc, port) {

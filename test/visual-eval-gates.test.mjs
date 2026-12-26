@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   EXPECTED_CHECK_VIEWPORTS,
   MEASURE,
+  MEASURE_DARK_CONTRAST,
   animStats,
   analyzeVisual,
   getRenderedStats,
@@ -967,5 +969,404 @@ test('E2E dry-run fixtures: pure text, empty SVG, text-wall SVG, and log-scale d
     assert.match(mixedFailures[0], /存在渲染回退提示\(1\)/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('score(), checkDryRunGate() & summaryMd(): mathFallbacks, katexErrors, leakedMathTokens, and darkContrastViolations deduct score and block gate', () => {
+  // 1. 公式图块降级（.math-fallback，且 hasDomContent=false）
+  const rMathFig = makeHealthyResult({
+    id: 'math-fallback-fig',
+    views: 2,
+    kinds: ['draw', 'formula'],
+    svg: { count: 1, rendered: 1, primitives: 3, invalid: 0, errors: [] },
+    layout: {
+      overlaps: 0,
+      outside: 0,
+      tooWide: 0,
+      renderedSvgs: 1,
+      primitives: 3,
+      fallbackHints: 0,
+      mathFallbacks: 1,
+      katexErrors: 0,
+      leakedMathTokens: 0,
+      darkContrastViolations: 0,
+      figs: [
+        { i: 0, kind: 'draw', width: 700, height: 220, tooWide: false, svgs: 1, primitives: 3, fallbackHints: 0, mathFallbacks: 0, katexErrors: 0, leakedMathTokens: 0, hasDomContent: true, texts: 4, overlaps: 0, outside: 0 },
+        { i: 1, kind: 'formula', width: 700, height: 80, tooWide: false, svgs: 0, primitives: 0, fallbackHints: 0, mathFallbacks: 1, katexErrors: 0, leakedMathTokens: 0, hasDomContent: false, texts: 0, overlaps: 0, outside: 0 },
+      ],
+    },
+  });
+  const statsMathFig = getRenderedStats(rMathFig);
+  assert.equal(statsMathFig.mathFallbacks, 1);
+  assert.equal(statsMathFig.emptyHtmlFigs, 1);
+  assert.equal(statsMathFig.healthyFigs, 1);
+  rMathFig.score = score(rMathFig);
+  assert.ok(rMathFig.score < 90, `Expected math-fallback figure score < 90, got ${rMathFig.score}`);
+  const failMathFig = checkDryRunGate([rMathFig], { failed: false, issues: [] });
+  assert.equal(failMathFig.length, 1);
+  assert.match(failMathFig[0], /存在 KaTeX 降级\(1\)/);
+
+  // 2. 正文中的 .katex-error 与 VLMATHx0x 残留占位符
+  const rProseMath = makeHealthyResult({
+    id: 'prose-math-leak',
+    layout: {
+      ...makeHealthyResult().layout,
+      mathFallbacks: 0,
+      katexErrors: 1,
+      leakedMathTokens: 1,
+    },
+  });
+  rProseMath.score = score(rProseMath);
+  assert.equal(rProseMath.score, 82); // 100 - 8 (katexErrors) - 10 (leakedMathTokens)
+  const failProse = checkDryRunGate([rProseMath], { failed: false, issues: [] });
+  assert.equal(failProse.length, 1);
+  assert.match(failProse[0], /存在 KaTeX 错误\(1\)/);
+  assert.match(failProse[0], /存在未替换公式占位符\(1\)/);
+
+  // 3. 暗色模式对比度违例
+  const rDarkBad = makeHealthyResult({
+    id: 'dark-low-contrast',
+    dark: {
+      checked: 8,
+      contrastViolations: 2,
+      issues: [
+        { kind: 'svg-text', text: '暗灰标签', fg: 'rgb(51,51,51)', bg: 'rgb(22,28,36)', ratio: 1.32, required: 4.5 },
+        { kind: 'svg-katex', text: 'E=mc^2', fg: 'rgb(60,60,60)', bg: 'rgb(22,28,36)', ratio: 1.54, required: 4.5 },
+      ],
+      failed: false,
+      error: '',
+    },
+  });
+  rDarkBad.score = score(rDarkBad);
+  assert.equal(rDarkBad.score, 90); // 100 - 2 * 5
+  const failDark = checkDryRunGate([rDarkBad], { failed: false, issues: [] });
+  assert.equal(failDark.length, 1);
+  assert.match(failDark[0], /暗色对比度不足\(2\)/);
+
+  // 4. summaryMd 应呈现公式降级、KaTeX 错、占位符与暗色对比度明细
+  const md = summaryMd({
+    dryRun: false,
+    mode: 'deep',
+    model: 'test',
+    commit: 'abc1234',
+    finishedAt: '2026-01-01T00:00:00Z',
+    baseline: { exit: 0, failed: false, issues: [] },
+    results: [rMathFig, rProseMath, rDarkBad],
+  });
+  assert.match(md, /公式降级 1/);
+  assert.match(md, /KaTeX错 1/);
+  assert.match(md, /占位符 1/);
+  assert.match(md, /暗色对比度 2/);
+  assert.match(md, /暗色对比度（svg-katex）：「E=mc\^2」/);
+});
+
+test('MEASURE headless Chrome: excludes .math-fallback from hasDomContent, detects .katex-error and VLMATHx0x, and skips hidden nodes', { skip: !CHROME }, () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-measure-math-'));
+  try {
+    const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; padding: 16px; }
+  #main { width: 720px; }
+  .view-fig { width: 420px; margin: 0 0 12px 0; }
+  .st-off { display: none; }
+</style>
+</head>
+<body>
+  <div id="main">
+    <p>正文泄漏占位符 VLMATHx0x 和一个可见报错 <span class="katex-error">\\bad</span>。</p>
+    <p style="display:none"><code class="math-fallback">hidden fallback</code> VLMATHx99x</p>
+    <figure class="view-fig v-formula">
+      <div class="fm"><code class="math-fallback">\\unknownmacro{x}</code></div>
+      <figcaption>公式降级测试</figcaption>
+    </figure>
+    <figure class="view-fig v-draw">
+      <div class="dw">
+        <svg viewBox="0 0 300 120" width="300" height="120">
+          <defs>
+            <text x="10" y="20">VLMATHx88x</text>
+          </defs>
+          <rect x="10" y="10" width="280" height="100" fill="#222a4d"/>
+          <text x="20" y="60" fill="#e3e8ee">可见占位符 VLMATHx1x</text>
+          <g class="st-off">
+            <text x="20" y="90" fill="#e3e8ee">隐藏步骤 VLMATHx77x</text>
+          </g>
+        </svg>
+      </div>
+    </figure>
+  </div>
+  <script>
+    const pre = document.createElement('pre');
+    pre.id = 'measure-result';
+    pre.textContent = ${MEASURE};
+    document.body.appendChild(pre);
+  </script>
+</body>
+</html>`;
+    const file = path.join(tmpRoot, 'index.html');
+    fs.writeFileSync(file, html);
+    const dom = execFileSync(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1000,800', '--virtual-time-budget=3000', '--dump-dom', pathToFileURL(file).href], {
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const m = dom.match(/<pre id="measure-result">([\s\S]*?)<\/pre>/);
+    assert.ok(m, 'measure-result should be rendered');
+    const measured = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+    assert.equal(measured.figs.length, 2);
+    // formula 图块仅含 <code class="math-fallback">：hasDomContent 必须为 false，mathFallbacks 为 1
+    assert.equal(measured.figs[0].kind, 'formula');
+    assert.equal(measured.figs[0].hasDomContent, false);
+    assert.equal(measured.figs[0].mathFallbacks, 1);
+    // draw 图块含 1 个可见 VLMATHx1x（跳过 defs 和 .st-off 中的占位符）
+    assert.equal(measured.figs[1].leakedMathTokens, 1);
+    // #main 汇总：1 个可见 .math-fallback，1 个可见 .katex-error，2 个可见 VLMATHx*x（正文 1 + SVG 1）
+    assert.equal(measured.mathFallbacks, 1);
+    assert.equal(measured.katexErrors, 1);
+    assert.equal(measured.leakedMathTokens, 2);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('MEASURE_DARK_CONTRAST headless Chrome CDP: catches low-contrast dark SVG text & KaTeX while passing compliant/transparent/gradient/hidden nodes', { skip: !CHROME }, async (t) => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-dark-contrast-'));
+  const profDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-dark-prof-'));
+  const port = await new Promise((res, rej) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => { const { port: p } = s.address(); s.close(() => res(p)); });
+    s.on('error', rej);
+  });
+  const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --paper: #F2F4F7; --sheet: #FFFFFF; --ink: #16202B; }
+  @media (prefers-color-scheme: dark) {
+    :root { --paper: #0F141A; --sheet: #161C24; --ink: #E3E8EE; }
+  }
+  body { margin: 0; background: var(--paper); color: var(--ink); }
+  #main { width: 720px; background: var(--sheet); padding: 16px; }
+  .st-off { display: none; }
+</style>
+</head>
+<body>
+  <div id="main">
+    <svg viewBox="0 0 600 320" width="600" height="320">
+      <defs>
+        <linearGradient id="darkGrad" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#141a24"/>
+          <stop offset="100%" stop-color="#1e2736"/>
+        </linearGradient>
+        <text x="20" y="20" fill="#161c24">defs 低对比度应跳过</text>
+      </defs>
+      <!-- 合规：透明填充下回退到 --sheet (#161C24)，浅色字 #E3E8EE 对比度 > 12:1 -->
+      <rect x="10" y="10" width="260" height="50" fill="transparent" stroke="#334"/>
+      <text x="24" y="42" font-size="15" fill="#E3E8EE">透明底合规文字</text>
+      <!-- 合规：暗色渐变底上的浅色文字 -->
+      <rect x="290" y="10" width="290" height="50" fill="url(#darkGrad)"/>
+      <text x="304" y="42" font-size="15" fill="#E3E8EE">渐变底合规文字</text>
+      <!-- 合规：大号字 24px 对比度 ~3.5:1 (>= 3.0:1 满足大号文本 WCAG AA) -->
+      <rect x="10" y="75" width="260" height="50" fill="#161C24"/>
+      <text x="24" y="108" font-size="24" fill="#6b7785">大号合规标题</text>
+      <!-- 违例 1：常规字 14px 暗灰文字在暗色 --sheet 上 -->
+      <rect x="10" y="140" width="260" height="50" fill="#161C24"/>
+      <text x="24" y="172" font-size="14" fill="#303844">低对比度文字</text>
+      <!-- 违例 2：暗色模式下 foreignObject.vlm-fo 内的低对比度 KaTeX -->
+      <rect x="290" y="140" width="290" height="50" fill="#161C24"/>
+      <foreignObject class="vlm-fo" x="300" y="150" width="200" height="32">
+        <div xmlns="http://www.w3.org/1999/xhtml" class="vlm-box" style="color:#2b3440;font-size:15px;">
+          <span class="vlm"><span class="katex">E = mc^2</span></span>
+        </div>
+      </foreignObject>
+      <!-- 隐藏节点：.st-off 与 opacity:0 均应跳过 -->
+      <g class="st-off">
+        <text x="24" y="240" font-size="14" fill="#161C24">隐藏步骤低对比度</text>
+      </g>
+      <text x="24" y="270" font-size="14" fill="#161C24" opacity="0">全透明低对比度</text>
+    </svg>
+  </div>
+</body>
+</html>`;
+  const file = path.join(tmpRoot, 'dark.html');
+  fs.writeFileSync(file, html);
+
+  const chrome = spawn(CHROME, [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${profDir}`,
+    '--window-size=1280,820',
+    'about:blank',
+  ], { stdio: 'ignore' });
+  let ws = null;
+  t.after(async () => {
+    try { ws?.close(); } catch { /* ignore */ }
+    if (chrome.exitCode === null && chrome.signalCode === null) {
+      try { chrome.kill('SIGTERM'); } catch { /* ignore */ }
+      await new Promise((r) => { const tm = setTimeout(() => { try { chrome.kill('SIGKILL'); } catch { /* ignore */ } r(); }, 2000); chrome.once('exit', () => { clearTimeout(tm); r(); }); });
+    }
+    try { fs.rmSync(profDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch { /* ignore */ }
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch { /* ignore */ }
+  });
+
+  const httpBase = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 60; i++) {
+    try { if ((await fetch(`${httpBase}/json/version`)).ok) break; } catch { /* retry */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const target = await (await fetch(`${httpBase}/json/new?about:blank`, { method: 'PUT' })).json();
+  ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((r, j) => { ws.addEventListener('open', r, { once: true }); ws.addEventListener('error', j, { once: true }); });
+  let seq = 0;
+  const pend = new Map();
+  ws.addEventListener('message', (ev) => {
+    const o = JSON.parse(ev.data);
+    if (o.id && pend.has(o.id)) { pend.get(o.id)(o.result); pend.delete(o.id); }
+  });
+  const send = (method, params = {}) => new Promise((r) => { const id = ++seq; pend.set(id, r); ws.send(JSON.stringify({ id, method, params })); });
+  const evalJs = async (expression) => (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }))?.result?.value;
+
+  await send('Page.enable');
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  await send('Page.navigate', { url: pathToFileURL(file).href });
+  for (let i = 0; i < 40; i++) {
+    if (await evalJs(`Boolean(document.querySelector('#main svg'))`)) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  await new Promise((r) => setTimeout(r, 150));
+
+  const res = JSON.parse(await evalJs(MEASURE_DARK_CONTRAST));
+  assert.equal(res.isDark, true);
+  assert.equal(res.checked, 5); // 3 合规 + 2 违例（跳过 defs、.st-off、opacity:0）
+  assert.equal(res.violations, 2);
+  assert.ok(res.issues.some((x) => x.kind === 'svg-text' && x.text.includes('低对比度文字')));
+  assert.ok(res.issues.some((x) => x.kind === 'svg-katex' && x.text.includes('E = mc^2')));
+});
+
+test('check.mjs integration: detects runtime .math-fallback and dark-mode low-contrast SVG text', { skip: !CHROME }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-check-katex-dark-'));
+  try {
+    const topicDir = path.join(tmp, 'bad-katex-dark');
+    fs.mkdirSync(path.join(topicDir, 'data', 'qa'), { recursive: true });
+    fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({
+      schema: 2,
+      slug: 'bad-katex-dark',
+      title: '回归测试',
+      scope: '测试公式降级与暗色对比度',
+      learner: '测试者',
+      brief: '测试',
+      starters: ['测试'],
+      createdAt: '2026-01-01T00:00:00Z',
+    }));
+    fs.writeFileSync(path.join(topicDir, 'data', 'qa', 'q1.json'), JSON.stringify({
+      id: 'q1',
+      at: '2026-01-01T00:00:01Z',
+      q: '坏公式与暗色低对比度图',
+      blocks: [
+        { t: 'text', md: '坏公式 $\\definitelyUndefinedCommand{x}$ 与泄漏占位符 VLMATHx9x。' },
+        {
+          t: 'view',
+          kind: 'draw',
+          title: '暗色低对比度图',
+          alt: '硬编码暗色文字直接画在画布上',
+          svg: '<svg viewBox="0 0 400 120"><rect x="10" y="10" width="380" height="100" fill="none" stroke="var(--rule)"/><text x="200" y="66" text-anchor="middle" font-size="15" style="fill:#262d38">暗色不可读标签</text></svg>',
+        },
+      ],
+    }));
+
+    const res = await runCheck(topicDir);
+    assert.equal(res.failed, false, `check.mjs should not crash: ${res.error}`);
+    assert.equal(res.exit, 1, 'check.mjs must exit 1 on KaTeX fallback and dark contrast violations');
+    assert.ok(res.issues.some((i) => i.includes('KaTeX 公式降级')), `expected KaTeX fallback issue, got: ${res.issues.join('\n')}`);
+    assert.ok(res.issues.some((i) => i.includes('公式占位符残留') && i.includes('VLMATHx9x')), `expected leaked VLMATH token issue, got: ${res.issues.join('\n')}`);
+    assert.ok(res.issues.some((i) => i.includes('暗色宽屏 [暗色对比度]') && i.includes('暗色不可读标签')), `expected dark contrast issue, got: ${res.issues.join('\n')}`);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('template.html headless Chrome: runtime .math-fallback is detected by MEASURE, excluded from hasDomContent, and rejected by score()/checkDryRunGate()', { skip: !CHROME }, () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-katex-fallback-chrome-'));
+  try {
+    const dir = path.join(tmpRoot, 'katex-fallback-topic');
+    fs.mkdirSync(path.join(dir, 'data', 'qa'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'topic.json'), JSON.stringify({
+      schema: 2,
+      slug: 'katex-fallback-topic',
+      title: 'KaTeX 降级回归',
+      scope: '测试公式降级不可绕过评测',
+      learner: '测试者',
+      brief: '测试',
+      starters: ['测试'],
+      createdAt: '2026-01-01T00:00:00Z',
+    }));
+    const qas = [{
+      id: 'qa-math-fallback',
+      at: '2026-01-01T00:00:00Z',
+      q: '测试公式降级',
+      blocks: [
+        { t: 'text', md: '下面包含一个运行时降级的公式图块。' },
+        { t: 'view', kind: 'formula', title: '损坏的公式', alt: '非法 KaTeX 宏', tex: '\\noSuchKatexMacro{x}' },
+      ],
+    }];
+    const baseHtml = renderTopic(dir)
+      .replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(RENDER_HERE, 'vendor')).href + '/');
+    const dataJson = JSON.stringify({ qa: qas }).replace(/</g, '\\u003c');
+    const probe = `<script>window.__VL_DATA = ${dataJson};</script>`;
+    const runner = `<script>
+setTimeout(() => {
+  const pre = document.createElement('pre');
+  pre.id = 'math-fallback-result';
+  pre.textContent = ${MEASURE};
+  document.body.appendChild(pre);
+}, 800);
+</script>`;
+    const file = path.join(tmpRoot, 'index.html');
+    fs.writeFileSync(file, baseHtml.replace('<div class="app"', probe + '\n<div class="app"').replace(/<\/html>\s*$/, runner + '\n</html>\n'));
+    const dom = execFileSync(CHROME, ['--headless=new', '--no-sandbox', '--disable-gpu', '--window-size=1280,900', '--virtual-time-budget=4000', '--dump-dom', pathToFileURL(file).href], {
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const m = dom.match(/<pre id="math-fallback-result">([\s\S]*?)<\/pre>/);
+    assert.ok(m, 'math-fallback-result should be rendered');
+    const measured = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+    assert.equal(measured.figs.length, 1);
+    assert.equal(measured.figs[0].kind, 'formula');
+    assert.equal(measured.figs[0].mathFallbacks, 1);
+    assert.equal(measured.figs[0].hasDomContent, false);
+    assert.equal(measured.mathFallbacks, 1);
+
+    const r = makeHealthyResult({
+      id: 'runtime-math-fallback',
+      views: 1,
+      kinds: ['formula'],
+      svg: { count: 0, rendered: 0, primitives: 0, invalid: 0, errors: [] },
+      layout: {
+        overlaps: 0,
+        outside: 0,
+        tooWide: 0,
+        renderedSvgs: 0,
+        primitives: 0,
+        fallbackHints: 0,
+        mathFallbacks: measured.mathFallbacks,
+        katexErrors: measured.katexErrors,
+        leakedMathTokens: measured.leakedMathTokens,
+        darkContrastViolations: 0,
+        figs: measured.figs,
+      },
+      anim: { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 0, any: false },
+    });
+    assert.ok(score(r) < 100, `expected score < 100 for .math-fallback sample, got ${score(r)}`);
+    const failures = checkDryRunGate([r], { failed: false, issues: [] });
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], /存在 KaTeX 降级\(1\)/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
