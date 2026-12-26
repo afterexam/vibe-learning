@@ -479,6 +479,62 @@ test('countTextUnits counts CJK per character, Latin per word, and ignores punct
   assert.equal(countTextUnits('hello world, <tspan font-weight="bold">TCP</tspan>'), 3);
 });
 
+test('countTextUnits normalizes LaTeX formulas in SVG labels while blocking overlong \\text{} paragraphs', () => {
+  // 单行梯度公式：剥离 \nabla、\theta、\mathcal、\frac、\sum、\partial 后远低于 16 字上限
+  const gradFormula = '$\\nabla_\\theta \\mathcal{L}(\\theta) = \\frac{1}{N} \\sum_{i=1}^{N} \\frac{\\partial \\mathcal{L}_i}{\\partial \\theta}$';
+  const gradUnits = countTextUnits(gradFormula);
+  assert.ok(gradUnits >= 1 && gradUnits <= MAX_LABEL_UNITS, `gradient formula should be <= ${MAX_LABEL_UNITS} units, got ${gradUnits}`);
+
+  // 单行贝叶斯公式（含展开分母）：剥离 \mid、\frac、\cdot、\sum 后仍低于 16 字上限
+  const bayesFormula = '$P(A \\mid B) = \\frac{P(B \\mid A) \\cdot P(A)}{\\sum_{i=1}^{n} P(B \\mid A_i) \\cdot P(A_i)}$';
+  const bayesUnits = countTextUnits(bayesFormula);
+  assert.ok(bayesUnits >= 1 && bayesUnits <= MAX_LABEL_UNITS, `Bayes formula should be <= ${MAX_LABEL_UNITS} units, got ${bayesUnits}`);
+
+  // 纯希腊字母/符号公式：剥离宏命令后保底计为 1 字，避免被 svg_text_density 跳过
+  assert.equal(countTextUnits('$\\alpha + \\beta = \\gamma$'), 1);
+
+  // 中英混排公式：普通文本保持 CJK 逐字、拉丁按词，公式部分归一化后相加
+  const mixed = 'Loss 损失 $\\mathcal{L}(\\theta) = \\frac{1}{N} \\sum_{i=1}^{N} (y_i - \\hat{y}_i)^2$';
+  // 普通文本 "Loss 损失 " = 1 + 2 = 3；公式部分剩余 11 个单字符/数字 token -> ceil(11/2) = 6；合计 9
+  assert.equal(countTextUnits(mixed), 9);
+
+  // 环境包裹 \begin{aligned}...\end{aligned} 正常剥离
+  const envFormula = '\\begin{aligned} x_1 + x_2 &= y \\\\ x_1 - x_2 &= z \\end{aligned}';
+  const envUnits = countTextUnits(envFormula);
+  assert.ok(envUnits >= 1 && envUnits <= MAX_LABEL_UNITS, `aligned env formula should be <= ${MAX_LABEL_UNITS}, got ${envUnits}`);
+
+  // 防止在 \text{...} 中塞入超长中文或英文段落绕过 MAX_LABEL_UNITS
+  const overlongZhTex = '$\\text{这里在公式里面塞入一整段非常长的中文说明文字试图绕过单标签字数上限}$';
+  assert.ok(countTextUnits(overlongZhTex) > MAX_LABEL_UNITS, `overlong Chinese \\text{} must exceed ${MAX_LABEL_UNITS}`);
+  const overlongEnTex = '$\\text{this is an intentionally very long english explanation sentence inside a math block trying to bypass the label limit}$';
+  assert.ok(countTextUnits(overlongEnTex) > MAX_LABEL_UNITS, `overlong English \\text{} must exceed ${MAX_LABEL_UNITS}`);
+
+  // svg_text_density 门禁端到端验证：梯度公式、贝叶斯公式与纯希腊字母公式均通过且纯希腊字母公式计入 metrics.textCount
+  const passSvg =
+    '<svg viewBox="0 0 600 220">' +
+    '<rect x="20" y="20" width="560" height="50" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    `<text x="300" y="50" text-anchor="middle">${gradFormula}</text>` +
+    '<rect x="20" y="85" width="560" height="50" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>' +
+    `<text x="300" y="115" text-anchor="middle">${bayesFormula}</text>` +
+    '<circle cx="300" cy="180" r="24" style="fill:var(--sheet);stroke:var(--accent)"/>' +
+    '<text x="300" y="185" text-anchor="middle">$\\alpha + \\beta = \\gamma$</text>' +
+    '<line x1="300" y1="70" x2="300" y2="85" style="stroke:var(--accent)"/>' +
+    '</svg>';
+  const passRes = validateSvgMarkup(passSvg);
+  assert.equal(passRes.gates.svg_text_density, true, `expected SVG with concise LaTeX formulas to pass svg_text_density, got: ${passRes.errors.join('; ')}`);
+  assert.equal(passRes.metrics.textCount, 3, 'pure Greek formula must be counted in metrics.textCount');
+
+  // 含超长 \text{...} 段落的 SVG 必须被 svg_text_density 拦截
+  const blockedSvg =
+    '<svg viewBox="0 0 600 180">' +
+    '<rect x="20" y="20" width="560" height="140" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>' +
+    '<circle cx="60" cy="90" r="20" style="fill:var(--accent-soft)"/>' +
+    `<text x="300" y="95" text-anchor="middle">${overlongZhTex}</text>` +
+    '</svg>';
+  const blockedRes = validateSvgMarkup(blockedSvg);
+  assert.equal(blockedRes.gates.svg_text_density, false, 'overlong \\text{} paragraph inside SVG formula must fail svg_text_density');
+});
+
 test('Gate 8 calibration: all 14 JSON examples in answer-spec.md pass the validator', () => {
   const spec = fs.readFileSync(path.join(REPO, 'answer-spec.md'), 'utf8');
   const objs = [];

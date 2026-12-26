@@ -737,3 +737,118 @@ test('Structured views keep shell/PHP $var strings literal ($PATH:$HOME, $a,$b) 
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('RENDER.flow renders inline KaTeX in actors[].name and steps[].title for both list and sequence modes, escapes HTML, and isolates .sq-head badge CSS', { skip: !CHROME }, async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-flow-math-'));
+  try {
+    const qas = [{
+      id: 'qa-flow-math',
+      at: 'Thu 2026-01-01 8:00 AM CST (UTC+08:00)',
+      q: 'flow 视图行内公式与安全转义',
+      blocks: [
+        {
+          t: 'view',
+          kind: 'flow',
+          title: '无角色流程公式',
+          alt: '无角色流程',
+          steps: [
+            { title: '计算梯度 $\\nabla_\\theta \\mathcal{L}$', body: '学习率 $\\eta > 0$' },
+            { title: '安全边界 <img src=x onerror=1> & $a < b$', body: '比较 $a$ 与 $b$' },
+          ],
+        },
+        {
+          t: 'view',
+          kind: 'flow',
+          title: '时序图角色与步骤公式',
+          alt: '时序图流程',
+          actors: [
+            { id: 'enc', name: '编码器 $f_\\theta(x)$' },
+            { id: 'dec', name: '解码器 $g_\\phi(z)$ & <b class="xss-probe">safe</b>' },
+          ],
+          steps: [
+            { from: 'enc', to: 'dec', title: '发送潜变量 $z \\sim q(z \\mid x)$', body: '维度 $d_z$' },
+            { at: 'dec', title: '重建误差 $\\|x - \\hat{x}\\|^2$ & <span class="xss-probe">ok</span>', body: '优化目标' },
+          ],
+        },
+      ],
+    }];
+    const file = buildHtml(tmpRoot, qas);
+
+    await withCdpPage(pathToFileURL(file).href, {}, async ({ ev }) => {
+      const res = await ev(`(() => {
+        const listTitles = [...document.querySelectorAll('.fl b')].map((el) => ({
+          text: el.textContent || '',
+          katex: el.querySelectorAll('.katex').length,
+          errors: el.querySelectorAll('.katex-error').length,
+          mathml: el.querySelectorAll('.katex-mathml').length,
+          imgs: el.querySelectorAll('img').length,
+        }));
+        const sqHeads = [...document.querySelectorAll('.sq-head > div > span')].map((badge) => {
+          const badgeCs = getComputedStyle(badge);
+          const innerSpan = badge.querySelector('.katex .mord') || badge.querySelector('.katex span');
+          const innerCs = innerSpan ? getComputedStyle(innerSpan) : null;
+          return {
+            text: badge.textContent || '',
+            katex: badge.querySelectorAll('.katex').length,
+            errors: badge.querySelectorAll('.katex-error').length,
+            mathml: badge.querySelectorAll('.katex-mathml').length,
+            badgeBg: badgeCs.backgroundColor,
+            badgeRadius: badgeCs.borderRadius,
+            badgePaddingLeft: badgeCs.paddingLeft,
+            innerBg: innerCs?.backgroundColor || null,
+            innerRadius: innerCs?.borderRadius || null,
+            innerPaddingLeft: innerCs?.paddingLeft || null,
+          };
+        });
+        const sqTitles = [...document.querySelectorAll('.sq-txt b')].map((el) => ({
+          text: el.textContent || '',
+          katex: el.querySelectorAll('.katex').length,
+          errors: el.querySelectorAll('.katex-error').length,
+          mathml: el.querySelectorAll('.katex-mathml').length,
+        }));
+        return {
+          listTitles,
+          sqHeads,
+          sqTitles,
+          xssNodes: document.querySelectorAll('.v-flow .xss-probe, .v-flow img').length,
+        };
+      })()`);
+
+      assert.equal(res.xssNodes, 0, 'HTML tags in flow actors[].name and steps[].title must be escaped, not injected');
+
+      // No-actors list branch
+      assert.equal(res.listTitles.length, 2, 'no-actors flow should render 2 step titles');
+      for (const item of res.listTitles) {
+        assert.ok(item.katex >= 1, `no-actors step title should render .katex: ${JSON.stringify(item)}`);
+        assert.equal(item.errors, 0, 'no-actors step title should have 0 .katex-error');
+        assert.equal(item.mathml, 0, 'no-actors step title should have 0 .katex-mathml');
+        assert.equal(item.imgs, 0, 'HTML tags in no-actors step title must be escaped');
+      }
+      assert.match(res.listTitles[1].text, /<img src=x onerror=1> &/, 'escaped HTML entities and & remain visible as text');
+
+      // Sequence diagram actor headers + badge CSS isolation
+      assert.equal(res.sqHeads.length, 2, 'sequence flow should render 2 actor headers');
+      for (const h of res.sqHeads) {
+        assert.ok(h.katex >= 1, `actor header should render .katex: ${JSON.stringify(h)}`);
+        assert.equal(h.errors, 0, 'actor header should have 0 .katex-error');
+        assert.equal(h.mathml, 0, 'actor header should have 0 .katex-mathml');
+        assert.notEqual(h.badgeBg, 'rgba(0, 0, 0, 0)', 'outer badge span keeps background color');
+        assert.equal(h.innerBg, 'rgba(0, 0, 0, 0)', 'nested KaTeX span must not inherit badge background');
+        assert.equal(h.innerRadius, '0px', 'nested KaTeX span must not inherit badge border-radius');
+        assert.equal(h.innerPaddingLeft, '0px', 'nested KaTeX span must not inherit badge padding');
+      }
+      assert.match(res.sqHeads[1].text, /& <b class="xss-probe">safe<\/b>/, 'actor name escapes HTML tags and &');
+
+      // Sequence diagram step titles
+      assert.equal(res.sqTitles.length, 2, 'sequence flow should render 2 step titles');
+      for (const item of res.sqTitles) {
+        assert.ok(item.katex >= 1, `sequence step title should render .katex: ${JSON.stringify(item)}`);
+        assert.equal(item.errors, 0, 'sequence step title should have 0 .katex-error');
+        assert.equal(item.mathml, 0, 'sequence step title should have 0 .katex-mathml');
+      }
+      assert.match(res.sqTitles[1].text, /& <span class="xss-probe">ok<\/span>/, 'sequence step title escapes HTML tags and &');
+    });
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
