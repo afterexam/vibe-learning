@@ -136,7 +136,7 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 
 测试全绿、合了以后却出问题，就是少了测试：修的时候补一个能抓住它的，先确认它在有问题的版本上会红。
 
-合之前还要在**最新的 `main`** 上再测一遍：把「现在的 `main` + 这个 PR」合到临时分支 `auto-merge-test`，在上面跑 `ci`，过了才合，用完就删。PR 自己的 `test` 可能是在旧的 `main` 上跑的，两个 PR 各自都绿，合到一起也会红（#87 和 #90 就是这样）。每个 PR 因此多等一轮 `ci`，两分钟左右；分支里已经带着最新 `main` 的 PR 不用再测。没过的不合，会在 PR 上留言，等 `main` 或 PR 有新提交再测；想原样重测，删掉那条留言。
+合之前还要在**最新的 `main`** 上再测一遍：把「现在的 `main` + 这个 PR」合到临时分支 `auto-merge-test`，在上面跑 `ci`，过了才合，用完就删。PR 自己的 `test` 可能是在旧的 `main` 上跑的，两个 PR 各自都绿，合到一起也会红（#87 和 #90 就是这样）。每个 PR 因此多等一轮 `ci`，两分钟左右；分支里已经带着最新 `main` 的 PR 不用再测。没过的不合，会在 PR 上新建或原地更新同一条失败评论（标记 `<!-- stitch-auto-merge-status -->`，按当前 `headSha` 去重并向后兼容旧格式标记），等 PR 推送新提交后再测（`main` 推进不会重复重测）；如需原样重测，删掉该条评论，或手动运行工作流时关闭 `dry_run` 并勾选 `force_retest`。
 
 `workflow_run` 仅响应本仓库 `main` 分支上 `ci` 的成功运行，以及 `stitch/**` 分支上 `ci` 或 `eval-live-visual` 的成功运行（其他分支、fork 以及 `skipped` / `cancelled` / `failure` 结果都不会启动 runner）；若偶发使用非 `stitch/` 前缀分支的 Stitch PR，`cron`（`17,47 * * * *`，GitHub 会跳过很多次，实际隔几个小时才跑）兜底仍会按账号编号识别并合并。
 
@@ -149,4 +149,5 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 
 - **拦住一个 PR**：贴 `hold` 标签（没有就先建一个）。
 - **整个关掉**：Actions → stitch-auto-merge → 右上角 `…` → Disable workflow。
-- **先看看会合哪些**：Actions → stitch-auto-merge → Run workflow，保持 `dry_run` 勾着。
+- **先看看会合哪些**：Actions → stitch-auto-merge → Run workflow，保持 `dry_run` 勾着（会在 Job Summary 中区分已因当前 `headSha` 失败跳过的 PR 与将执行 `auto-merge-test` 的 PR）。
+- **强制原样重测失败 PR**：删除 PR 上对应的 Bot 失败评论，或到 Actions → stitch-auto-merge → Run workflow，取消勾选 `dry_run` 并勾选 `force_retest`（`Next round` 链式续跑默认保持 `force_retest: false`）。
