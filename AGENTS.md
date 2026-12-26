@@ -39,7 +39,8 @@
 | `install.sh` | 安装和更新（Mac）：下载到 `~/.claude/skills/vibe-learning/`、找或下载 Node、运行 `setup.mjs` |
 | `setup.mjs` | 装好以后做的事：检查 Claude Code、做图标、桌面快捷方式、打开首页，最后打印给用户的几句用法 |
 | `serve.mjs` | 本机服务，也是命令行：`node serve.mjs` 打开首页，`node serve.mjs <项目>` 打开某个项目，`stop` 关掉，`run` 前台运行。首页、开新项目（后台开题）、学习页、存取问答、提问都在这里 |
-| `access.mjs` | 谁能进：开端口、密码门、只认本机和自己的页面、插件的口令、页面的安全头。每个请求先过这里才到 `serve.mjs` |
+| `access.mjs` | 谁能进：开端口、密码门、只认本机和自己的页面、插件的口令、给 Claude 发和验只读通行证、页面的安全头。每个请求先过这里才到 `serve.mjs` |
+| `mcp-read.mjs` | 给 Claude 读学习记录的远程 MCP（`/mcp`）：四个只读工具，自己不碰文件，要读的由 `serve.mjs` 递进来。和 `mcp-server.mjs`（本机的 Antigravity 插件）是两回事 |
 | `permissions.mjs` | AI 能用哪些工具、能读写哪些文件，网页能从哪些目录取文件。起 `claude`、`agy` 只走这里 |
 | `mastery.mjs` | 做梦怎么看出他懂没懂：把提问里的信号写进材料，管知识点清单的三档 |
 | `render.mjs` | 现场把 `topic.json` 和回答格式填进 `template.html`；首页的项目列表；检查一个项目的数据格式 |

@@ -109,6 +109,8 @@ Antigravity IDE 本身不能被别的程序调用，这种用法要装官方命�
 
 放到服务器上给手机访问：设 `VIBE_LEARNING_LISTEN=0.0.0.0` 和 `VIBE_LEARNING_PUBLIC_HOST=你的域名`（不带协议，页面走 https），前面一定要有带口令或登录的代理，服务本身不做登录。
 
+让 Claude 直接读学习记录（可选）：放到服务器上、并且启用了自带的密码门（数据目录里有 `password-hash`，格式见 `access.mjs`）以后，站点多一个只读的 MCP 接口 `https://learn.example.com/mcp`。在 Claude 里添加自定义连接器，填这个地址；要选身份时选 Claude 自己公布的那个（CIMD）。连接时跳到站点自己的页面，输一次密码点同意。能读学习画像、卡点和误区、项目列表、点名的那个项目的问答文字；不能改任何东西，上传的文件和设置也读不到。作废在「学习画像」页底部的「已连接的应用」。前面的代理要把 `/mcp`、`/_oauth/`、`/_connections/` 和 `/.well-known/oauth-*` 原样转给服务，并保留 `Host` 和 `Authorization`。
+
 ## 想用 Codex 或别的 AI
 
 现在支持 Claude Code 和 Antigravity CLI（`agy`）。整个程序只有一处在调用 AI：`serve.mjs` 里的 `startAgent()`，它按设置分给 `startClaude()`、`startAgy()` 或 `startApp()`（Antigravity 2.0 插件）。想换成 Codex 或别的命令行 AI，把这个仓库交给你的 AI，让它先读 `AGENTS.md` 的「换成别的 AI」，照着改这一个函数就行。

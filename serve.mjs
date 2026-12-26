@@ -25,6 +25,7 @@ import { repairAnswer } from './answer-repair.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, reportFeedback, crumb, inRequest, routeOf, count, head, tail, hostOf, task, taskOutcome, taskDefault, taskAttrs, step, startStep } from './sentry.mjs';
 import { recordFeedback, FEEDBACK_MAX_BODY } from './feedback.mjs';
 import { readReactions, askSignals, signalNote, askedBefore, reactedSince, mergePoints, levelCounts, pointsForDream, pointsForProfile, pointsForTutor, invitesFor, livePoints, editPoint, LEVELS } from './mastery.mjs';
+import { createMcpRead } from './mcp-read.mjs';
 import { cleanEdits, composeProfile, sectionText, editsForDream, keepEdits, TEXT_MAX } from './profile.mjs';
 
 // 报错上报：只在前台跑服务（run）且设了 SENTRY_DSN 时才加载 @sentry/node；没设或没装这个包都照常启动
@@ -132,7 +133,7 @@ function serve() {
       else res.end();
     });
   });
-  const server = createServer({ around, app: appRoute, page: handle });
+  const server = createServer({ around, app: appRoute, mcp: mcpRoute, page: handle });
   server.on('error', (e) => {
     console.error(e.code === 'EADDRINUSE' ? `端口 ${PORT} 被占用了` : e);
     process.exit(1);
@@ -2258,11 +2259,30 @@ function sendProfileSnapNoStore(res, snap) {
 }
 async function profilePage() {
   const [tpl, snap] = await Promise.all([fsp.readFile(path.join(HERE, 'profile.html'), 'utf8'), getProfileSnapshot()]);
-  return tpl.replace('__PROFILE_JSON__', () => embed(snap.data));
+  return tpl.replace('__PROFILE_JSON__', () => embed({ ...snap.data, gate: hasPasswordGate() }));
 }
 // 页面要的：学习习惯、每一科写了什么、这一科各个项目里的点分到哪一档、依据是哪个回答
 async function profileView() {
   return (await getProfileSnapshot()).data;
+}
+// 给 Claude 读的口子：通行证 access.mjs 已经验过，这里递进去的都是只读的
+const mcpRead = createMcpRead({
+  root: ROOT,
+  version: JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')).version,
+  profile: profileView,
+  topics: async () => (await getHomeSnapshot()).data.topics,
+  dream: async (slug) => (await readTopicMetaAsync(path.join(ROOT, slug)))?.topicMeta?.dream,
+  qas: async (slug) => (await listColAsync(path.join(ROOT, slug, 'data'), 'qa', 'at')).map((d) => d.data),
+});
+async function mcpRoute(req, res) {
+  if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return json(res, 405, { error: 'method' }); }
+  if (!String(req.headers['content-type'] ?? '').startsWith('application/json')) return json(res, 415, { error: 'type' });
+  const msg = await readBody(req, res, 64 << 10);
+  if (msg === undefined) return;
+  const { code, body } = await mcpRead(msg, req.headers['mcp-protocol-version']);
+  if (body) return json(res, code, body);
+  res.writeHead(code, { 'Cache-Control': 'no-store' });
+  res.end();
 }
 // 删掉的画像和删项目一样不真删，挪进 _deleted/画像/
 function keepDeleted(what) {

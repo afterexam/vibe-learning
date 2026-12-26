@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createAccess } from '../access.mjs';
 import { appRule, createPermissions, grantTools } from '../permissions.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -82,7 +83,7 @@ function routes() {
   assert.ok(out.length > 15, '没从 serve.mjs 里找到接口，写法变了的话这里也要改');
   const top = [...src.matchAll(/req\.method === '(\w+)' && parts\[1\] === '([a-z-]+)'/g)].map((m) => [m[1], '/api/' + m[2]]);
   assert.ok(top.length > 5, '没从 serve.mjs 里找到首页的接口，写法变了的话这里也要改');
-  return [...out, ...top, ['GET', '/'], ['GET', '/t1/'], ['GET', '/_profile/'], ['GET', '/_course/x/'], ['GET', '/_vendor/vl-theme.css'], ['GET', '/t1/video'], ['GET', '/t1/captions'], ['GET', '/t1/media/a.png'], ['GET', '/no-such-page'], ['POST', '/no-such-page']];
+  return [...out, ...top, ['GET', '/'], ['GET', '/t1/'], ['GET', '/_profile/'], ['GET', '/_course/x/'], ['GET', '/_vendor/vl-theme.css'], ['GET', '/t1/video'], ['GET', '/t1/captions'], ['GET', '/t1/media/a.png'], ['GET', '/no-such-page'], ['POST', '/no-such-page'], ['GET', '/mcp'], ['POST', '/mcp'], ['GET', '/_connections/'], ['POST', '/_connections/']];
 }
 
 test('设了密码：没登录，每个页面和接口都进不去；登录以后能进', async (t) => {
@@ -206,6 +207,267 @@ test('敏感目录，用户批准了也不给，除非开了 readAnywhere', (t) 
   assert.deepEqual(p.allowedVideoRoots(ok), [ok]);
   write({ readAnywhere: true, approvedSourceDirs: [ok, root] });
   assert.deepEqual(p.sourceDirs(root), [ok, root]);
+});
+
+// ---------- 给 Claude 读的口子 /mcp ----------
+const CLIENT = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
+const CALLBACK = 'https://claude.ai/api/mcp/auth_callback';
+const VERIFIER = 'v'.repeat(50);
+const CHALLENGE = crypto.createHash('sha256').update(VERIFIER).digest('base64url');
+const FORM = 'application/x-www-form-urlencoded';
+const TOOLS = ['get_learning_profile', 'list_stuck_points', 'list_projects', 'read_project'];
+const ask = (over = {}) => ({ client_id: CLIENT, redirect_uri: CALLBACK, response_type: 'code', code_challenge: CHALLENGE, code_challenge_method: 'S256', state: 's&1"<', ...over });
+function claude(s) {
+  const post = (url, fields, headers = {}) => s.send('POST', url, { 'Content-Type': FORM, ...headers }, new URLSearchParams(fields).toString());
+  const consent = (over = {}, headers = {}) => post('/_oauth/authorize', { ...ask(), password: PASSWORD, decision: 'allow', ...over }, { Origin: s.origin, ...headers });
+  const codeOf = (r) => new URL(r.headers.location).searchParams.get('code');
+  const redeem = (code, over = {}) => post('/_oauth/token', { grant_type: 'authorization_code', client_id: CLIENT, redirect_uri: CALLBACK, code, code_verifier: VERIFIER, ...over });
+  const refresh = (refresh_token) => post('/_oauth/token', { grant_type: 'refresh_token', client_id: CLIENT, refresh_token });
+  const connect = async () => JSON.parse((await redeem(codeOf(await consent()))).body);
+  const rpc = (token, method, params, headers = {}) => s.send('POST', '/mcp', { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(token ? { Authorization: 'Bearer ' + token } : {}), ...headers }, JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }));
+  const works = async (token) => (await rpc(token, 'tools/list')).code;
+  return { post, consent, codeOf, redeem, refresh, connect, rpc, works };
+}
+const login = async (s) => String((await s.send('POST', '/_login', s.json, JSON.stringify({ password: PASSWORD }))).headers['set-cookie']).split(';')[0];
+
+test('没设密码：/mcp 和授权都不开', async (t) => {
+  const s = await start(t);
+  const c = claude(s);
+  assert.equal((await s.send('POST', '/mcp', s.json, '{}')).code, 404);
+  assert.equal((await c.rpc('', 'tools/list')).code, 403);
+  for (const url of ['/mcp', '/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-authorization-server', '/_oauth/authorize?' + new URLSearchParams(ask()), '/_connections/']) assert.equal((await s.send('GET', url)).code, 404, url);
+  assert.equal((await c.consent()).code, 415);
+  assert.ok(!fs.existsSync(path.join(s.root, 'mcp-grants.json')));
+});
+
+test('/mcp：没有通行证、乱写的、登录 cookie、插件口令都读不到，回的是怎么去授权', async (t) => {
+  const s = await start(t, { VIBE_LEARNING_PASSWORD_HASH: HASH, VIBE_LEARNING_PUBLIC_HOST: 'learn.example.com' });
+  const c = claude(s);
+  const Cookie = await login(s);
+  assert.equal((await s.send('GET', '/api/home', { Cookie })).code, 200, 'cookie 本身是好的');
+  const app = fs.readFileSync(path.join(s.root, '.app-token'), 'utf8');
+  for (const h of [{}, { Authorization: 'Bearer ' + 'x'.repeat(43) }, { Authorization: 'Basic eDp4' }, { Cookie }, { 'X-VL-Token': app }, { Authorization: 'Bearer ' + app }]) {
+    const r = await c.rpc('', 'tools/list', {}, h);
+    assert.equal(r.code, 401, JSON.stringify(h));
+    assert.match(r.headers['www-authenticate'], /^Bearer .*resource_metadata="https:\/\/learn\.example\.com\/\.well-known\/oauth-protected-resource\/mcp"/);
+  }
+  const { access_token } = await c.connect();
+  assert.equal(await c.works(access_token), 200);
+  assert.equal((await s.send('GET', '/mcp?access_token=' + access_token)).code, 401, '不收写在地址里的通行证');
+  assert.equal((await s.send('GET', '/mcp', { Authorization: 'Bearer ' + access_token })).code, 405);
+  assert.equal((await c.rpc(access_token, 'tools/list', {}, { Origin: 'https://evil.example' })).code, 403);
+  assert.equal((await c.rpc(access_token, 'tools/list', {}, { Host: 'evil.example' })).code, 403);
+  const meta = async (u) => JSON.parse((await s.send('GET', u)).body);
+  for (const u of ['/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-protected-resource']) {
+    const m = await meta(u);
+    assert.equal(m.resource, 'https://learn.example.com/mcp');
+    assert.deepEqual(m.authorization_servers, ['https://learn.example.com']);
+  }
+  const as = await meta('/.well-known/oauth-authorization-server');
+  assert.equal(as.issuer, 'https://learn.example.com');
+  assert.deepEqual(as.code_challenge_methods_supported, ['S256']);
+  assert.ok(as.client_id_metadata_document_supported && as.token_endpoint_auth_methods_supported.includes('none') && as.scopes_supported.includes('offline_access'));
+  assert.equal(as.registration_endpoint, undefined, '不开放注册');
+});
+
+test('通行证只能用在 /mcp：别的页面和接口都不认', async (t) => {
+  const s = await start(t, { VIBE_LEARNING_PASSWORD_HASH: HASH });
+  const { access_token, refresh_token } = await claude(s).connect();
+  for (const [method, url] of routes().filter(([, u]) => u !== '/mcp')) {
+    for (const tok of [access_token, refresh_token]) {
+      const r = await s.send(method, url, { ...s.json, Authorization: 'Bearer ' + tok, Cookie: 'vl_session=' + tok, 'X-VL-Token': tok }, method === 'GET' ? '' : '{}');
+      assert.equal(r.code, 401, `${method} ${url}`);
+    }
+  }
+  assert.equal(await claude(s).works(refresh_token), 401, '续期用的那张不能拿来读');
+  assert.equal((await s.send('GET', '/__app/next', { Authorization: 'Bearer ' + access_token, 'X-VL-Token': access_token })).code, 403);
+});
+
+test('授权：只认 Claude 的身份和回调，密码要对，要从自己的页面点同意', async (t) => {
+  const s = await start(t, { VIBE_LEARNING_PASSWORD_HASH: HASH });
+  const c = claude(s);
+  const bad = [
+    'https://evil.example/api/mcp/auth_callback', 'http://claude.ai/api/mcp/auth_callback', CALLBACK + '/', CALLBACK + '?x=1', CALLBACK + '/../../../evil', 'https://claude.ai.evil.example/api/mcp/auth_callback',
+    'https://claude.ai@evil.example/api/mcp/auth_callback', 'http://localhost:3118/callback', 'https://CLAUDE.ai/api/mcp/auth_callback', '',
+  ].map((redirect_uri) => ({ redirect_uri }));
+  for (const over of [...bad, { client_id: 'https://evil.example/client' }, { client_id: '' }]) {
+    for (const r of [await s.send('GET', '/_oauth/authorize?' + new URLSearchParams(ask(over))), await c.consent(over)]) {
+      assert.equal(r.code, 400, JSON.stringify(over));
+      assert.equal(r.headers.location, undefined, '不能跳出去');
+      assert.doesNotMatch(r.body, /type="password"/);
+    }
+  }
+  const twice = await s.send('GET', '/_oauth/authorize?' + new URLSearchParams(ask()) + '&redirect_uri=' + encodeURIComponent('https://evil.example/'));
+  assert.equal(twice.code, 400, '同一个参数写两遍');
+
+  const why = (r) => { assert.equal(r.code, 303); const u = new URL(r.headers.location); assert.equal(u.origin + u.pathname, CALLBACK); assert.equal(u.searchParams.get('code'), null); assert.equal(u.searchParams.get('state'), 's&1"<'); return u.searchParams.get('error'); };
+  assert.equal(why(await c.consent({ code_challenge: '' })), 'invalid_request');
+  assert.equal(why(await c.consent({ code_challenge_method: 'plain' })), 'invalid_request');
+  assert.equal(why(await c.consent({ response_type: 'token' })), 'unsupported_response_type');
+  assert.equal(why(await c.consent({ resource: 'https://other.example/mcp' })), 'invalid_target');
+  assert.equal(why(await c.consent({ decision: 'deny', password: '' })), 'access_denied');
+  assert.equal(why(await c.consent({ decision: '' })), 'access_denied', '没点同意就是不同意');
+
+  const page = await s.send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ resource: s.origin + '/mcp' })), { Cookie: await login(s) });
+  assert.equal(page.code, 200);
+  assert.match(page.body, /claude\.ai/);
+  assert.match(page.body, /type="password"/, '登录着也要再输一次密码');
+  assert.ok(page.body.includes('value="s&amp;1&quot;&lt;"'), 'state 要转义');
+  assert.match(page.headers['content-security-policy'], /default-src 'none'.*frame-ancestors 'none'/);
+  assert.equal(page.headers['x-frame-options'], 'DENY');
+
+  assert.equal((await c.consent({}, { Origin: 'https://evil.example' })).code, 403);
+  assert.equal((await c.consent({}, { Origin: 'null' })).code, 403);
+  assert.equal((await c.consent({}, { Origin: '' })).code, 403);
+  for (let i = 0; i < 5; i++) { const r = await c.consent({ password: 'wrong' }); assert.equal(r.code, 401); assert.equal(r.headers.location, undefined); }
+  assert.equal((await c.consent()).code, 429, '授权页也不能一直试密码');
+  assert.equal((await s.send('POST', '/_login', s.json, JSON.stringify({ password: PASSWORD }))).code, 429, '和登录页合起来算');
+});
+
+test('授权码：伪造的、校验串不对的不给；用第二次，前一次发的也作废', async (t) => {
+  const s = await start(t, { VIBE_LEARNING_PASSWORD_HASH: HASH });
+  const c = claude(s);
+  const refused = async (r) => { const x = await r; assert.equal(x.code, 400); assert.equal(JSON.parse(x.body).error, 'invalid_grant'); };
+  await refused(c.redeem('x'.repeat(43)));
+  await refused(c.redeem(''));
+  const code = async () => c.codeOf(await c.consent());
+  const k1 = await code();
+  await refused(c.redeem(k1, { code_verifier: 'w'.repeat(50) }));
+  await refused(c.redeem(k1));
+  await refused(c.redeem(await code(), { code_verifier: '' }));
+  await refused(c.redeem(await code(), { redirect_uri: 'https://evil.example/' }));
+  assert.equal((await c.redeem(await code(), { client_id: 'https://evil.example/client' })).code, 401);
+  assert.equal((await c.redeem(await code(), { resource: 'https://other.example/mcp' })).code, 400);
+  assert.equal((await c.redeem(await code(), { grant_type: 'client_credentials' })).code, 400);
+
+  const k = await code();
+  const first = JSON.parse((await c.redeem(k)).body);
+  assert.equal(await c.works(first.access_token), 200);
+  await refused(c.redeem(k));
+  assert.equal(await c.works(first.access_token), 401);
+  await refused(c.refresh(first.refresh_token));
+});
+
+test('通行证：存的只有哈希；作废、改密码以后都读不到，也续不了', async (t) => {
+  const s = await start(t);
+  const pw = path.join(s.root, 'password-hash');
+  fs.writeFileSync(pw, HASH);
+  const c = claude(s);
+  const [a, b] = [await c.connect(), await c.connect()];
+  const file = path.join(s.root, 'mcp-grants.json');
+  for (const tok of [a.access_token, a.refresh_token]) assert.ok(!fs.readFileSync(file, 'utf8').includes(tok.slice(4)));
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o077, 0);
+
+  const Cookie = await login(s);
+  assert.match((await s.send('GET', '/_profile/', { Cookie })).body, /href="\/_connections\/"/, '画像页上找得到');
+  const page = (await s.send('GET', '/_connections/', { Cookie })).body;
+  const ids = [...page.matchAll(/name="id" value="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(ids.length, 2);
+  const revoke = (headers) => c.post('/_connections/', { id: ids[0] }, headers);
+  assert.equal((await revoke({ Origin: s.origin })).code, 401, '没登录不能作废');
+  assert.equal((await revoke({ Origin: 'https://evil.example', Cookie })).code, 403);
+  assert.equal(await c.works(a.access_token), 200);
+  assert.equal((await revoke({ Origin: s.origin, Cookie })).code, 303);
+  assert.equal(await c.works(a.access_token), 401);
+  assert.equal((await c.refresh(a.refresh_token)).code, 400);
+  assert.equal(await c.works(b.access_token), 200, '只作废点的那一个');
+
+  const salt = crypto.randomBytes(16);
+  fs.writeFileSync(pw, ['scrypt', 1024, 8, 1, salt.toString('base64'), crypto.scryptSync('another', salt, 32, { N: 1024, r: 8, p: 1 }).toString('base64')].join('$'));
+  assert.equal(await c.works(b.access_token), 401);
+  assert.equal((await c.refresh(b.refresh_token)).code, 400);
+  fs.rmSync(pw);
+  assert.notEqual(await c.works(b.access_token), 200, '关掉密码门，/mcp 也跟着关');
+});
+
+test('过期：授权码两分钟，通行证一小时，续期三十天；用过的续期票再来就整个作废', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-guard-'));
+  fs.writeFileSync(path.join(root, 'password-hash'), HASH);
+  const port = await freePort();
+  const access = createAccess({ root, port, here: REPO, agentKind: () => 'claude', json: (res, code, v) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); } });
+  const server = access.createServer({ around: (req, res, run) => run(), mcp: (req, res) => { res.writeHead(200); res.end('{}'); }, app: () => {}, page: () => {} });
+  await new Promise((r) => server.listen(port, '127.0.0.1', r));
+  const real = Date.now;
+  let skip = 0;
+  Date.now = () => real() + skip;
+  t.after(() => { Date.now = real; server.close(); server.closeAllConnections?.(); fs.rmSync(root, { recursive: true, force: true }); });
+  const send = async (method, url, headers, body) => { const r = await fetch(`http://127.0.0.1:${port}${url}`, { method, headers, body, redirect: 'manual' }); return { code: r.status, headers: Object.fromEntries(r.headers), body: await r.text() }; };
+  const c = claude({ send, origin: `http://127.0.0.1:${port}` });
+  const MIN = 60000, DAY = 1440 * MIN;
+
+  const late = c.codeOf(await c.consent());
+  skip += 2 * MIN + 1000;
+  assert.equal((await c.redeem(late)).code, 400, '授权码过期');
+
+  const a = await c.connect();
+  assert.equal(a.expires_in, 3600);
+  skip += 59 * MIN;
+  assert.equal(await c.works(a.access_token), 200);
+  skip += 2 * MIN;
+  assert.equal(await c.works(a.access_token), 401, '通行证过期');
+  const b = JSON.parse((await c.refresh(a.refresh_token)).body);
+  assert.equal(await c.works(b.access_token), 200, '续得上');
+  skip += 30000;
+  const again = JSON.parse((await c.refresh(a.refresh_token)).body);
+  assert.equal(await c.works(again.access_token), 200, '回信丢了，马上再来一次还给');
+  skip += 40000;
+  assert.equal((await c.refresh(a.refresh_token)).code, 400);
+  assert.equal(await c.works(again.access_token), 401, '过后又拿旧的来：整个连接作废');
+  assert.equal((await c.refresh(b.refresh_token)).code, 400);
+
+  let x = await c.connect();
+  for (let i = 0; i < 3; i++) { skip += 29 * DAY; x = JSON.parse((await c.refresh(x.refresh_token)).body); }
+  assert.equal(await c.works(x.access_token), 200, '一直在用就一直续');
+  skip += 30 * DAY + MIN;
+  assert.equal((await c.refresh(x.refresh_token)).code, 400, '三十天没用就失效');
+});
+
+test('/mcp 的工具只有这四个，都是只读：怎么调都不改数据、不起 AI、不带出文件和密钥', async (t) => {
+  const s = await start(t, { VIBE_LEARNING_PASSWORD_HASH: HASH });
+  const put = (f, v) => { const p = path.join(s.root, f); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, typeof v === 'string' ? v : JSON.stringify(v)); };
+  const NO = 'DO-NOT-LEAK';
+  put('settings.json', { openai: { key: NO } });
+  put('wajo-key', NO);
+  put('profile.json', { learner: NO });
+  put('t1/files/notes.md', NO);
+  put('t1/topic.json', { slug: 't1', title: '面包怎么发起来', scope: '弄懂酵母', mode: 'deep', learner: NO, brief: NO, sources: [{ path: '/srv/' + NO }], approvedSourceDirs: ['/srv/' + NO], createdAt: '2026-01-01T00:00:00.000Z',
+    dream: { at: '2026-01-03T00:00:00.000Z', digest: { subject: '烘焙', text: '讲到二次发酵' }, points: [{ id: 'p1', name: '二次发酵', level: '大概懂', stuck: '分不清过发', myth: '以为越久越好', qa: ['q1'], at: '2026-01-02T00:00:00.000Z' }] } });
+  put('t1/data/qa/q1.json', { id: 'q1', at: '2026-01-02T00:00:00.000Z', q: '为什么要发两次 media/' + UPLOAD, imgs: [UPLOAD], blocks: [
+    { t: 'text', md: `第一次长香味。![图](media/${UPLOAD}) 存在 ${path.join(s.root, 't1', 'files', 'notes.md')}` },
+    { t: 'view', kind: 'draw', title: '面团变大', alt: '两个圆', svg: '<svg>' + NO + '</svg>' }, { t: 'saved', path: 'files/' + NO + '.md', note: NO }, { t: 'img', items: [{ src: 'media/' + NO + '.jpg' }] }, { t: 'fold', kind: 'raw', title: '原话', md: NO },
+  ] });
+  put('learner-profile.json', { v: 2, at: '2026-01-03T00:00:00.000Z', general: '喜欢先看图', subjects: { 烘焙: '懂酵母，见项目 t1' } });
+  const c = claude(s);
+  const { access_token: tok } = await c.connect();
+  const listed = JSON.parse((await c.rpc(tok, 'tools/list')).body).result.tools;
+  assert.deepEqual(listed.map((x) => x.name), TOOLS);
+  for (const x of listed) assert.ok(x.annotations.readOnlyHint === true && x.annotations.destructiveHint === false && x.inputSchema.additionalProperties === false, x.name);
+
+  const snap = () => {
+    const out = {};
+    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) { out[f] = 'dir'; walk(f); } else if (e.name !== 'mcp-grants.json') out[f] = fs.statSync(f).mtimeMs + ' ' + crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex'); } };
+    walk(s.root);
+    return out;
+  };
+  const before = snap();
+  const call = async (name, args) => JSON.parse((await c.rpc(tok, 'tools/call', { name, arguments: args })).body);
+  const odd = [undefined, {}, { subject: '烘焙' }, { subject: '没有这科' }, { subject: 1 }, { query: '面包' }, { query: '天文' }, { since: '2026-01-01', limit: 1 }, { since: '以前' }, { limit: 0 }, { project: 't1' }, { project: 't1', full: true }, { project: 't1', page: 9 }, { project: '../t1' }, { project: '_deleted' }, { project: 't1', delete: true }, { __proto__: null, constructor: 1 }];
+  let all = '';
+  for (const name of TOOLS) for (const args of odd) { const r = await call(name, args); assert.ok(r.result?.content?.[0]?.text, name + JSON.stringify(args)); all += r.result.content[0].text + '\n'; }
+  for (const method of ['resources/list', 'prompts/list', 'sampling/createMessage', 'completion/complete']) assert.equal(JSON.parse((await c.rpc(tok, method, {})).body).error.code, -32601);
+  for (const name of ['write', 'delete_project', 'ask', 'constructor', '__proto__']) assert.equal((await call(name, {})).error.code, -32602);
+  for (const method of ['PUT', 'PATCH', 'DELETE']) assert.equal((await s.send(method, '/mcp', { ...s.json, Authorization: 'Bearer ' + tok }, '{}')).code, 405);
+  assert.deepEqual(snap(), before, '数据被改了');
+  assert.deepEqual(s.calls(), [], '起了 AI');
+
+  for (const want of ['喜欢先看图', '懂酵母，见「面包怎么发起来」', '分不清过发', '以为越久越好', '讲到二次发酵', '第一次长香味', '面团变大']) assert.ok(all.includes(want), '应该读得到：' + want);
+  for (const [what, x] of Object.entries({ 不该给的内容: NO, 附件的名字: UPLOAD, 服务器上的路径: s.root, 密码哈希: HASH.split('$')[4] })) assert.ok(!all.includes(x), what + '带出去了');
+  assert.doesNotMatch(JSON.stringify(await call('list_projects', {})), /第一次长香味/, '列表里不带正文');
+
+  const src = code('mcp-read.mjs');
+  assert.deepEqual([...src.matchAll(/^import .* from '([^']+)'/gm)].map((m) => m[1]), ['./mastery.mjs'], 'mcp-read.mjs 不能自己碰文件、网络');
+  assert.doesNotMatch(src, /\bimport\(|\brequire\(|\bprocess\b|\bfetch\(|globalThis/);
+  assert.deepEqual([...code('serve.mjs').match(/const mcpRead = createMcpRead\(\{([\s\S]*?)\n\}\);/)[1].matchAll(/^  (\w+)[:,]/gm)].map((m) => m[1]), ['root', 'version', 'profile', 'topics', 'dream', 'qas'], '递给 /mcp 的只有这几样');
 });
 
 // ---------- 别的文件不能绕过去 ----------
