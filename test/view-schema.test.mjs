@@ -963,7 +963,7 @@ test('serve.mjs checkAnswer and validateBlocks agree on valid structured views w
 
 test('template.html settle() persists card: true for card QAs and omits card for regular QAs', async () => {
   const html = fs.readFileSync(path.join(HERE, 'template.html'), 'utf8');
-  const startMarker = '  async function settle(p, blocks, interrupted, dropped) {';
+  const startMarker = '  async function settle(';
   const endMarker = '\n  // ---------- 邀请他讲一讲 ----------';
   const startIdx = html.indexOf(startMarker);
   const endIdx = html.indexOf(endMarker, startIdx);
