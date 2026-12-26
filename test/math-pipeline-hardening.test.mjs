@@ -107,6 +107,19 @@ test('template.html and visual-validator.mjs share single-source vendor/vl-math.
   assert.equal(plainNewline.md, '第一行\n第二行\n- 列表');
 });
 
+test('换行后面跟着 exists、less、mid、parallel、sim：公式外是换行，公式里才是 LaTeX 命令', () => {
+  const md = (raw) => JSON.parse(fixEscapes(`{"md":"${raw}"}`)).md;
+  for (const w of ['exists', 'less', 'mid', 'parallel', 'sim']) {
+    assert.equal(md(`where\\n${w} (select 1)`), `where\n${w} (select 1)`, `正文里的换行 + ${w}`);
+    assert.equal(md('```sql\\nwhere\\n' + w + ' x\\n```'), '```sql\nwhere\n' + w + ' x\n```', `代码块里的换行 + ${w}`);
+    assert.equal(md(`其中 $x = 1$。\\n${w} $y$`), `其中 $x = 1$。\n${w} $y$`, `前后都有公式的换行 + ${w}`);
+    assert.equal(md(`$5 一份\\n${w} than $10`), `$5 一份\n${w} than $10`, `价格后面的换行 + ${w}`);
+    assert.equal(md(`$a \\n${w} b$`), `$a \\n${w} b$`, `公式里的 \\n${w}`);
+    assert.equal(md(`$$a \\n${w} b$$`), `$$a \\n${w} b$$`, `独立公式里的 \\n${w}`);
+    assert.equal(JSON.parse(fixEscapes(`{"kind":"formula", "tex": "a \\n${w} b"}`)).tex, `a \\n${w} b`, `tex 字段里的 \\n${w}`);
+  }
+});
+
 test('texFix restores corrupted LaTeX control chars without corrupting tab indentation in multiline align', () => {
   assert.equal(texFix('\frac{1}{2} + \theta + \beta + \rightarrow'), '\\frac{1}{2} + \\theta + \\beta + \\rightarrow');
   const aligned = '\\begin{align}\n\ta &= b \\\\\n\tc &= d\n\\end{align}';
