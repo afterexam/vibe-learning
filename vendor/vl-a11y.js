@@ -162,12 +162,8 @@
 
     function hasAnimatedSvg(scope) {
       const target = scope || root || document;
-      if (!target || !target.querySelectorAll) return false;
-      const svgs = target.querySelectorAll('.dw svg');
-      for (const svg of svgs) {
-        if (svg.querySelector(SMIL_SEL)) return true;
-      }
-      return !!target.querySelector(ANIM_SEL);
+      if (!target || !target.querySelector) return false;
+      return !!(target.querySelector('.dw svg animate, .dw svg animateTransform') || target.querySelector(ANIM_SEL));
     }
 
     function updateButton() {

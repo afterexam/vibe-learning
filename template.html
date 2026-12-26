@@ -1016,7 +1016,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const fail = () => (live ? '' : VIEW_FALLBACK_HTML);
       if (!VLS) return fail();
       const raw = String(v.svg || '');
-      const svg = VLS.sanitizeSvg(raw, {
+      // 流式预览阶段尚未收到首个闭合标签时不触发 DOMPurify；且不因未闭合片段上报无意义的剥离遥测
+      if (live && !raw.includes('>')) return '';
+      const svg = VLS.sanitizeSvg(raw, live ? undefined : {
         onInvalid: (text) => console.warn('SVG 格式不对，已跳过', text.slice(0, 120)),
         onEmpty: (text) => console.warn('SVG 清理后为空，已跳过', text.slice(0, 120)),
         onStrip: ({ removedCount, removedTags, removedAttrs }) => {
@@ -1032,7 +1034,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       });
       const cleaned = String(svg || '').trim();
       if (!cleaned || /^<svg\b[^>]*>\s*(?:<\/svg>)?$/i.test(cleaned)) {
-        if (cleaned) console.warn('SVG 清理后为空，已跳过', raw.slice(0, 120));
+        if (cleaned && !live) console.warn('SVG 清理后为空，已跳过', raw.slice(0, 120));
         return fail();
       }
       return '<div class="dw">' + svg + '</div>';
@@ -1073,8 +1075,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   // 画进页面以后：经共享 vendor/vl-svg.js 完成 KaTeX 公式替换、ID 前缀重写、无障碍标签与自适应布局（学习页开启 enforceSvgMinWidth，分步图 .st 由 applySteps/setStep 统一排布）
   let idSeq = 0;
-  function fixDrawings(root) {
+  function fixDrawings(root, opts) {
     if (!VLS) return;
+    const streamingPreview = !!(opts && opts.streamingPreview);
     const items = [];
     root.querySelectorAll('.dw > svg').forEach((svg) => {
       if (svg.dataset.fixed) return;
@@ -1090,6 +1093,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           titleIdPrefix: 'd' + seq + '-title-',
           enforceMinWidth: true,
           isStepLayer: !!svg.closest('.st'),
+          streamingPreview,
         },
       });
     });
@@ -1741,9 +1745,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     for (const x of imgs) if (x.file) fnames[x.name] = x.fname;
     const fn = Object.keys(fnames).length ? fnames : undefined;
     const draft = S.draft && S.draft.t === t ? S.draft : null;
-    const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, probe: retellOf(t) ? canProbe(t, opt.reveal) : undefined, images: images.length ? images : undefined, fnames: fn, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now(), scan: createScan(), renderedDone: 0, lastTailHTML: '', lastDropped: 0 };
+    const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, probe: retellOf(t) ? canProbe(t, opt.reveal) : undefined, images: images.length ? images : undefined, fnames: fn, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now(), scan: createScan(), renderedDone: 0, lastTailHTML: '', lastDropped: 0, svgPreview: null };
     S.pends.set(t || '', p);
-    const dropP = () => { if (S.pends.get(t || '') === p) S.pends.delete(t || ''); };
+    const dropP = () => {
+      clearPendingPreview(p);
+      if (p.frame) { cancelAnimationFrame(p.frame); p.frame = 0; }
+      if (S.pends.get(t || '') === p) S.pends.delete(t || '');
+    };
     if (p.card) { delete S.inputs[t]; S.active = t; } else if (!opt.bg) { $('ask-input').value = ''; autosize(); S.imgs = []; renderImgs(); }
     renderStream(!p.card && !p.near && !opt.bg);
     // 课程里在某一块旁边问的：回答接在那一块后面，滚过去看它
@@ -1766,6 +1774,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           p.status = st;
           if (st && window.VLA11y) window.VLA11y.announce(st, { key: 'ask:' + p.qid });
           if (reset) {
+            clearPendingPreview(p);
             p.text = '';
             p.scan = createScan();
             p.renderedDone = 0;
@@ -1810,6 +1819,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
   }
   async function settle(p, blocks, interrupted, dropped) {
+    clearPendingPreview(p);
+    if (p.frame) { cancelAnimationFrame(p.frame); p.frame = 0; }
     if (S.pends.get(p.t || '') === p) S.pends.delete(p.t || '');
     const qa = { id: p.qid || newId(), at: p.at || now(), q: p.q, images: p.images, fnames: p.fnames, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, blocks, interrupted: interrupted || undefined, dropped: dropped > 0 ? dropped : undefined };
     if (!p.card && !interrupted) qa.invite = pickInvite(qa) || undefined;
@@ -2043,12 +2054,18 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const statusEl = el.querySelector(':scope > #live-status');
       if (!doneEl || !tailEl || !dropEl || !statusEl || wasReset) {
         el.innerHTML = liveInner(L);
-        fixDrawings(el);
-        applySteps(el);
-        if (motionCtrl) motionCtrl.sync(el);
+        const d = el.querySelector(':scope > .pend-done');
+        const t = el.querySelector(':scope > .pend-tail');
+        if (d) { fixDrawings(d); applySteps(d); }
+        if (t) { fixDrawings(t, { streamingPreview: true }); applyStepsPreview(t); }
+        if (motionCtrl) {
+          if (d) motionCtrl.sync(d);
+          if (t) motionCtrl.sync(t);
+        }
         return;
       }
       const { blocks, tail, dropped } = scanStep(st.scan, L.text || '');
+      const syncedNodes = [];
       const startIdx = st.renderedDone || 0;
       if (blocks.length > startIdx) {
         const tpl = document.createElement('template');
@@ -2056,23 +2073,28 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           tpl.innerHTML = blockHTML(blocks[i]);
           for (const n of [...tpl.content.childNodes]) {
             doneEl.appendChild(n);
-            if (n.nodeType === 1) { fixDrawings(n); applySteps(n); }
+            if (n.nodeType === 1) { fixDrawings(n); applySteps(n); syncedNodes.push(n); }
           }
         }
         st.renderedDone = blocks.length;
       }
       const tailHTML = liveTailHTML(L, tail);
+      let tailUpdated = false;
       if (tailHTML !== st.lastTailHTML) {
         tailEl.innerHTML = tailHTML;
         st.lastTailHTML = tailHTML;
-        if (tailHTML) { fixDrawings(tailEl); applySteps(tailEl); }
+        tailUpdated = true;
+        if (tailHTML) { fixDrawings(tailEl, { streamingPreview: true }); applyStepsPreview(tailEl); }
       }
       if (dropped !== st.lastDropped) {
         dropEl.innerHTML = dropWarn(dropped);
         st.lastDropped = dropped;
       }
       statusEl.textContent = liveStatus(L);
-      if (motionCtrl) motionCtrl.sync(el);
+      if (motionCtrl) {
+        for (const n of syncedNodes) motionCtrl.sync(n);
+        if (tailUpdated) motionCtrl.sync(tailEl);
+      }
       return;
     }
     if (!L && !el) return;
@@ -2443,15 +2465,95 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       '<div class="card-btns">' + btns + '</div></div></div>';
   }
   // 正在回答：写完的块只追加进 .pend-done 不重建，最后一块在 .pend-tail 里边收边画；文字后面跟一个闪烁的光标
+  const SVG_PREVIEW_THROTTLE_MS = 200;
+  function clearPendingPreview(p) {
+    if (!p || !p.svgPreview) return;
+    if (p.svgPreview.timer) clearTimeout(p.svgPreview.timer);
+    p.svgPreview = null;
+  }
+  function pendingViewSig(o) {
+    const svgRaw = o.kind === 'steps'
+      ? String(o.svg || '') + '\0' + arr(o.steps).map((x) => (x && typeof x === 'object' ? String(x.svg || '') : '')).join('\0')
+      : String(o.svg || '');
+    const metaKey = o.kind === 'steps'
+      ? o.kind + '\0' + String(o.title || '') + '\0' + String(o.alt || '') + '\0' + arr(o.steps).map((x) => (typeof x === 'string' ? x : (x ? String(x.md || '') + '\x01' + String(x.say || '') : ''))).join('\x02')
+      : o.kind + '\0' + String(o.title || '') + '\0' + String(o.alt || '');
+    return { svgRaw, svgTrimmed: svgRaw.trim(), metaKey };
+  }
   function pendingBlockHTML(p, b, i) {
     return b.t === 'view' && b.kind === 'steps' ? keySteps(blockHTML(b), 'pending:' + p.qid + ':' + i) : blockHTML(b);
   }
   function pendingTailHTML(p, tail) {
+    // 同一未闭合 SVG 块处于节流窗口内时，直接复用上次预览并预约尾沿刷新，避免每帧重复执行 repair/JSON.parse
+    const st0 = p && p.svgPreview;
+    const blockIdx0 = p && p.scan ? p.scan.blocks.length : 0;
+    if (st0 && tail >= 0 && st0.tail === tail && st0.blockIdx === blockIdx0 && st0.lastSvgRenderedAt > 0) {
+      const elapsed0 = Date.now() - st0.lastSvgRenderedAt;
+      if (elapsed0 < SVG_PREVIEW_THROTTLE_MS) {
+        if (!st0.timer) {
+          const wait = Math.max(16, SVG_PREVIEW_THROTTLE_MS - elapsed0);
+          st0.timer = setTimeout(() => {
+            if (p.svgPreview === st0) st0.timer = 0;
+            if (pendOf(p.t) === p) renderPending(p);
+          }, wait);
+        }
+        return st0.lastHTML;
+      }
+    }
     const o = tail >= 0 ? repair(p.text.slice(tail)) : null;
     p.phase = o && o.t === 'view' ? '在画图' : '';
     if (p.phase && p.phase !== p._announcedPhase) { p._announcedPhase = p.phase; if (window.VLA11y) window.VLA11y.announce(p.phase, { key: 'ask:' + p.qid }); }
-    if (o && o.t === 'text' && str(o.md)) return '<div class="md a-text typing">' + md(o.md) + '</div>';
-    if (o && o.t === 'view' && RENDER[o.kind]) return o.kind === 'steps' ? keySteps(viewHTML(o, true), 'pending:' + p.qid + ':' + p.scan.blocks.length) : viewHTML(o, true);
+    if (o && o.t === 'text' && str(o.md)) {
+      clearPendingPreview(p);
+      return '<div class="md a-text typing">' + md(o.md) + '</div>';
+    }
+    if (o && o.t === 'view' && RENDER[o.kind]) {
+      if (o.kind === 'draw' || o.kind === 'steps') {
+        const blockIdx = blockIdx0;
+        let st = p.svgPreview;
+        if (!st || st.blockIdx !== blockIdx || st.tail !== tail) {
+          clearPendingPreview(p);
+          st = p.svgPreview = { blockIdx, tail, lastSvgRenderedAt: 0, lastSvgTrimmed: '', lastMetaKey: '', lastHTML: '', timer: 0 };
+        }
+        const { svgRaw, svgTrimmed, metaKey } = pendingViewSig(o);
+        const metaChanged = metaKey !== st.lastMetaKey;
+        const svgChanged = svgTrimmed !== st.lastSvgTrimmed;
+        if (!metaChanged && !svgChanged) return st.lastHTML;
+        const hasSvgTagEnd = svgRaw.indexOf('>') !== -1;
+        // 尚无有效 SVG 闭合标签时（例如 steps 先流式输出每步说明文字），立即更新文字而不触发 SVG 净化
+        if (!hasSvgTagEnd) {
+          if (!metaChanged) return st.lastHTML;
+          const html = o.kind === 'steps' ? keySteps(viewHTML(o, true), 'pending:' + p.qid + ':' + blockIdx) : viewHTML(o, true);
+          st.lastMetaKey = metaKey;
+          st.lastSvgTrimmed = svgTrimmed;
+          st.lastHTML = html;
+          return html;
+        }
+        const nowMs = Date.now();
+        const elapsed = nowMs - st.lastSvgRenderedAt;
+        // SVG 原始串有效增长时按时间窗口节流净化；窗口内保留上次预览并预约尾沿刷新
+        if (svgChanged && st.lastSvgRenderedAt > 0 && elapsed < SVG_PREVIEW_THROTTLE_MS) {
+          if (!st.timer) {
+            const wait = Math.max(16, SVG_PREVIEW_THROTTLE_MS - elapsed);
+            st.timer = setTimeout(() => {
+              if (p.svgPreview === st) st.timer = 0;
+              if (pendOf(p.t) === p) renderPending(p);
+            }, wait);
+          }
+          return st.lastHTML;
+        }
+        if (st.timer) { clearTimeout(st.timer); st.timer = 0; }
+        const html = o.kind === 'steps' ? keySteps(viewHTML(o, true), 'pending:' + p.qid + ':' + blockIdx) : viewHTML(o, true);
+        st.lastMetaKey = metaKey;
+        st.lastSvgTrimmed = svgTrimmed;
+        st.lastSvgRenderedAt = nowMs;
+        st.lastHTML = html;
+        return html;
+      }
+      clearPendingPreview(p);
+      return viewHTML(o, true);
+    }
+    clearPendingPreview(p);
     return '';
   }
   function pendingInner(p) {
@@ -2568,49 +2670,77 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (pendOf(p.t) !== p) { renderStream(); return; }
     if (!el) { renderComposer(); return; } // 正在回答的那一页没打开着
     const box = $('stream-scroll');
-    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
     if (!p.scan) p.scan = createScan();
     const doneEl = el.querySelector(':scope > .pend-done');
     const tailEl = el.querySelector(':scope > .pend-tail');
     const dropEl = el.querySelector(':scope > .pend-drop');
     const statusEl = el.querySelector(':scope > .pend-status');
+    let domChanged = false;
+    let atBottom = false;
     if (!doneEl || !tailEl || !dropEl || !statusEl) {
+      atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
       el.innerHTML = pendingInner(p);
-      fixDrawings(el);
-      applySteps(el);
+      const d = el.querySelector(':scope > .pend-done');
+      const t = el.querySelector(':scope > .pend-tail');
+      if (d) { fixDrawings(d); applySteps(d); }
+      if (t) { fixDrawings(t, { streamingPreview: true }); applyStepsPreview(t); }
+      if (motionCtrl) {
+        if (d) motionCtrl.sync(d);
+        if (t) motionCtrl.sync(t);
+      }
+      domChanged = true;
     } else {
       const { blocks, tail, dropped } = scanStep(p.scan, p.text);
-      if (p.renderedDone > blocks.length) {
+      const syncedNodes = [];
+      const doneReset = p.renderedDone > blocks.length;
+      const hasNewDone = blocks.length > (doneReset ? 0 : (p.renderedDone || 0));
+      const tailHTML = pendingTailHTML(p, tail);
+      const tailUpdated = tailHTML !== p.lastTailHTML;
+      const dropUpdated = dropped !== p.lastDropped;
+      const nextStatus = statusText(p);
+      const statusUpdated = statusEl.textContent !== nextStatus;
+      domChanged = doneReset || hasNewDone || tailUpdated || dropUpdated;
+      if (domChanged) atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+      if (doneReset) {
         doneEl.innerHTML = '';
         p.renderedDone = 0;
+        clearPendingPreview(p);
       }
       const startIdx = p.renderedDone || 0;
       if (blocks.length > startIdx) {
+        clearPendingPreview(p);
         const tpl = document.createElement('template');
         for (let i = startIdx; i < blocks.length; i++) {
           tpl.innerHTML = pendingBlockHTML(p, blocks[i], i);
           for (const n of [...tpl.content.childNodes]) {
             doneEl.appendChild(n);
-            if (n.nodeType === 1) { fixDrawings(n); applySteps(n); }
+            if (n.nodeType === 1) { fixDrawings(n); applySteps(n); syncedNodes.push(n); }
           }
         }
         p.renderedDone = blocks.length;
       }
-      const tailHTML = pendingTailHTML(p, tail);
-      if (tailHTML !== p.lastTailHTML) {
+      if (tailUpdated) {
         tailEl.innerHTML = tailHTML;
         p.lastTailHTML = tailHTML;
-        if (tailHTML) { fixDrawings(tailEl); applySteps(tailEl); }
+        if (tailHTML) {
+          fixDrawings(tailEl, { streamingPreview: true });
+          applyStepsPreview(tailEl);
+        }
       }
-      if (dropped !== p.lastDropped) {
+      if (dropUpdated) {
         dropEl.innerHTML = dropWarn(dropped);
         p.lastDropped = dropped;
       }
-      statusEl.textContent = statusText(p);
+      if (statusUpdated) statusEl.textContent = nextStatus;
+      if (motionCtrl) {
+        for (const n of syncedNodes) motionCtrl.sync(n);
+        if (tailUpdated) motionCtrl.sync(tailEl);
+      }
     }
-    if (!el.closest('.card') && atBottom) box.scrollTop = box.scrollHeight;
-    if (motionCtrl) motionCtrl.sync(el);
-    renderComposer();
+    if (domChanged) {
+      if (!el.closest('.card') && atBottom) box.scrollTop = box.scrollHeight;
+      renderComposer();
+    }
   }
   function renderPendingStatus(p) {
     const box = pendEl(p);
@@ -3648,10 +3778,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (VLS && VLS.replayMotion) VLS.replayMotion(targets, { reflowHost: st, reduced: false });
   }
   function applyStepState(st, k, quiet, opts) {
+    const streamingPreview = !!(opts && opts.streamingPreview);
     if (!(opts && opts.keepPlay)) stopPlay(st);
     const frames = [...st.querySelectorAll('.st-frame')];
     k = Math.max(0, Math.min(frames.length - 1, k));
-    if (quiet) st.classList.add('st-instant');
+    if (quiet || streamingPreview) st.classList.add('st-instant');
     frames.forEach((f, i) => f.classList.toggle('on', i === k));
     st.querySelectorAll('.st-dot').forEach((d, i) => {
       d.classList.toggle('on', i === k);
@@ -3725,7 +3856,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         });
       });
     }
-    const stepSvgs = [...st.querySelectorAll('.st-pic .dw > svg, .st-frame.on .dw > svg')];
+    const stepSvgs = streamingPreview ? [] : [...st.querySelectorAll('.st-pic .dw > svg, .st-frame.on .dw > svg')];
     return { st, k, frames, isLayer, activeFrame: frames[k] || null, stepSvgs };
   }
   function settleStepSvgs(entries) {
@@ -3757,6 +3888,24 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         VLS.guardDarkContrastBatch(allStepSvgs, { recheck: true });
       }
     }
+  }
+  // 流式预览阶段轻量分步同步：仅更新分步帧/显隐类与 SMIL/pulse 无障碍状态，跳过 prepMotion/回流/rAF
+  function applyStepsPreview(root) {
+    const sts = [...root.querySelectorAll('.st')];
+    for (const st of sts) {
+      const k = st.dataset.key ? S.stepAt[st.dataset.key] : 0;
+      const entry = applyStepState(st, k || 0, true, { streamingPreview: true });
+      if (st.dataset.key) S.stepAt[st.dataset.key] = entry.k;
+    }
+    const reduced = reducedMotion();
+    root.querySelectorAll('.dw').forEach((dw) => {
+      if (dw.closest('.st')) return;
+      const svg = dw.querySelector(':scope > svg');
+      if (svg) syncSmilMotion(svg);
+      dw.querySelectorAll('[data-anim="pulse"], [data-motion="pulse"]').forEach((el) => {
+        el.classList.toggle('st-pulse-on', !reduced);
+      });
+    });
   }
   // 画进页面以后：跨图分阶段批处理所有分步图状态写入、几何排布、单次回流与共享下一帧复核；再批量初始化独立 draw 图动效与 SMIL 无障碍策略
   function applySteps(root) {
@@ -3805,6 +3954,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     applyDrawMotion(root);
   }
   function setStep(st, k, quiet, opts) {
+    const streamingPreview = !!(opts && opts.streamingPreview);
+    if (streamingPreview) {
+      const entry = applyStepState(st, k, quiet, opts);
+      if (st.dataset.key) S.stepAt[st.dataset.key] = entry.k;
+      return;
+    }
     prepMotion(st);
     const entry = applyStepState(st, k, quiet, opts);
     k = entry.k;
@@ -4246,7 +4401,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         stLast = st;
         if (sm.hasAttribute('data-stplay')) togglePlay(st);
         else if (sm.hasAttribute('data-streplay')) replayStep(st);
-        else setStep(st, sm.dataset.stgo != null ? +sm.dataset.stgo : stepOf(st) + +sm.dataset.stmove);
+        else {
+          const inTail = !!st.closest('.pend-tail');
+          setStep(st, sm.dataset.stgo != null ? +sm.dataset.stgo : stepOf(st) + +sm.dataset.stmove, inTail, inTail ? { streamingPreview: true } : undefined);
+        }
       }
       return;
     }
