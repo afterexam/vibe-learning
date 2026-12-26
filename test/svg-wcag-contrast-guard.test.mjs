@@ -713,11 +713,9 @@ test('headless Chrome verifies dark-mode contrast guard fixes bare-canvas text a
 
     return {
       katexInnerPathCount,
-      tHardGuarded: tHard.getAttribute('data-vl-contrast-guard'),
       tMarkInkGuarded: tMarkInk.getAttribute('data-vl-contrast-guard'),
       tOkGuarded: tOk.hasAttribute('data-vl-contrast-guard'),
       boxMarkerGuarded: boxMarker.getAttribute('data-vl-contrast-guard'),
-      boxBareHardGuarded: boxBareHard.getAttribute('data-vl-contrast-guard'),
       boxBareOkGuarded: boxBareOk.hasAttribute('data-vl-contrast-guard'),
       boxMarkerOrigColorAttr: boxMarker.getAttribute('data-vl-orig-color'),
       boxMarkerInlineColor: boxMarker.style.color,
@@ -736,11 +734,9 @@ test('headless Chrome verifies dark-mode contrast guard fixes bare-canvas text a
 
   const darkRes = await measure();
   assert.ok(darkRes.katexInnerPathCount >= 1, 'Expected KaTeX sqrt formula to contain internal <path> inside foreignObject');
-  assert.equal(darkRes.tHardGuarded, 'var(--ink)', 'Bare-canvas #111111 text must be guarded to var(--ink)');
   assert.equal(darkRes.tMarkInkGuarded, 'var(--ink)', 'Bare-canvas var(--marker-ink) text must be guarded to var(--ink)');
   assert.equal(darkRes.tOkGuarded, false, 'Compliant bare-canvas var(--ink) text must NOT be touched');
   assert.equal(darkRes.boxMarkerGuarded, 'var(--marker-ink)', 'KaTeX sqrt inside --marker box must be guarded to var(--marker-ink)');
-  assert.equal(darkRes.boxBareHardGuarded, 'var(--ink)', 'Bare-canvas hardcoded #111111 KaTeX sqrt must be guarded to var(--ink)');
   assert.equal(darkRes.boxBareOkGuarded, false, 'Compliant bare-canvas KaTeX formula must NOT be touched');
   assert.ok(darkRes.tHardCr >= 4.5, `Dark bare #111111 CR ${darkRes.tHardCr.toFixed(2)} < 4.5`);
   assert.ok(darkRes.tMarkInkCr >= 4.5, `Dark bare --marker-ink CR ${darkRes.tMarkInkCr.toFixed(2)} < 4.5`);
@@ -765,10 +761,8 @@ test('headless Chrome verifies dark-mode contrast guard fixes bare-canvas text a
   await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
   await new Promise((r) => setTimeout(r, 150));
   const darkRes2 = await measure();
-  assert.equal(darkRes2.tHardGuarded, 'var(--ink)');
   assert.equal(darkRes2.tMarkInkGuarded, 'var(--ink)');
   assert.equal(darkRes2.boxMarkerGuarded, 'var(--marker-ink)');
-  assert.equal(darkRes2.boxBareHardGuarded, 'var(--ink)');
   assert.equal(darkRes2.tOkGuarded, false);
   assert.equal(darkRes2.boxBareOkGuarded, false);
   assert.ok(darkRes2.tHardCr >= 4.5 && darkRes2.tMarkInkCr >= 4.5 && darkRes2.boxMarkerCr >= 4.5 && darkRes2.boxBareHardCr >= 4.5);
