@@ -52,6 +52,29 @@ async function serve(t) {
   return { root, base, post, get: async () => (await fetch(base + '/api/profile')).json(), learner: async () => (await (await fetch(base + '/t1/api/topic')).json()).topic.learner, logs: () => logs };
 }
 
+// #101 出过：读和写之间插进了别的请求，几个请求都返回 200，改动却只留下最后一个
+test('同时改几个知识点、几科的画像，一个都不丢', async (t) => {
+  const s = await serve(t);
+  const ids = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
+  const f = path.join(s.root, 't1', 'topic.json');
+  const subjects = ['数学', '物理', '化学', '历史'];
+  for (let k = 0; k < 8; k++) {
+    const topic = read(f);
+    topic.dream.points = ids.map((id) => ({ id, name: '点' + id, level: '讲过', qa: ['q1'], at: iso(50 * HOUR) }));
+    write(f, topic);
+    const at = iso(30 * HOUR);
+    write(path.join(s.root, 'learner-profile.json'), { v: 2, at, mode: 'deep', from: ['t1'], general: '', subjects: Object.fromEntries(subjects.map((n) => [n, '旧的' + n])) });
+    write(path.join(s.root, 'learner-edits.json'), { subjects: {} });
+    const rs = await Promise.all([
+      ...ids.map((id) => s.post({ op: 'level', slug: 't1', id, level: '大概懂' })),
+      ...subjects.map((name) => s.post({ op: 'text', key: 'subject', name, text: '我写的' + name, at })),
+    ]);
+    assert.deepEqual(rs.map((r) => r.code), rs.map(() => 200));
+    assert.deepEqual(read(f).dream.points.map((p) => p.id + p.level), ids.map((id) => id + '大概懂'), `第 ${k + 1} 轮丢了知识点的改动`);
+    assert.deepEqual(subjects.map((n) => read(path.join(s.root, 'learner-edits.json')).subjects[n]?.text), subjects.map((n) => '我写的' + n), `第 ${k + 1} 轮丢了画像的改动`);
+  }
+});
+
 test('看：学习习惯、每一科、每个点的档和依据；首页有入口', async (t) => {
   const s = await serve(t);
   const v = await s.get();
