@@ -981,6 +981,7 @@ test('template.html settle() persists card: true for card QAs and omits card for
     now: () => '2026-01-01T00:00:00Z',
     pickInvite: () => null,
     invalidateQAIndex: () => {},
+    settlePendingInPlace: () => false,
     renderStream: () => {},
     saveQA: async (qa) => { saved.push(clean(qa)); return false; },
     autoTitle: () => {},
