@@ -43,45 +43,300 @@
 
   const LATEX_BFNRT_RE = new RegExp('^(?:' + LATEX_BFNRT_COMMANDS.join('|') + ')(?![a-zA-Z])');
 
-  // 这几个去掉 n 就是普通英文词：JSON 里的 \n 后面跟着 exists、less、mid、parallel、sim 时，多半真是换行（SQL、配置、代码块里常见），
-  // 只有写在公式里才当 LaTeX 命令
-  const NEWLINE_WORD_RE = /^(?:nexists|nless|nmid|nparallel|nsim)(?![a-zA-Z])/;
-
   // 必须在 KaTeX displayMode: true 下渲染的环境
   const DISPLAY_ENV_RE = /\\begin\{(?:align\*?|alignat\*?|equation\*?|gather\*?|CD)\}/;
   const BARE_DISPLAY_ENV_RE = /^\\begin\{(align\*?|alignat\*?|equation\*?|gather\*?|CD)\}/;
 
-  // JSON 源文本里 pos 处（在 start 开头的那个字符串里）是不是公式：tex / sym 字段整段都是；别的字段看是不是夹在一对 $ 中间
-  function inMathSource(src, start, pos) {
-    if (/"(?:tex|sym)"\s*:\s*"$/.test(src.slice(Math.max(0, start - 40), start))) return true;
-    let open = -1; // 还没配上对的那个 $ 后面的位置
-    let wide = false; // 是 $$
-    for (let k = start; k < pos; k++) {
-      if (src[k] === '\\') { k++; continue; }
-      if (src[k] !== '$') continue;
-      const two = src[k + 1] === '$';
-      if (open < 0) { open = two ? k + 2 : k + 1; wide = two; if (two) k++; } else { open = -1; if (wide && two) k++; }
+  // \text{中文} 等 KaTeX 文本命令：行内 $...$ 校验中文时先剥离，避免把含中文标签的合法公式误判为普通文本
+  const MATH_TEXT_CMD_RE = /\\{1,2}(?:text(?:bf|it|rm|sf|tt|normal)?|mathrm|operatorname|hbox)\{[^{}]*\}/g;
+
+  // 定位 start 开始的 JSON 字符串闭合引号位置（未闭合则退回到 src.length）
+  function findJsonStringEnd(src, start) {
+    let k = start;
+    while (k < src.length) {
+      if (src[k] === '\\') { k += 2; continue; }
+      if (src[k] === '"') return k;
+      k++;
     }
-    if (open < 0) return false;
-    // 价格、shell 变量里单个的 $ 不算：$…$ 里不会有中文和换行
-    if (!wide && /[\u3400-\u9fff\uff00-\uffef]|\\n(?![a-zA-Z])/.test(src.slice(open, pos))) return false;
-    for (let k = pos + 1; k < src.length && src[k] !== '"'; k++) {
-      if (src[k] === '$') return true;
-      if (src[k] === '\\' && src[k + 1] !== 'n') k++;
+    return src.length;
+  }
+
+  // tex / sym 字段整串都是公式源文本
+  function isWholeMathField(src, start) {
+    return /"(?:tex|sym)"\s*:\s*"$/.test(src.slice(Math.max(0, start - 40), start));
+  }
+
+  // 在 JSON 字符串源文本中，n 个连续反斜杠经 fixEscapes + JSON.parse 后变成 ceil(n/2) 个反斜杠；
+  // 若其为奇数，则紧随字符处于有效 LaTeX 转义/定界状态（兼容单反斜杠 \(/\[/\$ 与双反斜杠 \\(/\\[/\\$，排除 \\\( 与 \\\\(）。
+  function isDecodedEscaped(bsCount) {
+    return bsCount > 0 && (Math.ceil(bsCount / 2) & 1) === 1;
+  }
+
+  // 扫描单个 JSON 字符串（src[start..end)）内的全部有效闭合数学区间 [[rStart, rEnd], ...]，
+  // 先跳过 Markdown 围栏代码块与行内代码，再识别 $$...$$、$...$、\(...\)、\[...\] 与裸 display 环境。
+  function scanMathSourceRanges(src, start) {
+    const end = findJsonStringEnd(src, start);
+    const ranges = [];
+    let i = start;
+
+    while (i < end) {
+      const ch = src[i];
+
+      // 1. 跳过 Markdown 围栏代码块（>=3 反引号）与行内代码（匹配反引号数且不跨未转义换行）
+      if (ch === '`') {
+        let tickCount = 1;
+        while (i + tickCount < end && src[i + tickCount] === '`') tickCount++;
+        if (tickCount >= 3) {
+          const fence = src.slice(i, i + tickCount);
+          const closeIdx = src.indexOf(fence, i + tickCount);
+          if (closeIdx !== -1 && closeIdx < end) {
+            let closeEnd = closeIdx + tickCount;
+            while (closeEnd < end && src[closeEnd] === '`') closeEnd++;
+            i = closeEnd;
+            continue;
+          }
+          i = end;
+          continue;
+        }
+        let j = i + tickCount;
+        let found = -1;
+        while (j < end) {
+          const cj = src[j];
+          if (cj === '\n' || cj === '\r') break;
+          if (cj === '\\') {
+            let cEnd = j + 1;
+            while (cEnd < end && src[cEnd] === '\\') cEnd++;
+            const cCount = cEnd - j;
+            if ((cCount & 1) === 1 && cEnd < end && (src[cEnd] === 'n' || src[cEnd] === 'r')) {
+              break;
+            }
+            j = cEnd;
+            continue;
+          }
+          if (cj === '`') {
+            let k = j;
+            while (k < end && src[k] === '`') k++;
+            if (k - j === tickCount) {
+              found = k;
+              break;
+            }
+            j = k;
+            continue;
+          }
+          j++;
+        }
+        if (found !== -1 && found > i + tickCount * 2) {
+          i = found;
+          continue;
+        }
+        i += tickCount;
+        continue;
+      }
+
+      // 2. 反斜杠序列：\$、\[...\]、\(...\) 与裸 \begin{align}...\end{align}（兼容单/双反斜杠）
+      if (ch === '\\') {
+        let bsEnd = i + 1;
+        while (bsEnd < end && src[bsEnd] === '\\') bsEnd++;
+        const bsCount = bsEnd - i;
+        const next = bsEnd < end ? src[bsEnd] : '';
+        const active = isDecodedEscaped(bsCount);
+
+        if (active && next === '$') {
+          // 转义的 \$ / \\$ 绝不当作公式定界符
+          i = bsEnd + 1;
+          continue;
+        }
+
+        if (active && (next === '[' || next === '(')) {
+          const closeCh = next === '[' ? ']' : ')';
+          const contentStart = bsEnd + 1;
+          let j = contentStart;
+          let closeEnd = -1;
+          let contentEnd = -1;
+          while (j < end) {
+            if (src[j] === '\\') {
+              let cEnd = j + 1;
+              while (cEnd < end && src[cEnd] === '\\') cEnd++;
+              if (cEnd < end && src[cEnd] === closeCh && isDecodedEscaped(cEnd - j)) {
+                contentEnd = j;
+                closeEnd = cEnd + 1;
+                break;
+              }
+              j = cEnd;
+              continue;
+            }
+            j++;
+          }
+          if (closeEnd !== -1 && src.slice(contentStart, contentEnd).trim()) {
+            ranges.push([i, closeEnd]);
+            i = closeEnd;
+            continue;
+          }
+          i = bsEnd + 1;
+          continue;
+        }
+
+        if (active && next === 'b' && src.startsWith('begin{', bsEnd)) {
+          const m = BARE_DISPLAY_ENV_RE.exec('\\' + src.slice(bsEnd, Math.min(end, bsEnd + 30)));
+          if (m) {
+            const envName = m[1];
+            const endSuffix = 'end{' + envName + '}';
+            let idx = src.indexOf(endSuffix, bsEnd + m[0].length - 1);
+            let matchedEnd = -1;
+            while (idx !== -1 && idx < end) {
+              let bStart = idx;
+              while (bStart > bsEnd && src[bStart - 1] === '\\') bStart--;
+              if (isDecodedEscaped(idx - bStart)) {
+                matchedEnd = idx + endSuffix.length;
+                break;
+              }
+              idx = src.indexOf(endSuffix, idx + 1);
+            }
+            if (matchedEnd !== -1 && matchedEnd <= end) {
+              ranges.push([i, matchedEnd]);
+              i = matchedEnd;
+              continue;
+            }
+          }
+        }
+
+        i = bsEnd;
+        continue;
+      }
+
+      // 3. $$...$$ 与 $...$
+      if (ch === '$') {
+        // 3a. Display math: $$...$$
+        if (i + 1 < end && src[i + 1] === '$') {
+          let j = i + 2;
+          let close = -1;
+          while (j < end - 1) {
+            if (src[j] === '\\') {
+              let cEnd = j + 1;
+              while (cEnd < end && src[cEnd] === '\\') cEnd++;
+              if (cEnd < end && src[cEnd] === '$' && isDecodedEscaped(cEnd - j)) {
+                j = cEnd + 1;
+                continue;
+              }
+              j = cEnd;
+              continue;
+            }
+            if (src[j] === '$' && src[j + 1] === '$') {
+              close = j;
+              break;
+            }
+            j++;
+          }
+          if (close !== -1 && src.slice(i + 2, close).trim()) {
+            ranges.push([i, close + 2]);
+            i = close + 2;
+            continue;
+          }
+          i += 2;
+          continue;
+        }
+
+        // 3b. Inline math: $...$
+        const afterOpen = i + 1 < end ? src[i + 1] : '';
+        if (!afterOpen || /\s/.test(afterOpen)) {
+          i++;
+          continue;
+        }
+        let j = i + 1;
+        let close = -1;
+        while (j < end) {
+          const cj = src[j];
+          if (cj === '\n' || cj === '\r') break;
+          if (cj === '\\') {
+            let cEnd = j + 1;
+            while (cEnd < end && src[cEnd] === '\\') cEnd++;
+            const cCount = cEnd - j;
+            if (cEnd < end && src[cEnd] === '$' && isDecodedEscaped(cCount)) {
+              j = cEnd + 1;
+              continue;
+            }
+            if ((cCount & 1) === 1 && cEnd < end && (src[cEnd] === 'n' || src[cEnd] === 'r')) {
+              // 非白名单 LaTeX 命令的 \n / \r 是 JSON 换行，行内 $...$ 不跨换行
+              if (!LATEX_BFNRT_RE.test(src.slice(cEnd, Math.min(end, cEnd + 40)))) break;
+              j = cEnd + 1;
+              continue;
+            }
+            j = cEnd;
+            continue;
+          }
+          if (cj === '$') {
+            close = j;
+            break;
+          }
+          j++;
+        }
+        if (close !== -1 && close > i + 1) {
+          const tex = src.slice(i + 1, close);
+          const beforeClose = src[close - 1];
+          const afterClose = close + 1 < end ? src[close + 1] : '';
+          const strippedForCjk = tex.replace(MATH_TEXT_CMD_RE, '');
+          if (
+            !/\s/.test(beforeClose) &&
+            !/^\d/.test(afterClose) &&
+            !isShellVarSpan(tex, afterClose) &&
+            !/[\u3400-\u9fff\uff00-\uffef]/.test(strippedForCjk)
+          ) {
+            ranges.push([i, close + 1]);
+            i = close + 1;
+            continue;
+          }
+        }
+        i++;
+        continue;
+      }
+
+      i++;
+    }
+
+    return ranges;
+  }
+
+  function posInRanges(ranges, pos) {
+    let lo = 0;
+    let hi = ranges.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const r = ranges[mid];
+      if (pos < r[0]) hi = mid - 1;
+      else if (pos >= r[1]) lo = mid + 1;
+      else return true;
     }
     return false;
   }
 
+  // JSON 源文本里 pos 处（在 start 开头的那个字符串里）是不是处于有效数学公式区域：
+  // tex / sym 字段整段放行；其他字段跳过 Markdown 代码区域后识别 $$...$$、$...$、\(...\)、\[...\] 与裸 display 环境。
+  function inMathSource(src, start, pos, cache) {
+    if (cache && cache.start === start) {
+      return cache.whole || posInRanges(cache.ranges, pos);
+    }
+    const whole = isWholeMathField(src, start);
+    const ranges = whole ? null : scanMathSourceRanges(src, start);
+    if (cache) {
+      cache.start = start;
+      cache.whole = whole;
+      cache.ranges = ranges;
+    }
+    return whole || posInRanges(ranges, pos);
+  }
+
   // 模型常把 LaTeX 在 JSON 字符串里只写一个反斜杠：
   // - \alpha、\longrightarrow 等非法 JSON 转义会令 JSON.parse 失败；
-  // - \frac、\notin、\neg、\nexists、\begin、\rightarrow、\theta 等会被静默读成控制字符。
-  // 逐字符处理反斜杠对，妥善保留合法双反斜杠（如 \\frac、矩阵换行 \\\\ 与 \\\\x），并补齐奇数反斜杠尾巴。
+  // - \frac、\notin、\neg、\nexists、\begin、\rightarrow、\theta 等在公式内会被静默读成控制字符。
+  // 逐字符处理反斜杠对，妥善保留合法双反斜杠（如 \\frac、矩阵换行 \\\\ 与 \\\\x），
+  // 并对所有 b/f/n/r/t 开头白名单命令统一启用数学区域门控，避免破坏普通文本与代码中的 \n / \t。
   function fixEscapes(s) {
     const src = String(s == null ? '' : s);
     if (src.indexOf('\\') < 0) return src;
     let o = '';
     let inStr = false;
     let start = 0; // 现在这个字符串从哪开始
+    const mathCache = { start: -1, whole: false, ranges: null };
     for (let i = 0; i < src.length; i++) {
       const c = src[i];
       if (!inStr) {
@@ -109,7 +364,7 @@
         continue;
       }
       const rest = src.slice(i + 1, i + 40);
-      if (n && 'bfnrt'.includes(n) && (!LATEX_BFNRT_RE.test(rest) || (NEWLINE_WORD_RE.test(rest) && !inMathSource(src, start, i)))) {
+      if (n && 'bfnrt'.includes(n) && (!LATEX_BFNRT_RE.test(rest) || !inMathSource(src, start, i, mathCache))) {
         o += c;
         continue;
       }
