@@ -30,7 +30,7 @@ const { checkTopic } = await import(path.join(REPO, 'render.mjs'));
 const { validateBlocks, GEOMETRIC_PRIMITIVE_TAGS } = await import(path.join(REPO, 'visual-validator.mjs'));
 const { SVG_VIEW_KINDS } = await import(path.join(REPO, 'view-schema.mjs'));
 
-export const EXPECTED_CHECK_VIEWPORTS = Object.freeze(['宽屏', '中等窗口', '大屏', '手机']);
+export const EXPECTED_CHECK_VIEWPORTS = Object.freeze(['宽屏', '中等窗口', '窄桌面 1020', '窄桌面 960', '大屏', '手机']);
 const PRIMITIVE_SELECTOR = [...GEOMETRIC_PRIMITIVE_TAGS].join(', ');
 const SVG_VIEW_KIND_SET = new Set(SVG_VIEW_KINDS);
 
@@ -86,7 +86,15 @@ export const MEASURE = `(() => {
         const pr = p.getBoundingClientRect();
         if (pr.width > 0 || pr.height > 0) primitives++;
       }
-      const ts = [...s.querySelectorAll('text')].filter((t) => (t.textContent || '').trim() && vis(t, s)).map((t) => t.getBoundingClientRect()).filter((b) => b.width > 0 && b.height > 0);
+      const ts = [...s.querySelectorAll('text, foreignObject.vlm-fo')]
+        .filter((t) => {
+          if (t.closest('defs, clipPath, mask, pattern, marker, symbol, .st-off')) return false;
+          if (t.tagName.toLowerCase() === 'text' && !(t.textContent || '').trim()) return false;
+          const target = t.tagName.toLowerCase() === 'foreignobject' ? (t.querySelector('.vlm') || t) : t;
+          return vis(target, s);
+        })
+        .map((t) => (t.tagName.toLowerCase() === 'foreignobject' ? (t.querySelector('.vlm') || t) : t).getBoundingClientRect())
+        .filter((b) => b.width > 0 && b.height > 0);
       texts += ts.length;
       for (let a = 0; a < ts.length; a++) {
         const A = ts[a];
@@ -165,9 +173,9 @@ export function parseCheckResult({ exit = 0, signal = null, killed = false, stdo
   const seenViewports = new Set();
   let size = '';
   for (const line of String(stdout || '').split('\n')) {
-    const m = /^(\S+?)（/.exec(line);
+    const m = /^(.+?)（\d+×\d+）：/.exec(line);
     if (m && !line.startsWith('-')) {
-      size = m[1];
+      size = m[1].trim();
       if (EXPECTED_CHECK_VIEWPORTS.includes(size)) seenViewports.add(size);
     }
     if (line.startsWith('- [')) issues.push(size + ' ' + line.slice(2));
@@ -198,7 +206,7 @@ export function parseCheckResult({ exit = 0, signal = null, killed = false, stdo
   };
 }
 
-// check.mjs：仓库自带的排版检查，四种窗口；结果和空项目（只有它自带样例）比，多出来的才算这次回答的
+// check.mjs：仓库自带的排版检查，6 种窗口；结果和空项目（只有它自带样例）比，多出来的才算这次回答的
 export function runCheck(dir, opts = {}) {
   const runEnv = opts.env ? { ...opts.env } : { ...process.env };
   const chrome = opts.chrome ?? findChrome(runEnv);
@@ -288,7 +296,7 @@ export function score(r) {
   // 格式与视觉门禁 30（checkTopic 无错误且 visual-validator 门禁通过；json_format -30、view_required -20、其余每项 -15）；
   // 至少一张图 15；逐图渲染健康分 15（全部声明视图有效渲染、无回退提示且磁盘 SVG 全部能解析得满分，异常按健康率/失败数扣分或清零）；
   // 布局分（字不压字 15 每处扣 3；字不出图/图不超宽/无回退/无空白图 10 每处扣 2）在有图且至少有一张图有效渲染时发放；
-  // 用了一步步翻 / data-step / data-say / SMIL 动画 10；check.mjs 正常跑完 4 视口且没有新问题 5；
+  // 用了一步步翻 / data-step / data-say / SMIL 动画 10；check.mjs 正常跑完 6 视口且没有新问题 5；
   // 页面运行时异常 pageErrors 每条扣 5（最多扣 20）。
   if (!r?.answered) return 0;
   let s = 0;
@@ -439,7 +447,7 @@ export function summaryMd(res) {
   }
   if (notes.length) { L.push(''); L.push('<details><summary>细节</summary>'); L.push(''); L.push(...notes.slice(0, 80)); L.push(''); L.push('</details>'); }
   L.push('');
-  L.push('截图（每题整页 + 每张图）、回答原文、results.json 在本次运行的 artifact `live-visual-eval` 里。分数是启发式：格式与视觉门禁 30 · 有图 15 · 逐图渲染健康（SVG 含图元且可解析 / 非 SVG 含可见 DOM 且无回退）15 · 字不重叠 15（需至少一张有效图） · 不出界/不超宽/无回退/无空白图 10（需至少一张有效图） · 一步步/动画 10 · check.mjs 4 视口健康且无新问题 5 · 页面报错每条扣 5（封顶 20）。');
+  L.push(`截图（每题整页 + 每张图）、回答原文、results.json 在本次运行的 artifact \`live-visual-eval\` 里。分数是启发式：格式与视觉门禁 30 · 有图 15 · 逐图渲染健康（SVG 含图元且可解析 / 非 SVG 含可见 DOM 且无回退）15 · 字不重叠 15（需至少一张有效图） · 不出界/不超宽/无回退/无空白图 10（需至少一张有效图） · 一步步/动画 10 · check.mjs ${EXPECTED_CHECK_VIEWPORTS.length} 视口健康且无新问题 5 · 页面报错每条扣 5（封顶 20）。`);
   return L.join('\n') + '\n';
 }
 
@@ -788,7 +796,7 @@ async function main() {
     : new Promise((r) => { c.once('exit', r); setTimeout(() => { try { c.kill('SIGKILL'); } catch { /* 已经退了 */ } r(); }, 5000); })));
   try { fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (e) { log('临时目录没删干净（不影响结果）：' + e.code); }
   if (DRY && !flag('fixture')) {
-    // dry-run 要能证明整条路是通的：实际渲染 SVG 与几何图元、视觉门禁、零报错、零重叠/出界/超宽、check.mjs 4 视口健康
+    // dry-run 要能证明整条路是通的：实际渲染 SVG 与几何图元、视觉门禁、零报错、零重叠/出界/超宽、check.mjs 6 视口健康
     const bad = checkDryRunGate(results, baseline);
     if (bad.length) { console.error('dry-run 没走通：' + redact(bad.join('，'))); process.exit(1); }
   }

@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { validateAnswer, QUALITY_GATES, QUALITY_GATE_HINTS } from '../visual-validator.mjs';
 import { formatValidationError } from '../mcp-server.mjs';
+import { checkTopic } from '../render.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_SERVER = path.join(REPO, 'mcp-server.mjs');
@@ -656,7 +657,7 @@ test('end-to-end with real serve.mjs: /__app/next exposes validate mode for answ
 });
 
 test('formatValidationError covers every gate in QUALITY_GATES with actionable repair guidance', () => {
-  assert.equal(QUALITY_GATES.length, 10);
+  assert.equal(QUALITY_GATES.length, 11);
   for (const gate of QUALITY_GATES) {
     assert.ok(QUALITY_GATE_HINTS[gate], `Expected QUALITY_GATE_HINTS to define ${gate}`);
     const gates = Object.fromEntries(QUALITY_GATES.map((g) => [g, g !== gate]));
@@ -715,5 +716,404 @@ test('submit_answer failing solely on svg_highlight_contrast returns gate name a
     assert.equal(h.answers.length, 1);
   } finally {
     await h.close();
+  }
+});
+
+const CARD_VALID_SVG =
+  '<svg viewBox="0 0 280 180">' +
+  '<rect x="16" y="45" width="96" height="60" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+  '<text x="64" y="80" text-anchor="middle" font-size="13">请求</text>' +
+  '<line x1="112" y1="75" x2="168" y2="75" style="stroke:var(--accent);stroke-width:2"/>' +
+  '<rect x="168" y="45" width="96" height="60" rx="8" style="fill:var(--sheet);stroke:var(--ink-3)"/>' +
+  '<text x="216" y="80" text-anchor="middle" font-size="13">响应</text>' +
+  '</svg>';
+
+const CARD_SOFT_HEIGHT_SVG =
+  '<svg viewBox="0 0 280 220">' +
+  '<rect x="16" y="30" width="96" height="60" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+  '<text x="64" y="65" text-anchor="middle" font-size="13">请求</text>' +
+  '<line x1="112" y1="60" x2="168" y2="60" style="stroke:var(--accent);stroke-width:2"/>' +
+  '<rect x="168" y="30" width="96" height="60" rx="8" style="fill:var(--sheet);stroke:var(--ink-3)"/>' +
+  '<text x="216" y="65" text-anchor="middle" font-size="13">响应</text>' +
+  '</svg>';
+
+const VALID_STEPS_BLOCK = {
+  t: 'view',
+  kind: 'steps',
+  title: '分步演示',
+  alt: '两步流程',
+  steps: [{ say: '第一步发出请求' }, { say: '第二步返回响应' }],
+  svg:
+    '<svg viewBox="0 0 280 160">' +
+    '<g data-say="1"><text x="16" y="24" font-size="12">第一步发出请求</text></g>' +
+    '<rect x="16" y="50" width="90" height="50" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="61" y="80" text-anchor="middle" font-size="12">客户端</text>' +
+    '<g data-step="2"><line x1="106" y1="75" x2="166" y2="75" style="stroke:var(--accent);stroke-width:2"/>' +
+    '<rect x="166" y="50" width="90" height="50" rx="8" style="fill:var(--sheet);stroke:var(--ink-3)"/>' +
+    '<text x="211" y="80" text-anchor="middle" font-size="12">服务端</text></g>' +
+    '<g data-say="2"><text x="16" y="135" font-size="12">第二步返回响应</text></g>' +
+    '</svg>',
+};
+
+test('formatValidationError includes narrow-card 300x240 and no-steps guidance when card is true', () => {
+  const vbMsg = formatValidationError(
+    { gates: { svg_root_and_viewbox: false }, errors: ['侧栏备注卡片 viewBox 超限'] },
+    { fromText: false, card: true },
+  );
+  assert.match(vbMsg, /svg_root_and_viewbox/);
+  assert.match(vbMsg, /300/);
+  assert.match(vbMsg, /240/);
+  assert.match(vbMsg, /200/);
+
+  const schemaMsg = formatValidationError(
+    { gates: { view_schema: false }, errors: ['侧栏备注卡片禁用 steps'] },
+    { fromText: false, card: true },
+  );
+  assert.match(schemaMsg, /view_schema/);
+  assert.match(schemaMsg, /steps/);
+  assert.match(schemaMsg, /300/);
+  assert.match(schemaMsg, /240/);
+  assert.match(schemaMsg, /200/);
+
+  // Non-card mode should not include narrow-card specific hints
+  const wideMsg = formatValidationError(
+    { gates: { svg_root_and_viewbox: false, view_schema: false }, errors: ['模拟错误'] },
+    { fromText: false, card: false },
+  );
+  assert.doesNotMatch(wideMsg, /侧栏备注卡片/);
+});
+
+test('submit_answer enforces card: true in both answer and repair modes and accepts compact retry', async () => {
+  const h = await createMockHarness();
+  try {
+    // 1. answer mode with card: true
+    h.queue.push({ id: 'req-card-answer', prompt: '窄卡回答', cwd: h.home, validate: 'answer', card: true });
+    const pickedAnswer = await h.callTool('next_request');
+    assert.equal(pickedAnswer.structuredContent.request.card, true);
+
+    // Oversized 720x220 draw SVG is rejected locally
+    const rWide = await h.callTool('submit_answer', {
+      request_id: 'req-card-answer',
+      blocks: [
+        { t: 'text', md: '窄卡说明。' },
+        { t: 'view', kind: 'draw', title: '过宽图', alt: '过宽图', svg: VALID_SVG },
+      ],
+    });
+    assert.equal(rWide.isError, true);
+    assert.match(rWide.content[0].text, /svg_root_and_viewbox/);
+    assert.match(rWide.content[0].text, /300/);
+    assert.match(rWide.content[0].text, /240/);
+    assert.match(rWide.content[0].text, /200/);
+    assert.equal(h.answers.length, 0);
+    assert.equal(h.waiting.has('req-card-answer'), true);
+
+    // Forbidden steps block is also rejected locally (2nd reject)
+    const rSteps = await h.callTool('submit_answer', {
+      request_id: 'req-card-answer',
+      blocks: [
+        { t: 'text', md: '窄卡分步。' },
+        VALID_STEPS_BLOCK,
+      ],
+    });
+    assert.equal(rSteps.isError, true);
+    assert.match(rSteps.content[0].text, /view_schema/);
+    assert.match(rSteps.content[0].text, /steps/);
+    assert.equal(h.answers.length, 0);
+
+    // Compact 280x180 draw SVG passes on retry with same request_id
+    const rFixed = await h.callTool('submit_answer', {
+      request_id: 'req-card-answer',
+      blocks: [
+        { t: 'text', md: '窄卡修正说明。' },
+        { t: 'view', kind: 'draw', title: '紧凑图', alt: '紧凑图', svg: CARD_VALID_SVG },
+      ],
+    });
+    assert.notEqual(rFixed.isError, true);
+    assert.equal(h.answers.length, 1);
+    assert.equal(h.answers[0].id, 'req-card-answer');
+
+    // 2. repair mode with card: true
+    h.queue.push({ id: 'req-card-repair', prompt: '窄卡修图', cwd: h.home, validate: 'repair', card: true });
+    await h.callTool('next_request');
+
+    const rRepairWide = await h.callTool('submit_answer', {
+      request_id: 'req-card-repair',
+      blocks: [{ t: 'view', kind: 'draw', title: '过宽修图', alt: '过宽修图', svg: VALID_SVG }],
+    });
+    assert.equal(rRepairWide.isError, true);
+    assert.match(rRepairWide.content[0].text, /svg_root_and_viewbox/);
+    assert.equal(h.answers.length, 1);
+
+    const rRepairSteps = await h.callTool('submit_answer', {
+      request_id: 'req-card-repair',
+      blocks: [VALID_STEPS_BLOCK],
+    });
+    assert.equal(rRepairSteps.isError, true);
+    assert.match(rRepairSteps.content[0].text, /view_schema/);
+    assert.equal(h.answers.length, 1);
+
+    const rRepairOk = await h.callTool('submit_answer', {
+      request_id: 'req-card-repair',
+      blocks: [{ t: 'view', kind: 'draw', title: '紧凑修图', alt: '紧凑修图', svg: CARD_VALID_SVG }],
+    });
+    assert.notEqual(rRepairOk.isError, true);
+    assert.equal(h.answers.length, 2);
+    assert.equal(h.answers[1].id, 'req-card-repair');
+
+    // 3. MAX_LOCAL_REJECTS (2) passthrough still works for card: true
+    h.queue.push({ id: 'req-card-cap', prompt: '窄卡兜底', cwd: h.home, validate: 'answer', card: true });
+    await h.callTool('next_request');
+    const badCardBlocks = [
+      { t: 'text', md: '持续过宽' },
+      { t: 'view', kind: 'draw', title: '过宽图', alt: '过宽图', svg: VALID_SVG },
+    ];
+    assert.equal((await h.callTool('submit_answer', { request_id: 'req-card-cap', blocks: badCardBlocks })).isError, true);
+    assert.equal((await h.callTool('submit_answer', { request_id: 'req-card-cap', blocks: badCardBlocks })).isError, true);
+    assert.equal(h.answers.length, 2);
+    const rPass = await h.callTool('submit_answer', { request_id: 'req-card-cap', blocks: badCardBlocks });
+    assert.notEqual(rPass.isError, true);
+    assert.equal(h.answers.length, 3);
+    assert.equal(h.answers[2].id, 'req-card-cap');
+  } finally {
+    await h.close();
+  }
+});
+
+test('end-to-end with real serve.mjs: /__app/next propagates card: true, dedupe key isolates card vs wide, and repair keeps card: true', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-mcp-card-e2e-'));
+  const port = await getFreePort();
+  const topicDir = path.join(home, 'card-topic');
+  fs.mkdirSync(path.join(topicDir, 'data', 'qa'), { recursive: true });
+  fs.writeFileSync(
+    path.join(topicDir, 'topic.json'),
+    JSON.stringify({ title: '窄卡测试主题', brief: '测试窄卡透传', questions: [] }),
+  );
+  fs.writeFileSync(path.join(home, 'settings.json'), JSON.stringify({ agent: 'app' }));
+
+  const srv = spawn(process.execPath, [SERVE, 'run'], {
+    cwd: REPO,
+    env: {
+      ...process.env,
+      VIBE_LEARNING_HOME: home,
+      VIBE_LEARNING_PORT: String(port),
+      VIBE_LEARNING_AGENT: 'app',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  const base = `http://127.0.0.1:${port}`;
+  let mcp;
+  try {
+    for (let i = 0; i < 60; i++) {
+      try {
+        const r = await fetch(base + '/__vl');
+        if (r.ok) break;
+      } catch { /* retrying */ }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+
+    mcp = spawnMcpClient(port, home);
+
+    // Enqueue identical prompt concurrently: one card: true (note thread) and one wide (main thread)
+    const sameTurns = [{ role: 'user', content: '解释一下 TCP 握手' }];
+    const cardAskPromise = fetch(base + '/card-topic/api/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({
+        turns: sameTurns,
+        qa: { id: 'q-card', q: '解释一下 TCP 握手', at: '2026-01-01T00:00:00Z', thread: 't-card', card: true },
+      }),
+    }).then((r) => r.text());
+
+    const wideAskPromise = fetch(base + '/card-topic/api/ask', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify({
+        turns: sameTurns,
+        qa: { id: 'q-wide', q: '解释一下 TCP 握手', at: '2026-01-01T00:00:01Z', thread: 't-wide' },
+      }),
+    }).then((r) => r.text());
+
+    // Poll until both distinct jobs are picked (dedupe key must NOT merge card vs wide)
+    const picked = [];
+    for (let i = 0; i < 50 && picked.length < 2; i++) {
+      const res = await mcp.callTool('next_request');
+      if (res.structuredContent?.request) picked.push(res.structuredContent.request);
+      else await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(picked.length, 2, 'expected card and wide requests with same prompt to enqueue separately');
+    assert.notEqual(picked[0].id, picked[1].id);
+    const cardReq = picked.find((r) => r.card === true);
+    const wideReq = picked.find((r) => r.card === false);
+    assert.ok(cardReq, 'expected one request with card: true');
+    assert.ok(wideReq, 'expected one request with card: false');
+    assert.equal(cardReq.validate, 'answer');
+    assert.equal(wideReq.validate, 'answer');
+
+    // Wide request accepts 720x220 SVG
+    const wideSubmit = await mcp.callTool('submit_answer', {
+      request_id: wideReq.id,
+      blocks: [
+        { t: 'text', md: '宽页解释。' },
+        { t: 'view', kind: 'draw', title: '宽页图示', alt: '宽页图示', svg: VALID_SVG },
+      ],
+    });
+    assert.notEqual(wideSubmit.isError, true);
+    const wideSse = await wideAskPromise;
+    assert.match(wideSse, /"done":true/);
+
+    // Card request rejects 720x220 SVG twice, then passes through on 3rd attempt -> triggers repairAnswer with card: true
+    const oversizedCardBlocks = [
+      { t: 'text', md: '窄卡过宽。' },
+      { t: 'view', kind: 'draw', title: '过宽窄卡图', alt: '过宽窄卡图', svg: VALID_SVG },
+    ];
+    assert.equal((await mcp.callTool('submit_answer', { request_id: cardReq.id, blocks: oversizedCardBlocks })).isError, true);
+    assert.equal((await mcp.callTool('submit_answer', { request_id: cardReq.id, blocks: oversizedCardBlocks })).isError, true);
+    const passthrough = await mcp.callTool('submit_answer', { request_id: cardReq.id, blocks: oversizedCardBlocks });
+    assert.notEqual(passthrough.isError, true);
+
+    // serve.mjs repairAnswer should enqueue a repair job that also carries card: true
+    let repairReq = null;
+    for (let i = 0; i < 40; i++) {
+      const res = await mcp.callTool('next_request');
+      if (res.structuredContent?.request) {
+        repairReq = res.structuredContent.request;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(repairReq, 'expected serve.mjs repairAnswer to enqueue a repair request');
+    assert.equal(repairReq.validate, 'repair');
+    assert.equal(repairReq.card, true);
+
+    // Repair job also rejects steps locally, then accepts compact draw SVG
+    const badRepair = await mcp.callTool('submit_answer', {
+      request_id: repairReq.id,
+      blocks: [VALID_STEPS_BLOCK],
+    });
+    assert.equal(badRepair.isError, true);
+    assert.match(badRepair.content[0].text, /view_schema/);
+
+    const okRepair = await mcp.callTool('submit_answer', {
+      request_id: repairReq.id,
+      blocks: [{ t: 'view', kind: 'draw', title: '修好的窄卡图', alt: '修好的窄卡图', svg: CARD_VALID_SVG }],
+    });
+    assert.notEqual(okRepair.isError, true);
+
+    const cardSse = await cardAskPromise;
+    assert.match(cardSse, /修好的窄卡图/);
+    assert.match(cardSse, /"done":true/);
+  } finally {
+    if (mcp) await mcp.close();
+    srv.kill('SIGTERM');
+    await new Promise((resolve) => {
+      const t = setTimeout(() => {
+        srv.kill('SIGKILL');
+        resolve();
+      }, 2000);
+      srv.once('exit', () => {
+        clearTimeout(t);
+        resolve();
+      });
+    });
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('render.mjs checkTopic detects persisted card: true oversized draw, forbidden steps, and soft-height warnings', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-check-topic-card-'));
+  const dir = path.join(tmpRoot, 'card-check-topic');
+  try {
+    fs.mkdirSync(path.join(dir, 'data', 'qa'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'topic.json'),
+      JSON.stringify({
+        slug: 'card-check-topic',
+        title: '离线窄卡校验测试',
+        learner: '测试学习者',
+        brief: '测试 checkTopic 透传 qa.card',
+        starters: ['示例问题一', '示例问题二'],
+      }),
+    );
+
+    const writeQa = (qa) => fs.writeFileSync(path.join(dir, 'data', 'qa', `${qa.id}.json`), JSON.stringify(qa));
+
+    writeQa({
+      id: 'qa-card-oversize',
+      at: '2026-01-01T00:00:00Z',
+      q: '过宽窄卡',
+      card: true,
+      blocks: [
+        { t: 'text', md: '说明' },
+        { t: 'view', kind: 'draw', title: '过宽图', alt: '过宽图', svg: VALID_SVG },
+      ],
+    });
+    writeQa({
+      id: 'qa-card-steps',
+      at: '2026-01-01T00:00:01Z',
+      q: '窄卡翻页图',
+      card: true,
+      blocks: [
+        { t: 'text', md: '说明' },
+        VALID_STEPS_BLOCK,
+      ],
+    });
+    writeQa({
+      id: 'qa-card-soft-height',
+      at: '2026-01-01T00:00:02Z',
+      q: '窄卡高度偏高',
+      card: true,
+      blocks: [
+        { t: 'text', md: '说明' },
+        { t: 'view', kind: 'draw', title: '偏高图', alt: '偏高图', svg: CARD_SOFT_HEIGHT_SVG },
+      ],
+    });
+    writeQa({
+      id: 'qa-card-ok',
+      at: '2026-01-01T00:00:03Z',
+      q: '合格窄卡',
+      card: true,
+      blocks: [
+        { t: 'text', md: '说明' },
+        { t: 'view', kind: 'draw', title: '合格图', alt: '合格图', svg: CARD_VALID_SVG },
+      ],
+    });
+    writeQa({
+      id: 'qa-wide-ok',
+      at: '2026-01-01T00:00:04Z',
+      q: '合格宽页',
+      blocks: [
+        { t: 'text', md: '说明' },
+        { t: 'view', kind: 'draw', title: '宽图', alt: '宽图', svg: VALID_SVG },
+        VALID_STEPS_BLOCK,
+      ],
+    });
+
+    const res = checkTopic(dir);
+    assert.equal(res.errors.length, 0, `unexpected errors: ${res.errors.join('; ')}`);
+    assert.ok(
+      res.warnings.some((w) => w.includes('qa-card-oversize.json') && w.includes('viewBox 尺寸超限')),
+      `expected oversized card warning, got: ${res.warnings.join('\n')}`,
+    );
+    assert.ok(
+      res.warnings.some((w) => w.includes('qa-card-steps.json') && w.includes('禁用 kind 为 steps')),
+      `expected forbidden steps card warning, got: ${res.warnings.join('\n')}`,
+    );
+    assert.ok(
+      res.warnings.some((w) => w.includes('qa-card-soft-height.json') && w.includes('高度偏高')),
+      `expected soft-height card warning, got: ${res.warnings.join('\n')}`,
+    );
+    assert.equal(
+      res.warnings.some((w) => w.includes('qa-card-ok.json')),
+      false,
+      `expected no warning for valid compact card, got: ${res.warnings.join('\n')}`,
+    );
+    assert.equal(
+      res.warnings.some((w) => w.includes('qa-wide-ok.json')),
+      false,
+      `expected no warning for wide page, got: ${res.warnings.join('\n')}`,
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });

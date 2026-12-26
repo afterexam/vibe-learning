@@ -18,8 +18,8 @@ import readline from 'node:readline';
 import crypto from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { HERE, SLUG, embed, renderTopicAsync, codeRevAsync, listTopicSlugsAsync, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
-import { SVG_POLICY, createGateMap, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, summarizeTelemetry, isAskBack } from './visual-validator.mjs';
+import { HERE, SLUG, embed, renderTopicAsync, codeRevAsync, listTopicSlugsAsync, statTopicLightFingerprint, sameLightFingerprint, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
+import { SVG_POLICY, createGateMap, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, appendMathErrorTelemetry, summarizeTelemetry, isAskBack } from './visual-validator.mjs';
 import { repairAnswer } from './answer-repair.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, reportFeedback, crumb, inRequest, routeOf, count, head, tail, hostOf, task, taskOutcome, taskDefault, taskAttrs, step, startStep } from './sentry.mjs';
 import { recordFeedback, FEEDBACK_MAX_BODY } from './feedback.mjs';
@@ -153,7 +153,20 @@ function serve() {
     password_gate: !!(process.env.VIBE_LEARNING_PASSWORD_HASH || fs.existsSync(PW_FILE)),
     public_host: !!PUBLIC_HOST,
   }));
-  server.listen(PORT, LISTEN, () => { writeAppToken(); startDreams(); console.log(`${new Date().toISOString()} Vibe Learning 已启动：${BASE}/（数据目录 ${ROOT}）`); });
+  server.on('close', () => { stopHomeWatch(); stopDreams(); });
+  let shuttingDown = false;
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    stopHomeWatch();
+    stopDreams();
+    server.closeIdleConnections?.();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 500).unref();
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
+  server.listen(PORT, LISTEN, () => { writeAppToken(); startHomeWatch(); startDreams(); console.log(`${new Date().toISOString()} Vibe Learning 已启动：${BASE}/（数据目录 ${ROOT}）`); });
 }
 
 async function handle(req, res) {
@@ -191,7 +204,7 @@ async function handle(req, res) {
     return html(res, await profilePage());
   }
   if (parts[0] === 'api') {
-    if (req.method === 'GET' && parts[1] === 'profile') return json(res, 200, await profileView());
+    if (req.method === 'GET' && parts[1] === 'profile') return sendProfile(req, res);
     if (req.method === 'POST' && parts[1] === 'profile') return editProfile(req, res);
     if (req.method === 'GET' && parts[1] === 'home') return sendHome(req, res);
     if (req.method === 'POST' && parts[1] === 'new') return newTopic(req, res);
@@ -317,6 +330,18 @@ async function handle(req, res) {
       const body = await readBody(req, res);
       if (body === undefined) return;
       if (!body || typeof body !== 'object') return json(res, 400, { error: 'telemetry' });
+      if (body.event === 'katex_error') {
+        const rec = appendMathErrorTelemetry(dir, body);
+        if (rec) {
+          report('client katex render error', {
+            level: 'warning',
+            tags: { phase: 'client_render', error_code: 'katex_error', context: rec.context },
+            extra: { slug: path.basename(dir), error: rec.error, tex: rec.tex, displayMode: rec.displayMode },
+            fingerprint: ['client-katex-error', rec.context, rec.error.slice(0, 80)],
+          });
+        }
+        return json(res, 200, { ok: true, recorded: !!rec });
+      }
       const rec = appendSvgStripTelemetry(dir, body);
       return json(res, 200, { ok: true, recorded: !!rec });
     }
@@ -340,19 +365,169 @@ async function handle(req, res) {
   return json(res, 404, { error: 'not_found' });
 }
 
-// 首页：按项目缓存摘要、思维模型和文件指纹；改动时标脏，并发请求合用一次异步刷新，返回 ETag 支持 304
-const HOME_CACHE = new Map(); // slug -> { slug, topic, models, fp }
+// 首页：按项目缓存摘要、思维模型和文件指纹；常规校验只做目录级轻量指纹（topic.json + data/qa 目录），
+// 仅在缺失、标脏、轻量指纹变化或低频全量巡检到期时才逐文件扫描 data/qa；fs.watch 可用时启用短 TTL 突发合并，
+// 写操作与 fs.watch 事件立即失效，fs.watch 不可用时回落到无延迟的轻量目录校验。
+const HOME_CACHE = new Map(); // slug -> { slug, topic, models, fp, fullAuditedAt }
 const HOME_DIRTY = new Set();
+const HOME_TTL_MS = (() => {
+  const raw = process.env.VIBE_LEARNING_HOME_TTL_MS;
+  if (raw == null || raw === '') return 750;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 750;
+})();
+const HOME_AUDIT_MS = (() => {
+  const raw = process.env.VIBE_LEARNING_HOME_AUDIT_MS;
+  if (raw == null || raw === '') return 60_000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 60_000;
+})();
+const HOME_WATCH_OFF = /^(?:off|0|false)$/i.test(String(process.env.VIBE_LEARNING_HOME_WATCH || '').trim());
+const HOME_WATCH_RECURSIVE = process.platform === 'darwin' || process.platform === 'win32';
+const HOME_MAX_WATCHERS = 48; // Linux 默认 inotify.max_user_instances=128，保守限制句柄数避免 EMFILE
+const HOME_WATCHERS = new Map(); // key ("slug" 或 "slug/qa") -> FSWatcher（仅非递归模式使用）
 let homeMutationGen = 0;
 let homeInflight = null;
 let homeSnap = null;
+let homeSnapExpiresAt = 0;
+let homeWatcher = null;
+let homeWatchActive = false;
+let homeWatchBroken = false;
+let homeAuditAll = false;
+
+function invalidateHomeSnapCache() {
+  homeSnapExpiresAt = 0;
+  homeMutationGen++;
+}
+function closeWatcher(w) {
+  if (!w) return;
+  try { w.close(); } catch { /* 已关闭 */ }
+}
+function unwatchTopic(slug) {
+  if (!slug) return;
+  for (const key of [slug, slug + '/qa']) {
+    const w = HOME_WATCHERS.get(key);
+    if (w) {
+      HOME_WATCHERS.delete(key);
+      closeWatcher(w);
+    }
+  }
+}
+function stopHomeWatch() {
+  homeWatchActive = false;
+  homeSnapExpiresAt = 0;
+  closeWatcher(homeWatcher);
+  homeWatcher = null;
+  for (const w of HOME_WATCHERS.values()) closeWatcher(w);
+  HOME_WATCHERS.clear();
+}
+function onHomeWatchEvent(_ev, filename) {
+  if (!filename) {
+    homeAuditAll = true;
+    invalidateHomeSnapCache();
+    return;
+  }
+  const segs = String(filename).split(/[\\/]+/).filter(Boolean);
+  if (!segs.length) return;
+  if (segs[0] === 'settings.json' || segs[0] === 'wajo-key') {
+    invalidateHomeSnapCache();
+    return;
+  }
+  if (!SLUG.test(segs[0])) return;
+  const slug = segs[0];
+  if (segs.length === 1 || segs[1] === 'topic.json' || (segs[1] === 'data' && (!segs[2] || segs[2] === 'qa'))) {
+    markTopicDirty(slug);
+  } else if (segs[1] === 'files') {
+    invalidateRevCache(path.join(ROOT, slug));
+  }
+}
+function attachTopicWatcher(key, dir, onEvent) {
+  if (HOME_WATCHERS.has(key)) return true;
+  if (HOME_WATCHERS.size >= HOME_MAX_WATCHERS) return false;
+  try {
+    const w = fs.watch(dir, { persistent: false }, onEvent);
+    w.on('error', () => {
+      if (HOME_WATCHERS.get(key) === w) HOME_WATCHERS.delete(key);
+      closeWatcher(w);
+      homeWatchActive = false;
+      homeSnapExpiresAt = 0;
+    });
+    w.on('close', () => {
+      if (HOME_WATCHERS.get(key) === w) HOME_WATCHERS.delete(key);
+    });
+    HOME_WATCHERS.set(key, w);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function syncHomeTopicWatchers(slugs) {
+  if (HOME_WATCH_RECURSIVE || HOME_WATCH_OFF || homeWatchBroken || !homeWatcher) return;
+  const present = new Set(slugs);
+  for (const [key, w] of [...HOME_WATCHERS.entries()]) {
+    const slug = key.endsWith('/qa') ? key.slice(0, -3) : key;
+    if (!present.has(slug) || !HOME_CACHE.has(slug)) {
+      HOME_WATCHERS.delete(key);
+      closeWatcher(w);
+    }
+  }
+  let allCovered = true;
+  for (const [slug, cached] of HOME_CACHE.entries()) {
+    const okTopic = attachTopicWatcher(slug, path.join(ROOT, slug), (_ev, fn) => {
+      if (!fn || fn === 'topic.json' || fn === 'data') markTopicDirty(slug);
+      else if (fn === 'files') invalidateRevCache(path.join(ROOT, slug));
+    });
+    if (!okTopic) allCovered = false;
+    const qaKey = slug + '/qa';
+    if (cached.fp && cached.fp.qaDirMtimeMs !== null) {
+      const okQa = attachTopicWatcher(qaKey, path.join(ROOT, slug, 'data', 'qa'), (_ev, fn) => {
+        if (!fn || String(fn).endsWith('.json')) markTopicDirty(slug);
+      });
+      if (!okQa) allCovered = false;
+    } else if (HOME_WATCHERS.has(qaKey)) {
+      const w = HOME_WATCHERS.get(qaKey);
+      HOME_WATCHERS.delete(qaKey);
+      closeWatcher(w);
+    }
+  }
+  homeWatchActive = allCovered;
+}
+function startHomeWatch() {
+  stopHomeWatch();
+  homeWatchBroken = false;
+  if (HOME_WATCH_OFF) return;
+  try {
+    if (!fs.existsSync(ROOT)) fs.mkdirSync(ROOT, { recursive: true });
+    const opts = HOME_WATCH_RECURSIVE ? { recursive: true, persistent: false } : { persistent: false };
+    const w = fs.watch(ROOT, opts, onHomeWatchEvent);
+    w.on('error', () => {
+      homeWatchBroken = true;
+      if (homeWatcher === w) stopHomeWatch();
+      else closeWatcher(w);
+    });
+    w.on('close', () => {
+      if (homeWatcher === w) {
+        homeWatcher = null;
+        homeWatchActive = false;
+        homeSnapExpiresAt = 0;
+      }
+    });
+    homeWatcher = w;
+    homeWatchActive = HOME_WATCH_RECURSIVE;
+  } catch {
+    homeWatchBroken = true;
+    stopHomeWatch();
+  }
+}
 
 function markTopicDirty(slug, { skipColCache = false } = {}) {
   if (!slug || !SLUG.test(slug)) return;
   HOME_DIRTY.add(slug);
   const dir = path.join(ROOT, slug);
   DREAM_CACHE.delete(dir);
+  homeSnapExpiresAt = 0;
   homeMutationGen++;
+  markProfileTopicDirty(slug, { clearQa: !skipColCache });
   invalidateRevCache(dir);
   if (!skipColCache) invalidateTopicColCaches(dir);
 }
@@ -360,11 +535,20 @@ function markTopicDirtyForPath(filePath) {
   const rel = path.relative(ROOT, filePath);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return;
   const segs = rel.split(path.sep);
+  if (segs.length === 1 && (segs[0] === 'learner-profile.json' || segs[0] === 'learner-edits.json')) {
+    markProfileMetaDirty();
+    return;
+  }
   if (!SLUG.test(segs[0])) return;
   if (segs[1] === 'topic.json') {
     markTopicDirty(segs[0], { skipColCache: true });
   } else if (segs[1] === 'data' && COLS.includes(segs[2])) {
     invalidateColCache(path.join(ROOT, segs[0], 'data', segs[2]), segs.length === 4 ? segs[3] : undefined);
+    if (segs[2] === 'qa') {
+      const qaId = segs.length === 4 && segs[3].endsWith('.json') ? segs[3].slice(0, -5) : undefined;
+      if (qaId) PROFILE_QA_CACHE.get(segs[0])?.delete(qaId);
+      else PROFILE_QA_CACHE.delete(segs[0]);
+    }
     markTopicDirty(segs[0], { skipColCache: true });
   } else if (segs[1] === 'files') {
     invalidateRevCache(path.join(ROOT, segs[0]));
@@ -392,6 +576,9 @@ async function refreshHomeSnapshot() {
   const gen = homeMutationGen;
   const dirty = new Set(HOME_DIRTY);
   HOME_DIRTY.clear();
+  const auditAll = homeAuditAll;
+  homeAuditAll = false;
+  const now = Date.now();
   const [slugs, page, modes] = await Promise.all([
     listTopicSlugsAsync(ROOT),
     codeRevAsync(),
@@ -402,33 +589,66 @@ async function refreshHomeSnapshot() {
   for (const slug of [...HOME_CACHE.keys()]) {
     if (!present.has(slug)) {
       HOME_CACHE.delete(slug);
+      unwatchTopic(slug);
       changed = true;
     }
   }
+  // 低频周期全量巡检：每次轮转最多抽检一批到期项目，避免大工作区单次尖峰
+  let auditBudget = HOME_AUDIT_MS > 0 ? Math.max(4, Math.ceil(slugs.length / 10)) : 0;
   await homeMapLimit(slugs, 4, async (slug) => {
     const cached = HOME_CACHE.get(slug);
     if (!cached || dirty.has(slug)) {
       const entry = await loadTopicAsync(ROOT, slug);
-      if (entry) { HOME_CACHE.set(slug, entry); changed = true; }
+      if (entry) { entry.fullAuditedAt = now; HOME_CACHE.set(slug, entry); changed = true; }
       else if (cached) { HOME_CACHE.delete(slug); changed = true; }
       return;
     }
-    const fp = await statTopicFingerprint(ROOT, slug);
-    if (!fp) {
+    const needAudit = auditAll || (HOME_AUDIT_MS > 0 && auditBudget > 0 && now - (cached.fullAuditedAt || 0) >= HOME_AUDIT_MS);
+    if (needAudit) {
+      if (!auditAll) auditBudget--;
+      const fp = await statTopicFingerprint(ROOT, slug);
+      if (!fp) { HOME_CACHE.delete(slug); changed = true; return; }
+      if (!sameFingerprint(cached.fp, fp)) {
+        const entry = await loadTopicAsync(ROOT, slug, { fp });
+        if (entry) { entry.fullAuditedAt = now; HOME_CACHE.set(slug, entry); }
+        else HOME_CACHE.delete(slug);
+        changed = true;
+      } else {
+        cached.fp = fp;
+        cached.fullAuditedAt = now;
+      }
+      return;
+    }
+    const lightFp = await statTopicLightFingerprint(ROOT, slug);
+    if (!lightFp) {
       HOME_CACHE.delete(slug);
       changed = true;
       return;
     }
-    if (!sameFingerprint(cached.fp, fp)) {
-      const entry = await loadTopicAsync(ROOT, slug, { fp });
-      if (entry) HOME_CACHE.set(slug, entry);
-      else HOME_CACHE.delete(slug);
-      changed = true;
+    if (!sameLightFingerprint(cached.fp, lightFp)) {
+      const fp = await statTopicFingerprint(ROOT, slug);
+      if (!fp) { HOME_CACHE.delete(slug); changed = true; return; }
+      if (!sameFingerprint(cached.fp, fp)) {
+        const entry = await loadTopicAsync(ROOT, slug, { fp });
+        if (entry) { entry.fullAuditedAt = now; HOME_CACHE.set(slug, entry); }
+        else HOME_CACHE.delete(slug);
+        changed = true;
+      } else {
+        cached.fp = fp;
+        cached.fullAuditedAt = now;
+      }
     }
   });
+  syncHomeTopicWatchers(slugs);
+  const setExpiry = () => {
+    homeSnapExpiresAt = (homeWatchActive && HOME_TTL_MS > 0 && homeMutationGen === gen && HOME_DIRTY.size === 0)
+      ? Date.now() + HOME_TTL_MS
+      : 0;
+  };
   const modesKey = modes.join(',');
   if (!changed && homeSnap && homeSnap.page === page && homeSnap.modesKey === modesKey) {
     homeSnap.gen = gen;
+    setExpiry();
     return homeSnap;
   }
   const ordered = [];
@@ -442,10 +662,21 @@ async function refreshHomeSnapshot() {
   const body = JSON.stringify(data);
   const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
   homeSnap = { data, body, etag, page, modesKey, gen };
+  setExpiry();
   return homeSnap;
 }
 async function getHomeSnapshot() {
   const wantGen = homeMutationGen;
+  if (
+    homeWatchActive
+    && HOME_TTL_MS > 0
+    && homeSnap
+    && homeSnap.gen === wantGen
+    && HOME_DIRTY.size === 0
+    && homeSnapExpiresAt > Date.now()
+  ) {
+    return homeSnap;
+  }
   if (!homeInflight) {
     homeInflight = refreshHomeSnapshot().finally(() => { homeInflight = null; });
   }
@@ -546,8 +777,11 @@ function deleteTopic(res, slug) {
   const p2 = (n) => String(n).padStart(2, '0');
   const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
   const to = path.join(ROOT, '_deleted', stamp + '-' + slug);
+  unwatchTopic(slug);
   fs.mkdirSync(path.dirname(to), { recursive: true });
   fs.renameSync(dir, to);
+  PROFILE_CACHE.delete(slug);
+  PROFILE_QA_CACHE.delete(slug);
   markTopicDirty(slug);
   console.log(new Date().toISOString(), '删了项目', slug, '→', path.relative(ROOT, to));
   return json(res, 200, { ok: true });
@@ -998,10 +1232,19 @@ async function dreamAttempt(key, run) {
   }
 }
 
+let dreamFirstTimer = null;
+let dreamTickTimer = null;
 function startDreams() {
   if (DREAM.off) return DREAM_LOG('关着（VIBE_LEARNING_DREAM=off）');
-  setTimeout(dreamTick, DREAM.firstMs).unref();
-  setInterval(dreamTick, DREAM.tickMs).unref();
+  stopDreams();
+  dreamFirstTimer = setTimeout(dreamTick, DREAM.firstMs);
+  dreamFirstTimer.unref();
+  dreamTickTimer = setInterval(dreamTick, DREAM.tickMs);
+  dreamTickTimer.unref();
+}
+function stopDreams() {
+  if (dreamFirstTimer) { clearTimeout(dreamFirstTimer); dreamFirstTimer = null; }
+  if (dreamTickTimer) { clearInterval(dreamTickTimer); dreamTickTimer = null; }
 }
 function isTopicLive(dir) {
   if (LIVE_BY_DIR.has(dir)) return true;
@@ -1729,36 +1972,306 @@ async function servedTopicAsync(topic, dir = null) {
 }
 
 // ---------- 画像页：/_profile/ ----------
+// 画像快照缓存：按项目缓存知识点与轻量问答线程元数据，变动时精确标脏，并发合并重建，支持 ETag / 304
+const PROFILE_CACHE = new Map(); // slug -> { slug, title, subject, points, topicStat, qaFp }
+const PROFILE_QA_CACHE = new Map(); // slug -> Map<qaId, { mtimeMs, size, exists, thread }>
+const PROFILE_DIRTY = new Set();
+const PROFILE_REVALIDATE_MS = (() => {
+  const n = Number(process.env.VIBE_LEARNING_PROFILE_REVALIDATE_MS);
+  return Number.isFinite(n) && n >= 0 ? n : 2000;
+})();
+let profileMetaDirty = true;
+let profileFileCache = null; // { stat, value }
+let editsFileCache = null; // { stat, value }
+let profileMutationGen = 0;
+let profileInflight = null;
+let profileSnap = null;
+let profileLastFullCheckAt = 0;
+
+function markProfileTopicDirty(slug, { clearQa = false } = {}) {
+  if (!slug || !SLUG.test(slug)) return;
+  PROFILE_DIRTY.add(slug);
+  if (clearQa) PROFILE_QA_CACHE.delete(slug);
+  profileMutationGen++;
+}
+function markProfileMetaDirty() {
+  profileMetaDirty = true;
+  profileMutationGen++;
+}
+async function statFileMetaAsync(filePath) {
+  try {
+    const st = await fsp.stat(filePath);
+    return st.isFile() ? { mtimeMs: st.mtimeMs, size: st.size } : null;
+  } catch {
+    return null;
+  }
+}
+function sameFileStat(a, b) {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a.mtimeMs === b.mtimeMs && a.size === b.size;
+}
+async function readQaThreadMetaAsync(slug, qaId) {
+  const qaFile = path.join(ROOT, slug, 'data', 'qa', qaId + '.json');
+  const st = await statFileMetaAsync(qaFile);
+  if (!st) {
+    PROFILE_QA_CACHE.get(slug)?.delete(qaId);
+    return { exists: false, thread: '', stat: null };
+  }
+  let slugMap = PROFILE_QA_CACHE.get(slug);
+  const cached = slugMap?.get(qaId);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    return { exists: cached.exists, thread: cached.thread, stat: st };
+  }
+  const colKey = path.resolve(ROOT, slug, 'data', 'qa');
+  const colEntry = COL_CACHE.get(colKey)?.get(qaId + '.json');
+  if (colEntry && colEntry.mtimeMs === st.mtimeMs && colEntry.size === st.size) {
+    const exists = !!colEntry.data;
+    const thread = colEntry.data && typeof colEntry.data.thread === 'string' ? colEntry.data.thread : '';
+    let map = PROFILE_QA_CACHE.get(slug);
+    if (!map) { map = new Map(); PROFILE_QA_CACHE.set(slug, map); }
+    map.set(qaId, { mtimeMs: st.mtimeMs, size: st.size, exists, thread });
+    return { exists, thread, stat: st };
+  }
+  const q = await readJsonAsync(qaFile);
+  const exists = !!q;
+  const thread = q && typeof q.thread === 'string' ? q.thread : '';
+  let map = PROFILE_QA_CACHE.get(slug);
+  if (!map) { map = new Map(); PROFILE_QA_CACHE.set(slug, map); }
+  map.set(qaId, { mtimeMs: st.mtimeMs, size: st.size, exists, thread });
+  return { exists, thread, stat: st };
+}
+async function loadProfileTopicAsync(slug) {
+  const metaRes = await readTopicMetaAsync(path.join(ROOT, slug));
+  if (!metaRes?.topicMeta) {
+    PROFILE_QA_CACHE.delete(slug);
+    return null;
+  }
+  const m = metaRes.topicMeta;
+  const topicStat = metaRes.entry.topicStat;
+  const live = livePoints(m.dream?.points);
+  if (!live.length) {
+    PROFILE_QA_CACHE.delete(slug);
+    return { slug: m.slug, title: m.title, subject: '', points: [], topicStat, qaFp: [] };
+  }
+  const pointQaIds = live.map((x) => (Array.isArray(x.qa) ? x.qa : []).filter((id) => ID.test(String(id))).at(-1) || '');
+  const uniqueQaIds = [...new Set(pointQaIds.filter(Boolean))];
+  const qaEntries = await homeMapLimit(uniqueQaIds, DREAM_FILE_CONCURRENCY, async (qaId) => [qaId, await readQaThreadMetaAsync(m.slug, qaId)]);
+  const qaMap = new Map(qaEntries);
+  const slugMap = PROFILE_QA_CACHE.get(m.slug);
+  if (slugMap) {
+    for (const k of [...slugMap.keys()]) {
+      if (!qaMap.has(k)) slugMap.delete(k);
+    }
+    if (!slugMap.size) PROFILE_QA_CACHE.delete(m.slug);
+  }
+  const qaFp = qaEntries.map(([id, info]) => ({ id, exists: info.exists, stat: info.stat }));
+  const points = live.map((x, idx) => {
+    const qaId = pointQaIds[idx];
+    const info = qaId ? qaMap.get(qaId) : null;
+    return {
+      slug: m.slug,
+      project: m.title,
+      id: x.id,
+      name: x.name,
+      level: x.level,
+      why: x.why || '',
+      stuck: x.stuck || '',
+      myth: x.myth || '',
+      retell: x.retell || '',
+      mine: !!x.mine,
+      at: x.at || '',
+      qa: info?.exists ? qaId : '',
+      thread: info?.exists ? info.thread : '',
+    };
+  });
+  return {
+    slug: m.slug,
+    title: m.title,
+    subject: cut(m.dream.digest?.subject, 20) || '其他',
+    points,
+    topicStat,
+    qaFp,
+  };
+}
+async function isProfileTopicFreshAsync(slug, cached) {
+  const topicStat = await statFileMetaAsync(path.join(ROOT, slug, 'topic.json'));
+  if (!topicStat) return { exists: false, fresh: false };
+  if (!sameFileStat(cached.topicStat, topicStat)) return { exists: true, fresh: false };
+  if (!cached.qaFp.length) return { exists: true, fresh: true };
+  let fresh = true;
+  await homeMapLimit(cached.qaFp, DREAM_FILE_CONCURRENCY, async (item) => {
+    if (!fresh) return;
+    const st = await statFileMetaAsync(path.join(ROOT, slug, 'data', 'qa', item.id + '.json'));
+    if (!sameFileStat(item.stat, st)) fresh = false;
+  });
+  return { exists: true, fresh };
+}
+async function refreshProfileSnapshot() {
+  const gen = profileMutationGen;
+  const now = Date.now();
+  const needFullCheck = !profileSnap || !profileLastFullCheckAt || (now - profileLastFullCheckAt >= PROFILE_REVALIDATE_MS);
+  const dirty = new Set(PROFILE_DIRTY);
+  PROFILE_DIRTY.clear();
+  const metaDirty = profileMetaDirty;
+  profileMetaDirty = false;
+  let changed = !profileSnap;
+
+  const [profStat, editsStat, rawSlugs] = await Promise.all([
+    metaDirty || needFullCheck || !profileFileCache ? statFileMetaAsync(PROFILE_FILE) : Promise.resolve(profileFileCache.stat),
+    metaDirty || needFullCheck || !editsFileCache ? statFileMetaAsync(EDITS_FILE) : Promise.resolve(editsFileCache.stat),
+    listTopicSlugsAsync(ROOT),
+  ]);
+  let p;
+  if (!metaDirty && profileFileCache && sameFileStat(profileFileCache.stat, profStat)) {
+    p = profileFileCache.value;
+  } else {
+    p = await readProfileAsync();
+    if (!profileMetaDirty) profileFileCache = { stat: profStat, value: p };
+    changed = true;
+  }
+  let edits;
+  if (!metaDirty && editsFileCache && sameFileStat(editsFileCache.stat, editsStat)) {
+    edits = editsFileCache.value;
+  } else {
+    edits = await readEditsAsync();
+    if (!profileMetaDirty) editsFileCache = { stat: editsStat, value: edits };
+    changed = true;
+  }
+
+  const candidates = rawSlugs.filter((d) => !d.startsWith('_'));
+  const present = new Set(candidates);
+  for (const slug of [...PROFILE_CACHE.keys()]) {
+    if (!present.has(slug)) {
+      PROFILE_CACHE.delete(slug);
+      PROFILE_QA_CACHE.delete(slug);
+      changed = true;
+    }
+  }
+  const ordered = new Array(candidates.length);
+  await homeMapLimit(candidates, DREAM_TOPIC_CONCURRENCY, async (slug, idx) => {
+    const cached = PROFILE_CACHE.get(slug);
+    if (!cached || dirty.has(slug)) {
+      const entry = await loadProfileTopicAsync(slug);
+      if (entry) {
+        if (!PROFILE_DIRTY.has(slug)) PROFILE_CACHE.set(slug, entry);
+        ordered[idx] = entry;
+        changed = true;
+      } else {
+        if (!PROFILE_DIRTY.has(slug)) PROFILE_CACHE.delete(slug);
+        if (cached) changed = true;
+      }
+      return;
+    }
+    if (!needFullCheck) {
+      ordered[idx] = cached;
+      return;
+    }
+    const status = await isProfileTopicFreshAsync(slug, cached);
+    if (!status.exists) {
+      if (!PROFILE_DIRTY.has(slug)) {
+        PROFILE_CACHE.delete(slug);
+        PROFILE_QA_CACHE.delete(slug);
+      }
+      changed = true;
+      return;
+    }
+    if (!status.fresh) {
+      const entry = await loadProfileTopicAsync(slug);
+      if (entry) {
+        if (!PROFILE_DIRTY.has(slug)) PROFILE_CACHE.set(slug, entry);
+        ordered[idx] = entry;
+      } else if (!PROFILE_DIRTY.has(slug)) {
+        PROFILE_CACHE.delete(slug);
+      }
+      changed = true;
+      return;
+    }
+    ordered[idx] = cached;
+  });
+
+  if (needFullCheck && profileMutationGen === gen) profileLastFullCheckAt = Date.now();
+  const valid = ordered.filter(Boolean);
+  const slugsKey = valid.map((e) => e.slug).join(',');
+  if (!changed && profileSnap && profileSnap.slugsKey === slugsKey) {
+    if (profileMutationGen === gen) profileSnap.gen = gen;
+    return profileMutationGen === gen ? profileSnap : { ...profileSnap, gen };
+  }
+
+  const all = composeProfile(p, edits);
+  const subjects = all.subjects.map((x) => ({ ...x, points: [] }));
+  for (const entry of valid) {
+    if (!entry.points.length) continue;
+    const name = matchSubject(subjects.map((x) => x.name), entry.subject);
+    let s = subjects.find((x) => name && x.name === name);
+    if (!s) { s = { name: entry.subject, text: '', mine: false, more: '', points: [] }; subjects.push(s); }
+    s.points.push(...entry.points);
+  }
+  for (const s of subjects) s.points.sort((a, b) => LEVELS.indexOf(b.level) - LEVELS.indexOf(a.level) || String(b.at).localeCompare(String(a.at)));
+  const data = {
+    at: p?.at || '', old: !!p && !(p.v >= 2), levels: LEVELS,
+    general: all.general, subjects: subjects.filter((x) => !all.off.subjects.includes(x.name) || x.points.length), off: all.off,
+    projects: Object.fromEntries(valid.map((e) => [e.slug, e.title])),
+  };
+  const body = JSON.stringify(data);
+  const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
+  const nextSnap = { data, body, etag, slugsKey, gen };
+  if (profileMutationGen === gen) profileSnap = nextSnap;
+  return nextSnap;
+}
+async function getProfileSnapshot() {
+  const wantGen = profileMutationGen;
+  if (
+    profileSnap &&
+    profileSnap.gen === wantGen &&
+    !profileInflight &&
+    PROFILE_REVALIDATE_MS > 0 &&
+    Date.now() - profileLastFullCheckAt < PROFILE_REVALIDATE_MS
+  ) {
+    return profileSnap;
+  }
+  if (!profileInflight) {
+    profileInflight = refreshProfileSnapshot().finally(() => { profileInflight = null; });
+  }
+  let snap = await profileInflight;
+  if (snap.gen < wantGen) {
+    if (!profileInflight) {
+      profileInflight = refreshProfileSnapshot().finally(() => { profileInflight = null; });
+    }
+    snap = await profileInflight;
+  }
+  return snap;
+}
+async function sendProfile(req, res) {
+  const snap = await getProfileSnapshot();
+  if (etagMatches(req.headers['if-none-match'], snap.etag)) {
+    res.writeHead(304, { ETag: snap.etag, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+    return res.end();
+  }
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    ETag: snap.etag,
+    'X-Content-Type-Options': 'nosniff',
+  });
+  return res.end(snap.body);
+}
+function sendProfileSnapNoStore(res, snap) {
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ETag: snap.etag,
+    'X-Content-Type-Options': 'nosniff',
+  });
+  return res.end(snap.body);
+}
 async function profilePage() {
-  const [tpl, view] = await Promise.all([fsp.readFile(path.join(HERE, 'profile.html'), 'utf8'), profileView()]);
-  return tpl.replace('__PROFILE_JSON__', () => embed(view));
+  const [tpl, snap] = await Promise.all([fsp.readFile(path.join(HERE, 'profile.html'), 'utf8'), getProfileSnapshot()]);
+  return tpl.replace('__PROFILE_JSON__', () => embed(snap.data));
 }
 // 页面要的：学习习惯、每一科写了什么、这一科各个项目里的点分到哪一档、依据是哪个回答
 async function profileView() {
-  const [p, edits, slugs] = await Promise.all([readProfileAsync(), readEditsAsync(), dreamSlugs()]);
-  const all = composeProfile(p, edits);
-  const metas = (await homeMapLimit(slugs, DREAM_TOPIC_CONCURRENCY, async (slug) => (await readTopicMetaAsync(path.join(ROOT, slug)))?.topicMeta)).filter(Boolean);
-  const subjects = all.subjects.map((x) => ({ ...x, points: [] }));
-  for (const m of metas) {
-    const points = livePoints(m.dream?.points);
-    if (!points.length) continue;
-    const subject = cut(m.dream.digest?.subject, 20) || '其他';
-    const name = matchSubject(subjects.map((x) => x.name), subject);
-    let s = subjects.find((x) => name && x.name === name);
-    if (!s) { s = { name: subject, text: '', mine: false, more: '', points: [] }; subjects.push(s); }
-    s.points.push(...await homeMapLimit(points, DREAM_FILE_CONCURRENCY, async (x) => {
-      // 依据：最近那个回答，点了跳过去
-      const qa = (Array.isArray(x.qa) ? x.qa : []).filter((id) => ID.test(String(id))).at(-1);
-      const q = qa ? await readJsonAsync(path.join(ROOT, m.slug, 'data', 'qa', qa + '.json')) : null;
-      return { slug: m.slug, project: m.title, id: x.id, name: x.name, level: x.level, why: x.why || '', stuck: x.stuck || '', myth: x.myth || '', retell: x.retell || '', mine: !!x.mine, at: x.at || '', qa: q ? qa : '', thread: q && typeof q.thread === 'string' ? q.thread : '' };
-    }));
-  }
-  for (const s of subjects) s.points.sort((a, b) => LEVELS.indexOf(b.level) - LEVELS.indexOf(a.level) || String(b.at).localeCompare(String(a.at)));
-  return {
-    at: p?.at || '', old: !!p && !(p.v >= 2), levels: LEVELS,
-    general: all.general, subjects: subjects.filter((x) => !all.off.subjects.includes(x.name) || x.points.length), off: all.off,
-    projects: Object.fromEntries(metas.map((m) => [m.slug, m.title])),
-  };
+  return (await getProfileSnapshot()).data;
 }
 // 删掉的画像和删项目一样不真删，挪进 _deleted/画像/
 function keepDeleted(what) {
@@ -1779,7 +2292,7 @@ async function editProfile(req, res) {
     if (b.op === 'drop') keepDeleted({ slug: b.slug, point: was });
     topic.dream.points = editPoint(topic.dream.points, b.id, b.op === 'drop' ? { gone: true } : { level: b.level }, at);
     writeJson(f, topic);
-    return json(res, 200, await profileView());
+    return sendProfileSnapNoStore(res, await getProfileSnapshot());
   }
   const general = b.key === 'general';
   const name = general ? '' : cut(b.name, 20);
@@ -1801,7 +2314,7 @@ async function editProfile(req, res) {
     if (!text) return bad('empty');
     if (text.length > TEXT_MAX[general ? 'general' : 'subject']) return bad('too_long');
     // 他打开页面以后又整理过一次：先让他看到新的，别把没看过的盖掉
-    if (String(b.at ?? '') !== (p?.at || '')) return json(res, 409, { error: 'changed', view: await profileView() });
+    if (String(b.at ?? '') !== (p?.at || '')) return json(res, 409, { error: 'changed', view: (await getProfileSnapshot()).data });
     setEdit({ text, at });
     clearDreamed(false);
   } else if (b.op === 'del') {
@@ -1815,7 +2328,7 @@ async function editProfile(req, res) {
     if (!(general ? edits.general : edits.subjects[name])?.off) return bad('not_found', 404);
     setEdit(null);
   } else return bad('op');
-  return json(res, 200, await profileView());
+  return sendProfileSnapNoStore(res, await getProfileSnapshot());
 }
 
 // ---------- 存储：data/<集合>/<id>.json ----------
@@ -2917,6 +3430,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
   let lastValidation = null;
   let repairAttempts = 0;
   let rep = null; // 定向修图的结果（answer-repair.mjs）
+  const isCard = !!(qa0 && qa0.card === true);
 
   // 先答一遍（照旧流给页面）。只有一个字都没答出来时才整段再问（页面上本来就没东西，不会「答案消失」）
   for (let attempt = 0; attempt <= MAX_REPAIR_ATTEMPTS; attempt++) {
@@ -2937,6 +3451,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
       tools: useTools ? 'learn' : 'none',
       mode,
       phase,
+      card: isCard,
       node: qa0 ? qa0.id : '',
       thread: th,
       attempt: attempt + 1,
@@ -2948,7 +3463,6 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
     activeRun = null;
     finalResult = r;
     if (cancelled || r.error) break;
-    const isCard = !!(qa0 && qa0.card === true);
     const validation = validateAnswer(r.text || '', { requireView: true, card: isCard, askBack });
     if (inRetell && !askBack && !askedAgain && attempt < MAX_REPAIR_ATTEMPTS && isAskBack(validation.objs)) { askedAgain = true; continue; }
     if (attempt === 0) initialValidation = validation;
@@ -2966,7 +3480,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
       text: finalResult.text,
       question: qa0 ? qa0.q : '',
       context: {
-        card: !!(qa0 && qa0.card === true),
+        card: isCard,
         anchor: (qa0 && qa0.anchor) || threadCtx.anchor || null,
         retell: (qa0 && qa0.retell) || threadCtx.retell || null,
         brief: typeof stored?.brief === 'string' ? stored.brief : '',
@@ -2984,6 +3498,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
           tools: 'none',
           mode,
           phase: 'repair',
+          card: isCard,
           node: qa0 ? qa0.id : '',
           thread: th,
           attempt: meta.attempt,
@@ -3505,17 +4020,18 @@ function appValidateMode(phase) {
   if (phase === 'repair') return 'repair';
   return 'json';
 }
-function startApp({ prompt, cwd, tools, phase, onDelta = () => {}, onStatus = () => {} }) {
+function startApp({ prompt, cwd, tools, phase, card = false, onDelta = () => {}, onStatus = () => {} }) {
   const validate = appValidateMode(phase);
+  const isCard = card === true;
   const rule = tools === 'none'
     ? '这次只用你已经知道的回答，不要读写文件、不要上网、不要运行命令。'
     : '这个学习项目的文件夹是 ' + cwd + '。材料里说的 files/ 就是 ' + path.join(cwd, 'files') + '，只能往那里写；别处只读不写，不要运行命令。';
   const full = SYSTEM + '\n' + rule + '\n\n' + prompt;
-  const key = cwd + '\0' + validate + '\0' + full;
+  const key = cwd + '\0' + validate + '\0' + (isCard ? '1' : '0') + '\0' + full;
   let job = [...APP_QUEUE.values()].find((j) => j.key === key);
   if (job) appLog('joined', job.id, job.picked ? '（已在答）' : '（还在排队）');
   else {
-    job = { id: randomToken().slice(0, 12), key, cwd, prompt: full, validate, picked: false, waiters: new Set(), t0: Date.now(), timer: null };
+    job = { id: randomToken().slice(0, 12), key, cwd, prompt: full, validate, card: isCard, picked: false, waiters: new Set(), t0: Date.now(), timer: null };
     job.timer = setTimeout(() => endJob(job, { error: 'app_not_open', message: 'Antigravity 里的 Vibe Learning 面板没有来取题', text: '' }), APP_PICKUP_MS);
     APP_QUEUE.set(job.id, job);
     appLog('queued', job.id, tools, full.length + ' 字');
@@ -3567,7 +4083,7 @@ async function appRoute(req, res) {
     appLog('picked', job.id);
     clearTimeout(job.timer);
     job.timer = setTimeout(() => endJob(job, { error: 'upstream_error', message: 'Antigravity 太久没交答案', text: '' }), APP_ANSWER_MS);
-    return json(res, 200, { request: { id: job.id, prompt: job.prompt, cwd: job.cwd, validate: job.validate || 'json' }, answering: answering + 1 });
+    return json(res, 200, { request: { id: job.id, prompt: job.prompt, cwd: job.cwd, validate: job.validate || 'json', card: job.card === true }, answering: answering + 1 });
   }
   if ((op === 'answer' || op === 'fail') && req.method === 'POST') {
     const body = await readBody(req, res);

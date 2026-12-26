@@ -17,6 +17,8 @@ import {
   MAX_LABEL_UNITS,
   MAX_LABEL_TOTAL_UNITS,
   MAX_SAY_UNITS_PER_STEP,
+  THEME_COLOR_TOKENS,
+  ALLOWED_TEXT_CONTAINER_FILL_TOKENS,
   countTextUnits,
   validateAnswer,
   validateSvgMarkup,
@@ -477,7 +479,7 @@ test('countTextUnits counts CJK per character, Latin per word, and ignores punct
   assert.equal(countTextUnits('hello world, <tspan font-weight="bold">TCP</tspan>'), 3);
 });
 
-test('Gate 8 calibration: all 13 JSON examples in answer-spec.md pass the validator', () => {
+test('Gate 8 calibration: all 14 JSON examples in answer-spec.md pass the validator', () => {
   const spec = fs.readFileSync(path.join(REPO, 'answer-spec.md'), 'utf8');
   const objs = [];
   for (const line of spec.split('\n')) {
@@ -491,7 +493,7 @@ test('Gate 8 calibration: all 13 JSON examples in answer-spec.md pass the valida
     if (o.t === 'view' && typeof o.svg === 'string' && !o.svg.includes('<svg')) continue;
     objs.push(o);
   }
-  assert.equal(objs.length, 13, `Expected 13 concrete examples in answer-spec.md, got ${objs.length}`);
+  assert.equal(objs.length, 14, `Expected 14 concrete examples in answer-spec.md, got ${objs.length}`);
   for (const o of objs) {
     const res = validateBlocks([o], { requireView: false });
     assert.equal(res.ok, true, `answer-spec example ${o.t}/${o.kind || ''}「${o.title || ''}」should pass, got: ${res.errors.join('; ')}`);
@@ -631,9 +633,10 @@ test('Highlight token pairing: rejects omitted fill or --ink/--ink-2/--ink-3 ove
 });
 
 test('Gate 9 & 10 (svg_highlight_contrast & view_schema): all 5 failure paths flip gates, surface in buildRepairPrompt, and record fail in summarizeTelemetry', () => {
-  assert.equal(QUALITY_GATES.length, 10);
+  assert.equal(QUALITY_GATES.length, 11);
   assert.ok(QUALITY_GATES.includes('svg_highlight_contrast'));
   assert.ok(QUALITY_GATES.includes('view_schema'));
+  assert.ok(QUALITY_GATES.includes('math_syntax'));
   assert.deepEqual(Object.keys(createGateMap(true)), [...QUALITY_GATES]);
 
   const cases = [
@@ -1328,6 +1331,220 @@ test('Closed <path> fill-rule (evenodd & nonzero): hollow ring center allows --i
     `<text x="150" y="105" text-anchor="middle" style="fill:var(--ink)">实心</text>` +
     `</svg>`;
   assert.equal(validateSvgMarkup(nonZeroStyleOverride).gates.svg_highlight_contrast, false);
+});
+
+test('THEME_COLOR_TOKENS stays strictly synchronized with vendor/vl-theme.css light and dark color tokens', () => {
+  const css = fs.readFileSync(path.join(REPO, 'vendor', 'vl-theme.css'), 'utf8');
+  const darkIdx = css.indexOf('@media (prefers-color-scheme: dark)');
+  assert.ok(darkIdx > 0, 'vendor/vl-theme.css must define @media (prefers-color-scheme: dark)');
+  const extractColorTokens = (block) => {
+    const out = {};
+    for (const m of block.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)) {
+      const val = m[2].trim();
+      if (/^#[0-9a-fA-F]{6}$/.test(val) || /^rgba?\(/i.test(val)) {
+        out[m[1]] = val;
+      }
+    }
+    return out;
+  };
+  const cssLight = extractColorTokens(css.slice(0, darkIdx));
+  const cssDark = extractColorTokens(css.slice(darkIdx));
+  assert.deepEqual(
+    Object.keys(THEME_COLOR_TOKENS.light).sort(),
+    Object.keys(cssLight).sort(),
+    'Light theme color token keys must match vendor/vl-theme.css',
+  );
+  assert.deepEqual(
+    Object.keys(THEME_COLOR_TOKENS.dark).sort(),
+    Object.keys(cssDark).sort(),
+    'Dark theme color token keys must match vendor/vl-theme.css',
+  );
+  for (const [k, v] of Object.entries(cssLight)) {
+    assert.equal(THEME_COLOR_TOKENS.light[k].toUpperCase(), v.toUpperCase(), `Light token ${k} mismatch`);
+  }
+  for (const [k, v] of Object.entries(cssDark)) {
+    assert.equal(THEME_COLOR_TOKENS.dark[k].toUpperCase(), v.toUpperCase(), `Dark token ${k} mismatch`);
+  }
+  for (const tok of ALLOWED_TEXT_CONTAINER_FILL_TOKENS) {
+    assert.ok(tok in THEME_COLOR_TOKENS.light, `Allowed container token ${tok} must exist in THEME_COLOR_TOKENS`);
+  }
+});
+
+test('Strict semantic token whitelist & dual-theme WCAG gate rejects all 9 dark-mode contrast bypass categories', () => {
+  const wrap = (body) =>
+    `<svg viewBox="0 0 420 160">${body}<line x1="300" y1="80" x2="390" y2="80" style="stroke:var(--ink-2)"/></svg>`;
+
+  const bypassCases = [
+    {
+      name: '1. Hardcoded hex yellow fill (#FFE07A)',
+      svg: wrap(
+        '<rect x="40" y="40" width="180" height="60" rx="8" style="fill:#FFE07A"/>' +
+        '<text x="130" y="76" text-anchor="middle">价值网络</text>',
+      ),
+      expectHint: /硬编码色值.*#ffe07a/i,
+    },
+    {
+      name: '2. Hardcoded rgb()/rgba() & named color fill',
+      svg: wrap(
+        '<rect x="40" y="40" width="180" height="60" rx="8" style="fill:rgba(216, 180, 63, 0.95)"/>' +
+        '<text x="130" y="76" text-anchor="middle">价值网络</text>',
+      ),
+      expectHint: /硬编码色值.*rgba/i,
+    },
+    {
+      name: '3. color-mix(...) container fill',
+      svg: wrap(
+        '<rect x="40" y="40" width="180" height="60" rx="8" style="fill:color-mix(in srgb, var(--marker) 80%, var(--sheet))"/>' +
+        '<text x="130" y="76" text-anchor="middle">价值网络</text>',
+      ),
+      expectHint: /color-mix/i,
+    },
+    {
+      name: '4. <linearGradient> url(#id) container fill',
+      svg: wrap(
+        '<defs><linearGradient id="yg"><stop offset="0%" stop-color="#FFE07A"/><stop offset="100%" stop-color="#F0A35E"/></linearGradient></defs>' +
+        '<rect x="40" y="40" width="180" height="60" rx="8" style="fill:url(#yg)"/>' +
+        '<text x="130" y="76" text-anchor="middle">价值网络</text>',
+      ),
+      expectHint: /渐变.*url\(#yg\)/i,
+    },
+    {
+      name: '5a. Bright semantic token --r-causes as solid text box',
+      svg: wrap(
+        '<rect x="40" y="40" width="180" height="60" rx="8" style="fill:var(--r-causes)"/>' +
+        '<text x="130" y="76" text-anchor="middle">价值网络</text>',
+      ),
+      expectHint: /--r-causes.*白名单|描边、箭头或文字/,
+    },
+    {
+      name: '5b. Bright semantic token --ok / --r-contrast / --err as solid text box',
+      svg: wrap(
+        '<rect x="20" y="20" width="120" height="40" rx="8" style="fill:var(--ok)"/>' +
+        '<text x="80" y="45" text-anchor="middle">通过</text>' +
+        '<rect x="160" y="20" width="120" height="40" rx="8" style="fill:var(--r-contrast)"/>' +
+        '<text x="220" y="45" text-anchor="middle">对比</text>' +
+        '<rect x="20" y="80" width="120" height="40" rx="8" style="fill:var(--err)"/>' +
+        '<text x="80" y="105" text-anchor="middle">错误</text>',
+      ),
+      expectHint: /白名单|描边、箭头或文字/,
+    },
+    {
+      name: '6a. Semi-transparent < 0.5 fill failing dark-mode WCAG (--marker @ 0.45 + --ink-2)',
+      svg: wrap(
+        '<rect x="40" y="40" width="180" height="60" rx="8" style="fill:var(--marker);fill-opacity:0.45"/>' +
+        '<text x="130" y="76" text-anchor="middle" style="fill:var(--ink-2)">价值网络</text>',
+      ),
+      expectHint: /双主题对比度不足.*暗色/,
+    },
+    {
+      name: '6b. Stacked semi-transparent fills (< 0.5 each) failing dark-mode WCAG',
+      svg: wrap(
+        '<rect x="40" y="40" width="180" height="60" rx="8" style="fill:var(--marker);fill-opacity:0.45"/>' +
+        '<rect x="40" y="40" width="180" height="60" rx="8" style="fill:var(--marker);fill-opacity:0.45"/>' +
+        '<text x="130" y="76" text-anchor="middle" style="fill:var(--ink)">价值网络</text>',
+      ),
+      expectHint: /双主题对比度不足.*暗色/,
+    },
+    {
+      name: '7a. matrix() translation transform bypass on container',
+      svg: wrap(
+        '<g transform="matrix(1, 0, 0, 1, 40, 40)">' +
+        '<rect x="0" y="0" width="180" height="60" rx="8" style="fill:var(--marker)"/>' +
+        '</g>' +
+        '<text x="130" y="76" text-anchor="middle">价值网络</text>',
+      ),
+      expectHint: /var\(--marker-ink\)/,
+    },
+    {
+      name: '7b. scale() / rotate() / unparseable transform bypass on container',
+      svg: wrap(
+        '<rect transform="scale(2)" x="20" y="20" width="90" height="30" style="fill:var(--marker)"/>' +
+        '<text x="130" y="76" text-anchor="middle">价值网络</text>',
+      ),
+      expectHint: /var\(--marker-ink\)/,
+    },
+    {
+      name: '7c. Unparseable complex transform on filled shape',
+      svg: wrap(
+        '<rect transform="matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,40,40,0,1)" x="0" y="0" width="180" height="60" style="fill:var(--marker)"/>' +
+        '<text x="130" y="76" text-anchor="middle">价值网络</text>',
+      ),
+      expectHint: /无法静态求值.*transform/,
+    },
+    {
+      name: '8. Hardcoded text fill inside semantic container',
+      svg: wrap(
+        '<rect x="40" y="40" width="180" height="60" rx="8" style="fill:var(--paper)"/>' +
+        '<text x="130" y="76" text-anchor="middle" style="fill:#ffffff">价值网络</text>',
+      ),
+      expectHint: /硬编码色值.*#ffffff/i,
+    },
+    {
+      name: '9. Highlight token mismatch (--marker with --ink)',
+      svg: wrap(
+        '<rect x="40" y="40" width="180" height="60" rx="8" style="fill:var(--marker)"/>' +
+        '<text x="130" y="76" text-anchor="middle" style="fill:var(--ink)">价值网络</text>',
+      ),
+      expectHint: /var\(--marker-ink\)/,
+    },
+  ];
+
+  for (const tc of bypassCases) {
+    const r = validateSvgMarkup(tc.svg);
+    assert.equal(r.ok, false, `${tc.name} must fail validateSvgMarkup`);
+    assert.equal(r.gates.svg_highlight_contrast, false, `${tc.name} must flip svg_highlight_contrast=false`);
+    assert.ok(
+      r.errors.some((e) => tc.expectHint.test(e)),
+      `${tc.name} error should match ${tc.expectHint}, got: ${r.errors.join(' | ')}`,
+    );
+  }
+});
+
+test('Dual-theme WCAG gate preserves legal semantic token usages and applies 3.0:1 large-text threshold', () => {
+  // Legal strokes, arrows, text colors (--r-causes/--ok/--r-contrast), and all whitelisted container fills
+  const legalSvg =
+    '<svg viewBox="0 0 720 260">' +
+    '<defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 1L8 5L0 9z" style="fill:var(--r-causes)"/></marker></defs>' +
+    '<rect x="16" y="16" width="130" height="50" rx="8" style="fill:var(--paper);stroke:var(--r-causes);stroke-width:2"/>' +
+    '<text x="81" y="46" text-anchor="middle" font-size="15" style="fill:var(--ink)">纸底正文</text>' +
+    '<rect x="160" y="16" width="130" height="50" rx="8" style="fill:var(--sheet);stroke:var(--ok);stroke-width:2"/>' +
+    '<text x="225" y="46" text-anchor="middle" font-size="15" style="fill:var(--r-causes)">橙色文字</text>' +
+    '<rect x="304" y="16" width="130" height="50" rx="8" style="fill:var(--code-bg);stroke:var(--rule)"/>' +
+    '<text x="369" y="46" text-anchor="middle" font-size="15" style="fill:var(--ok)">绿色文字</text>' +
+    '<rect x="448" y="16" width="130" height="50" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="513" y="46" text-anchor="middle" font-size="15" style="fill:var(--ink)">浅蓝底</text>' +
+    '<rect x="590" y="16" width="114" height="50" rx="8" style="fill:var(--ok-soft);stroke:var(--ok)"/>' +
+    '<text x="647" y="46" text-anchor="middle" font-size="15" style="fill:var(--ink)">浅绿底</text>' +
+    '<rect x="16" y="100" width="130" height="50" rx="8" style="fill:var(--marker);stroke:var(--r-causes)"/>' +
+    '<text x="81" y="130" text-anchor="middle" font-size="15" style="fill:var(--marker-ink)">高亮黄</text>' +
+    '<rect x="160" y="100" width="130" height="50" rx="8" style="fill:var(--accent)"/>' +
+    '<text x="225" y="130" text-anchor="middle" font-size="15" style="fill:var(--accent-ink)">主色蓝</text>' +
+    '<rect x="304" y="100" width="130" height="50" rx="8" style="fill:none;stroke:var(--r-contrast);stroke-width:2"/>' +
+    '<text x="369" y="130" text-anchor="middle" font-size="15" style="fill:var(--r-contrast)">红框红字</text>' +
+    '<line x1="146" y1="41" x2="158" y2="41" marker-end="url(#arr)" style="stroke:var(--r-causes);stroke-width:2"/>' +
+    '</svg>';
+  const rLegal = validateSvgMarkup(legalSvg);
+  assert.equal(rLegal.ok, true, rLegal.errors.join('; '));
+  assert.equal(rLegal.gates.svg_highlight_contrast, true);
+
+  // Large text threshold: --r-causes text on --paper has light=4.36:1 (between 3.0 and 4.5) and dark=8.90:1
+  const normalSizeSvg =
+    '<svg viewBox="0 0 360 120">' +
+    '<rect x="20" y="20" width="200" height="70" rx="8" style="fill:var(--paper)"/>' +
+    '<text x="120" y="60" text-anchor="middle" font-size="15" style="fill:var(--r-causes)">常规字号</text>' +
+    '<line x1="220" y1="55" x2="320" y2="55" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rNormal = validateSvgMarkup(normalSizeSvg);
+  assert.equal(rNormal.ok, false, '15px text with 4.36:1 light contrast must fail 4.5:1 threshold');
+  assert.equal(rNormal.gates.svg_highlight_contrast, false);
+
+  const large24Svg = normalSizeSvg.replace('font-size="15"', 'font-size="24"');
+  const rLarge24 = validateSvgMarkup(large24Svg);
+  assert.equal(rLarge24.ok, true, `24px large text with 4.36:1 light contrast should pass 3.0:1 threshold: ${rLarge24.errors.join('; ')}`);
+
+  const largeBold19Svg = normalSizeSvg.replace('font-size="15"', 'font-size="19" font-weight="bold"');
+  const rLargeBold19 = validateSvgMarkup(largeBold19Svg);
+  assert.equal(rLargeBold19.ok, true, `19px bold large text with 4.36:1 light contrast should pass 3.0:1 threshold: ${rLargeBold19.errors.join('; ')}`);
 });
 
 test('buildRepairPrompt includes actionable guidance for removing card grids, shortening labels, and adding structural encoding', () => {
