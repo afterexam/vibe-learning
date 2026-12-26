@@ -39,7 +39,7 @@ process.stdin.on('end', () => {
   fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ bin: 'claude', kind, argv, cwd: process.cwd() }) + '\\n');
   let result = [
     JSON.stringify({ t: 'text', md: 'ok' }),
-    JSON.stringify({ t: 'view', kind: 'draw', title: 'ok', alt: 'ok', svg: '<svg viewBox="0 0 400 120"><rect x="20" y="20" width="160" height="60" rx="8"/><text x="100" y="56" text-anchor="middle">ok</text></svg>' }),
+    JSON.stringify({ t: 'view', kind: 'draw', title: 'ok', alt: 'ok', svg: '<svg viewBox="0 0 400 120"><rect x="20" y="20" width="160" height="60" rx="8" style="fill:var(--paper);stroke:var(--rule)"/><text x="100" y="56" text-anchor="middle">ok</text></svg>' }),
   ].join('\\n');
   if (kind === 'prepare') {
     result = JSON.stringify({
@@ -73,7 +73,7 @@ process.stdin.on('end', () => {
   fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ bin: 'agy', kind, argv, cwd: process.cwd() }) + '\\n');
   let response = [
     JSON.stringify({ t: 'text', md: 'ok' }),
-    JSON.stringify({ t: 'view', kind: 'draw', title: 'ok', alt: 'ok', svg: '<svg viewBox="0 0 400 120"><rect x="20" y="20" width="160" height="60" rx="8"/><text x="100" y="56" text-anchor="middle">ok</text></svg>' }),
+    JSON.stringify({ t: 'view', kind: 'draw', title: 'ok', alt: 'ok', svg: '<svg viewBox="0 0 400 120"><rect x="20" y="20" width="160" height="60" rx="8" style="fill:var(--paper);stroke:var(--rule)"/><text x="100" y="56" text-anchor="middle">ok</text></svg>' }),
   ].join('\\n');
   if (kind === 'prepare') {
     response = JSON.stringify({

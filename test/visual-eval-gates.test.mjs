@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   EXPECTED_CHECK_VIEWPORTS,
@@ -18,14 +18,12 @@ import {
   score,
   summaryMd,
   checkDryRunGate,
-  findChrome,
 } from '../eval/visual-eval.mjs';
+import { CHROME, makeTextWallBlocks } from '../eval/harness.mjs';
 import { renderTopic, HERE as RENDER_HERE } from '../render.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..');
-const VISUAL_EVAL = path.join(REPO, 'eval', 'visual-eval.mjs');
-const CHROME = findChrome(process.env);
 
 function makeHealthyResult(overrides = {}) {
   return {
@@ -71,40 +69,6 @@ function makeHealthyResult(overrides = {}) {
     screens: [],
     ...overrides,
   };
-}
-
-function makeTextWallBlocks() {
-  // 构造触发 visual-validator.mjs svg_text_density 门禁的文字墙卡片 SVG
-  const longLines = Array.from({ length: 8 }, (_, i) =>
-    `<text x="30" y="${45 + i * 28}" font-size="14">这是一段用来测试文字墙卡片密度的超长说明段落第${i + 1}条包含很多文字内容用来触发密度阈值</text>`
-  ).join('');
-  return [
-    { t: 'text', md: '下面是一张堆满文字的卡片图。' },
-    {
-      t: 'view',
-      kind: 'draw',
-      title: '文字墙卡片',
-      alt: '全是文字的卡片',
-      svg: `<svg viewBox="0 0 720 300"><rect x="10" y="10" width="700" height="280" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>${longLines}</svg>`,
-    },
-  ];
-}
-
-function runVisualEval(args, envExtra = {}) {
-  return new Promise((resolve) => {
-    execFile(
-      process.execPath,
-      [VISUAL_EVAL, ...args],
-      { env: { ...process.env, ...(CHROME ? { CHROME } : {}), ...envExtra }, timeout: 180000, maxBuffer: 16 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        resolve({
-          exit: err ? (typeof err.code === 'number' ? err.code : 1) : 0,
-          stdout: String(stdout || ''),
-          stderr: String(stderr || ''),
-        });
-      }
-    );
-  });
 }
 
 test('score(): healthy structured diagram scores 100', () => {
@@ -826,152 +790,6 @@ test('MEASURE headless Chrome: counts foreignObject.vlm-fo overlaps and outside 
   }
 });
 
-test('E2E dry-run fixtures: pure text, empty SVG, text-wall SVG, and log-scale diagram are scored accurately', { skip: !CHROME }, async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-eval-e2e-'));
-  try {
-    // 1. 纯文字回答
-    const textFix = path.join(tmp, 'pure-text.txt');
-    const textOut = path.join(tmp, 'out-text');
-    fs.writeFileSync(textFix, '{"t":"text","md":"三次握手就是客户端和服务器互相确认能收能发。"}\n');
-    const textRun = await runVisualEval(['--dry-run', '--limit', '1', '--fixture', textFix, '--out', textOut]);
-    assert.equal(textRun.exit, 0, `pure-text run failed: ${textRun.stderr}`);
-    const textRes = JSON.parse(fs.readFileSync(path.join(textOut, 'results.json'), 'utf8'));
-    const rText = textRes.results[0];
-    assert.equal(rText.answered, true);
-    assert.equal(rText.views, 0);
-    assert.equal(rText.svg.rendered, 0);
-    assert.equal(rText.svg.primitives, 0);
-    assert.equal(rText.visual.ok, false);
-    assert.ok(rText.visual.failedGates.includes('view_required'));
-    assert.ok(rText.score <= 15, `pure text score should be <= 15, got ${rText.score}`);
-
-    // 2. 空 SVG 回答
-    const emptyFix = path.join(tmp, 'empty-svg.txt');
-    const emptyOut = path.join(tmp, 'out-empty');
-    fs.writeFileSync(emptyFix, [
-      '{"t":"text","md":"看下面的空图。"}',
-      '{"t":"view","kind":"draw","title":"空画布","alt":"空图","svg":"<svg viewBox=\\"0 0 720 200\\"></svg>"}',
-    ].join('\n') + '\n');
-    const emptyRun = await runVisualEval(['--dry-run', '--limit', '1', '--fixture', emptyFix, '--out', emptyOut]);
-    assert.equal(emptyRun.exit, 0, `empty-svg run failed: ${emptyRun.stderr}`);
-    const emptyRes = JSON.parse(fs.readFileSync(path.join(emptyOut, 'results.json'), 'utf8'));
-    const rEmpty = emptyRes.results[0];
-    assert.equal(rEmpty.answered, true);
-    assert.equal(rEmpty.svg.primitives, 0);
-    assert.equal(rEmpty.layout.primitives, 0);
-    assert.ok(rEmpty.score <= 50, `empty SVG score should be <= 50 (SVG=0, layout=0), got ${rEmpty.score}`);
-
-    // 3. 文字墙卡片 SVG 回答
-    const wallFix = path.join(tmp, 'text-wall.txt');
-    const wallOut = path.join(tmp, 'out-wall');
-    fs.writeFileSync(wallFix, makeTextWallBlocks().map((b) => JSON.stringify(b)).join('\n') + '\n');
-    const wallRun = await runVisualEval(['--dry-run', '--limit', '1', '--fixture', wallFix, '--out', wallOut]);
-    assert.equal(wallRun.exit, 0, `text-wall run failed: ${wallRun.stderr}`);
-    const wallRes = JSON.parse(fs.readFileSync(path.join(wallOut, 'results.json'), 'utf8'));
-    const rWall = wallRes.results[0];
-    assert.equal(rWall.answered, true);
-    assert.equal(rWall.visual.ok, false);
-    assert.ok(rWall.visual.failedGates.includes('svg_text_density'));
-    assert.ok(rWall.score < 100, `text-wall SVG score should be < 100, got ${rWall.score}`);
-    const wallMd = fs.readFileSync(path.join(wallOut, 'summary.md'), 'utf8');
-    assert.match(wallMd, /svg_text_density/);
-
-    // 4. 含对数刻度图（渲染 <p class="hint">对数刻度：每长一截是十倍。</p>）的正常回答不应误扣分或触发 dry-run 失败
-    const logFix = path.join(tmp, 'log-scale.txt');
-    const logOut = path.join(tmp, 'out-log');
-    const sample = fs.readFileSync(path.join(REPO, 'eval', 'fixtures', 'answer-sample.txt'), 'utf8').trim();
-    const logScaleBlock = JSON.stringify({
-      t: 'view',
-      kind: 'scale',
-      title: '延迟量级对比',
-      alt: '对数刻度柱状对比图',
-      log: true,
-      unit: 'ms',
-      items: [
-        { name: '内存读取', value: 0.0001, label: '0.1 μs' },
-        { name: '本机回环', value: 0.1, label: '0.1 ms' },
-        { name: '跨洋往返', value: 150, label: '150 ms' },
-      ],
-    });
-    fs.writeFileSync(logFix, `${sample}\n${logScaleBlock}\n`);
-    const logRun = await runVisualEval(['--dry-run', '--limit', '1', '--fixture', logFix, '--out', logOut]);
-    assert.equal(logRun.exit, 0, `log-scale run failed: ${logRun.stderr}`);
-    const logRes = JSON.parse(fs.readFileSync(path.join(logOut, 'results.json'), 'utf8'));
-    const rLog = logRes.results[0];
-    assert.equal(rLog.answered, true);
-    assert.ok(rLog.layout.figs.some((f) => f.kind === 'scale'), 'expected a rendered scale figure');
-    assert.equal(rLog.layout.fallbackHints, 0, `log-scale .hint should not be counted as fallbackHints`);
-    assert.equal(rLog.score, 100, `log-scale diagram should not lose points, got ${rLog.score}`);
-    assert.deepEqual(checkDryRunGate([rLog], logRes.baseline), []);
-
-    // 5. 合规纯 HTML flow 视图在零排版问题时拿高分（90/100）且不因无 SVG 触发 dry-run 门禁失败
-    const flowFix = path.join(tmp, 'pure-flow.txt');
-    const flowOut = path.join(tmp, 'out-flow');
-    fs.writeFileSync(flowFix, [
-      JSON.stringify({ t: 'text', md: '三次握手分为三步，下面用时序流程图展示双方交互。' }),
-      JSON.stringify({
-        t: 'view',
-        kind: 'flow',
-        title: 'TCP 三次握手流程',
-        alt: '客户端与服务器之间的三次握手步骤',
-        actors: [
-          { id: 'c', name: '客户端' },
-          { id: 's', name: '服务器' },
-        ],
-        steps: [
-          { from: 'c', to: 's', title: '发送 SYN', body: '客户端发起连接请求' },
-          { from: 's', to: 'c', title: '回复 SYN+ACK', body: '服务器确认并同步序号' },
-          { from: 'c', to: 's', title: '发送 ACK', body: '客户端确认，连接建立' },
-        ],
-      }),
-    ].join('\n') + '\n');
-    const flowRun = await runVisualEval(['--dry-run', '--limit', '1', '--fixture', flowFix, '--out', flowOut]);
-    assert.equal(flowRun.exit, 0, `pure-flow run failed: ${flowRun.stderr}`);
-    const flowRes = JSON.parse(fs.readFileSync(path.join(flowOut, 'results.json'), 'utf8'));
-    const rFlow = flowRes.results[0];
-    assert.equal(rFlow.answered, true);
-    assert.equal(rFlow.views, 1);
-    assert.equal(rFlow.layout.figs.length, 1);
-    assert.equal(rFlow.layout.figs[0].kind, 'flow');
-    assert.equal(rFlow.layout.figs[0].hasDomContent, true);
-    assert.ok(rFlow.layout.figs[0].height > 0, `expected positive height for flow figure, got ${rFlow.layout.figs[0].height}`);
-    assert.equal(rFlow.layout.emptyHtmlFigs, 0);
-    assert.equal(rFlow.layout.fallbackHints, 0);
-    assert.equal(rFlow.score, 90, `pure HTML flow view should score 90/100, got ${rFlow.score}`);
-    assert.deepEqual(checkDryRunGate([rFlow], flowRes.baseline), []);
-
-    // 6. 正常多图样例 + 末尾空白 draw 视图：第 3 张图被识别为空白图且渲染 .view-fallback，扣分并触发门禁失败
-    const mixedFix = path.join(tmp, 'mixed-blank-draw.txt');
-    const mixedOut = path.join(tmp, 'out-mixed');
-    const blankDrawBlock = JSON.stringify({
-      t: 'view',
-      kind: 'draw',
-      title: '空白尾图',
-      alt: '空白的画布',
-      svg: '<svg viewBox="0 0 720 200"></svg>',
-    });
-    fs.writeFileSync(mixedFix, `${sample}\n${blankDrawBlock}\n`);
-    const mixedRun = await runVisualEval(['--dry-run', '--limit', '1', '--fixture', mixedFix, '--out', mixedOut]);
-    assert.equal(mixedRun.exit, 0, `mixed-blank-draw run failed: ${mixedRun.stderr}`);
-    const mixedRes = JSON.parse(fs.readFileSync(path.join(mixedOut, 'results.json'), 'utf8'));
-    const rMixed = mixedRes.results[0];
-    assert.equal(rMixed.answered, true);
-    assert.equal(rMixed.views, 3);
-    assert.equal(rMixed.layout.figs.length, 3);
-    assert.equal(rMixed.layout.figs[2].kind, 'draw');
-    assert.equal(rMixed.layout.figs[2].primitives, 0);
-    assert.equal(rMixed.layout.figs[2].fallbackHints, 1);
-    assert.equal(rMixed.layout.blankSvgFigs, 1);
-    assert.ok(rMixed.score < 95, `multi-figure answer with trailing blank draw should score well below 100, got ${rMixed.score}`);
-    const mixedFailures = checkDryRunGate([rMixed], mixedRes.baseline);
-    assert.equal(mixedFailures.length, 1);
-    assert.match(mixedFailures[0], /存在空白 SVG 图块\(1\)/);
-    assert.match(mixedFailures[0], /存在渲染回退提示\(1\)/);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
 test('score(), checkDryRunGate() & summaryMd(): mathFallbacks, katexErrors, leakedMathTokens, and darkContrastViolations deduct score and block gate', () => {
   // 1. 公式图块降级（.math-fallback，且 hasDomContent=false）
   const rMathFig = makeHealthyResult({
@@ -1273,8 +1091,8 @@ test('check.mjs integration: detects runtime .math-fallback and dark-mode low-co
           t: 'view',
           kind: 'draw',
           title: '暗色低对比度图',
-          alt: '硬编码暗色文字直接画在画布上',
-          svg: '<svg viewBox="0 0 400 120"><rect x="10" y="10" width="380" height="100" fill="none" stroke="var(--rule)"/><text x="200" y="66" text-anchor="middle" font-size="15" style="fill:#262d38">暗色不可读标签</text></svg>',
+          alt: '文字太透明，页面兜底也救不回来',
+          svg: '<svg viewBox="0 0 400 120"><rect x="10" y="10" width="380" height="100" fill="none" stroke="var(--rule)"/><text x="200" y="66" text-anchor="middle" font-size="15" opacity="0.25" style="fill:var(--ink)">暗色不可读标签</text></svg>',
         },
       ],
     }));

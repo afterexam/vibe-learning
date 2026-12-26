@@ -173,7 +173,7 @@ test('template.html: all 18 [data-tag] cards with --ink-3 pass >= 4.5:1 in light
   const tags = [...tmpl.matchAll(/\[data-tag="([a-z]+)"\]\s*\{\s*--tc:\s*(#[0-9a-fA-F]{6});\s*--te:\s*(#[0-9a-fA-F]{6});\s*\}/g)];
   assert.equal(tags.length, 18, `Expected 18 [data-tag] definitions, found ${tags.length}`);
 
-  const darkMixMatch = tmpl.match(/@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*\[data-tag\]\s*\{\s*--tc:\s*color-mix\(in srgb,\s*var\(--te\)\s*(\d+)%,\s*var\(--sheet\)\);\s*\}\s*\}/);
+  const darkMixMatch = tmpl.match(/@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*:root:not\(\[data-theme=\"light\"\]\) \[data-tag\]\s*\{\s*--tc:\s*color-mix\(in srgb,\s*var\(--te\)\s*(\d+)%,\s*var\(--sheet\)\);\s*\}\s*\}/);
   assert.ok(darkMixMatch, 'Expected dark mode [data-tag] color-mix rule in template.html');
   const mixRatio = Number(darkMixMatch[1]) / 100;
 
@@ -595,10 +595,6 @@ test('interactive hover & active borders across vl-a11y.css, template.html, and 
   const home = fs.readFileSync(path.join(HERE, 'home.html'), 'utf8');
 
   // Verify active border rules use var(--border-interactive-active)
-  const motionOnMatch = a11yCss.match(/\.vl-motion-btn\[aria-pressed="true"\],\s*\.vl-motion-btn\.on\s*\{([^}]*)\}/);
-  assert.ok(motionOnMatch, 'Expected .vl-motion-btn[aria-pressed="true"], .vl-motion-btn.on rule in vendor/vl-a11y.css');
-  assert.match(motionOnMatch[1], /border-color:\s*var\(--border-interactive-active,\s*#3B51CC\)\s*;/);
-
   for (const sel of ['.ico.on', '.btn.on']) {
     const body = getCssRuleBody(tmpl, sel);
     assert.match(body, /border-color:\s*var\(--border-interactive-active\)\s*;/, `template.html ${sel} must use var(--border-interactive-active)`);
@@ -631,7 +627,7 @@ test('interactive hover & active borders across vl-a11y.css, template.html, and 
   // Self-check: ensure the static scanner reliably catches a reverted color-mix(..., var(--rule)) rule
   const sampleRegression = '.proj:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--rule)); }';
   assert.equal(findLowContrastInteractiveMixBorders(sampleRegression, false).length, 1);
-  const sampleFallbackRegression = '.vl-motion-btn.on { border-color: color-mix(in srgb, var(--accent, #2E44C6) 50%, var(--rule, #D5DCE4)); }';
+  const sampleFallbackRegression = '.btn.on { border-color: color-mix(in srgb, var(--accent, #2E44C6) 50%, var(--rule, #D5DCE4)); }';
   assert.equal(findLowContrastInteractiveMixBorders(sampleFallbackRegression, false).length, 1);
 });
 

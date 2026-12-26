@@ -32,20 +32,11 @@ import {
 } from '../visual-validator.mjs';
 import { checkTopic, renderTopic } from '../render.mjs';
 import { checkAnswer } from '../serve.mjs';
-import { MEASURE, score, checkDryRunGate, runCheck, findChrome } from '../eval/visual-eval.mjs';
+import { MEASURE, score, checkDryRunGate, findChrome } from '../eval/visual-eval.mjs';
+import { runCheckOnSvg, VALID_SVG } from '../eval/harness.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVE = path.join(REPO, 'serve.mjs');
-const CHECK = path.join(REPO, 'check.mjs');
-
-const VALID_SVG =
-  '<svg viewBox="0 0 720 220">' +
-  '<rect x="30" y="60" width="220" height="80" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
-  '<text x="140" y="106" text-anchor="middle" font-size="16">浏览器</text>' +
-  '<line x1="250" y1="100" x2="460" y2="100" style="stroke:var(--accent);stroke-width:2"/>' +
-  '<rect x="460" y="60" width="220" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/>' +
-  '<text x="570" y="106" text-anchor="middle" font-size="16">服务器</text>' +
-  '</svg>';
 
 const VALID_ANSWER = [
   JSON.stringify({ t: 'text', md: '浏览器把请求发给服务器。' }),
@@ -581,8 +572,8 @@ test('Gate 8 calibration: a CJK paragraph dumped into one data-say page fails on
   const svg =
     "<svg viewBox='0 0 600 320'>" +
     "<defs><marker id='m' viewBox='0 0 10 10' refX='8' refY='5' markerWidth='6' markerHeight='6' orient='auto'><path d='M0 1L8 5L0 9z'/></marker></defs>" +
-    "<rect x='20' y='20' width='120' height='50' rx='8'/><text x='80' y='50' text-anchor='middle'>客户端</text>" +
-    "<rect x='440' y='20' width='120' height='50' rx='8'/><text x='500' y='50' text-anchor='middle'>服务器</text>" +
+    "<rect x='20' y='20' width='120' height='50' rx='8' style='fill:var(--paper);stroke:var(--rule)'/><text x='80' y='50' text-anchor='middle'>客户端</text>" +
+    "<rect x='440' y='20' width='120' height='50' rx='8' style='fill:var(--paper);stroke:var(--rule)'/><text x='500' y='50' text-anchor='middle'>服务器</text>" +
     "<line x1='140' y1='45' x2='436' y2='45' marker-end='url(#m)'/>" +
     "<g data-say='1'><text x='20' y='110'>客户端发 SYN，请求建立连接。</text></g>" +
     "<g data-step='2'><line x1='440' y1='60' x2='144' y2='60' marker-end='url(#m)'/></g>" +
@@ -975,16 +966,16 @@ test('validateSvgMarkup skips highlight contrast check for semi-transparent shap
     '<text x="230" y="85" text-anchor="middle" style="fill:var(--ink)">乙</text>' +
     '<g opacity="0.3">' +
     '<rect x="310" y="40" width="100" height="80" style="fill:var(--marker)"/>' +
-    '<text x="360" y="85" text-anchor="middle" style="fill:var(--ink)">丙</text>' +
     '</g>' +
+    '<text x="360" y="85" text-anchor="middle" style="fill:var(--ink)">丙</text>' +
     '<g style="opacity:0.7"><g fill-opacity="0.6">' +
     '<ellipse cx="480" cy="80" rx="50" ry="30" style="fill:var(--accent)"/>' +
-    '<text x="480" y="85" text-anchor="middle" style="fill:var(--ink)">丁</text>' +
     '</g></g>' +
+    '<text x="480" y="85" text-anchor="middle" style="fill:var(--ink)">丁</text>' +
     '<g opacity="0.2">' +
     '<circle cx="100" cy="180" r="35" opacity="1" style="fill:var(--marker)"/>' +
-    '<text x="100" y="185" text-anchor="middle" style="fill:var(--ink)">戊</text>' +
     '</g>' +
+    '<text x="100" y="185" text-anchor="middle" style="fill:var(--ink)">戊</text>' +
     '<polygon points="240,145 290,180 240,215 190,180" style="fill:var(--marker);fill-opacity:40%"/>' +
     '<text x="240" y="185" text-anchor="middle" style="fill:var(--ink)">己</text>' +
     '</svg>';
@@ -2432,207 +2423,6 @@ test('customSubmit enforces narrow-card gates when qa.card is true', async (t) =
 // 3. Headless Chrome browser SVG geometry tests via check.mjs
 // ============================================================================
 
-function runCheckOnSvg(svgMarkup, { skipAutofit = false } = {}) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-check-svg-'));
-  const dir = path.join(tmp, 'svg-test');
-  fs.mkdirSync(path.join(dir, 'data', 'qa'), { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, 'topic.json'),
-    JSON.stringify({ slug: 'svg-test', title: 'SVG 检查测试', learner: '初学者', scope: '测试', brief: '底稿', starters: ['问'] }),
-  );
-  fs.writeFileSync(
-    path.join(dir, 'data', 'qa', 'qa-svg.json'),
-    JSON.stringify({
-      id: 'qa-svg',
-      q: 'SVG 几何检查样例',
-      at: '2026-01-01T00:00:00Z',
-      blocks: [
-        { t: 'text', md: '检查 SVG 边界和文字重叠。' },
-        { t: 'view', kind: 'draw', title: '几何样例', alt: '几何样例', svg: svgMarkup },
-      ],
-    }),
-  );
-  const env = skipAutofit
-    ? { ...process.env, VL_CHECK_SKIP_SVG_AUTOFIT: '1' }
-    : { ...process.env, VL_CHECK_SKIP_SVG_AUTOFIT: '' };
-  try {
-    const out = execFileSync(process.execPath, [CHECK, dir], { encoding: 'utf8', timeout: 120000, env });
-    return { exitCode: 0, stdout: out };
-  } catch (e) {
-    return { exitCode: e.status ?? 1, stdout: String(e.stdout || ''), stderr: String(e.stderr || '') };
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-}
-
-// 页面画图时会自动扩开 viewBox（fitSvgViewBox）、把同页重叠的字往下挪（resolveTextCollisions），
-// 所以浏览器里不该再看到这两类问题；同时通过仅用于测试的 VL_CHECK_SKIP_SVG_AUTOFIT 开关验证 check.mjs 检出能力。
-test('rendered page auto-fits <text> clipped by viewBox (no clip error after render)', () => {
-  const clippedSvg =
-    '<svg viewBox="0 0 300 120">' +
-    '<rect x="10" y="20" width="280" height="80" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
-    '<text x="275" y="66" font-size="18">这段文字明显超出了右侧 viewBox 边界</text>' +
-    '</svg>';
-  const res = runCheckOnSvg(clippedSvg);
-  assert.equal(res.exitCode, 0, `Expected exitCode 0 after auto-fit:\n${res.stdout}`);
-  assert.ok(!res.stdout.includes('SVG 文字超出 viewBox'), `viewBox was not auto-fitted:\n${res.stdout}`);
-  assert.ok(!res.stdout.includes('SVG 文字超出图框'), `Clipped text still overflows the figure:\n${res.stdout}`);
-  assert.ok(res.stdout.includes('宽屏（1500×900）：没问题'), `Expected wide viewport to pass:\n${res.stdout}`);
-  assert.ok(res.stdout.includes('手机（390×844）：没问题'), `Expected mobile viewport to pass:\n${res.stdout}`);
-});
-
-test('rendered page nudges overlapping sibling <text> apart (no overlap error after render)', () => {
-  const overlappingSvg =
-    '<svg viewBox="0 0 400 140">' +
-    '<rect x="20" y="20" width="360" height="100" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
-    '<text x="120" y="70" font-size="18">第一段重叠标签</text>' +
-    '<text x="125" y="72" font-size="18">第二段重叠标签</text>' +
-    '</svg>';
-  const res = runCheckOnSvg(overlappingSvg);
-  assert.equal(res.exitCode, 0, `Expected exitCode 0 after collision nudging:\n${res.stdout}`);
-  assert.ok(!res.stdout.includes('SVG 文字重叠'), `Overlapping text was not separated:\n${res.stdout}`);
-  assert.ok(res.stdout.includes('宽屏（1500×900）：没问题'), `Expected wide viewport to pass:\n${res.stdout}`);
-  assert.ok(res.stdout.includes('手机（390×844）：没问题'), `Expected mobile viewport to pass:\n${res.stdout}`);
-});
-
-test('rendered page nudges overlapping <text> inside transformed <g> containers without overlap or abnormal viewBox expansion', () => {
-  const transformedSvg =
-    '<svg viewBox="0 0 820 280">' +
-    '<rect x="10" y="10" width="800" height="260" rx="8" style="fill:var(--sheet);stroke:var(--ink-3)"/>' +
-    // 1. rotate(-90 ...)
-    '<g transform="rotate(-90 120 120)">' +
-    '<text id="t-rot-a" x="90" y="110" font-size="14">旋转重叠甲</text>' +
-    '<text id="t-rot-b" x="94" y="112" font-size="14">旋转重叠乙</text>' +
-    '</g>' +
-    // 2. vertical flip scale(1, -1)
-    '<g transform="translate(0, 240) scale(1, -1)">' +
-    '<text id="t-flip-a" x="210" y="120" font-size="14">翻转重叠甲</text>' +
-    '<text id="t-flip-b" x="214" y="122" font-size="14">翻转重叠乙</text>' +
-    '</g>' +
-    // 3. scale(0.5)
-    '<g transform="scale(0.5)">' +
-    '<text id="t-half-a" x="720" y="240" font-size="28">缩小重叠甲</text>' +
-    '<text id="t-half-b" x="728" y="244" font-size="28">缩小重叠乙</text>' +
-    '</g>' +
-    // 4. scale(2) positioned near bottom so 2x overshoot would expand viewBox
-    '<g transform="scale(2)">' +
-    '<text id="t-dbl-a" x="260" y="110" font-size="7">放大重叠甲</text>' +
-    '<text id="t-dbl-b" x="262" y="111" font-size="7">放大重叠乙</text>' +
-    '</g>' +
-    // 5. element with its own transform inside transformed <g>
-    '<g transform="scale(2)">' +
-    '<text id="t-self-a" x="340" y="70" font-size="7">自带变换甲</text>' +
-    '<text id="t-self-b" x="338" y="69" font-size="7" transform="translate(4, 2)">自带变换乙</text>' +
-    '</g>' +
-    // 6. singular matrix container should never throw or emit NaN
-    '<g transform="scale(0)">' +
-    '<text id="t-zero-a" x="10" y="10" font-size="14">奇异甲</text>' +
-    '<text id="t-zero-b" x="10" y="10" font-size="14">奇异乙</text>' +
-    '</g>' +
-    '</svg>';
-
-  const res = runCheckOnSvg(transformedSvg);
-  assert.equal(res.exitCode, 0, `Expected exitCode 0 for transformed <g> collision nudging:\n${res.stdout}`);
-  assert.ok(!res.stdout.includes('SVG 文字重叠'), `Overlapping text inside transformed <g> was not separated:\n${res.stdout}`);
-  assert.ok(res.stdout.includes('宽屏（1500×900）：没问题'), `Expected wide viewport to pass:\n${res.stdout}`);
-  assert.ok(res.stdout.includes('中等窗口（1143×1000）：没问题'), `Expected medium viewport to pass:\n${res.stdout}`);
-  assert.ok(res.stdout.includes('大屏（2048×1100）：没问题'), `Expected large viewport to pass:\n${res.stdout}`);
-  assert.ok(res.stdout.includes('手机（390×844）：没问题'), `Expected mobile viewport to pass:\n${res.stdout}`);
-
-  // Also inspect rendered SVG geometry directly in headless Chrome to verify viewBox did not abnormally expand
-  // and self-transform was preserved without NaN.
-  const chrome = findChrome(process.env);
-  assert.ok(chrome, 'Chrome binary is required for SVG geometry inspection');
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-ctm-nudge-'));
-  const dir = path.join(tmp, 'ctm-test');
-  try {
-    fs.mkdirSync(path.join(dir, 'data', 'qa'), { recursive: true });
-    fs.writeFileSync(
-      path.join(dir, 'topic.json'),
-      JSON.stringify({ slug: 'ctm-test', title: 'CTM 避让检查', learner: '初学者', scope: '测试', brief: '底稿', starters: ['问'] }),
-    );
-    const qa = {
-      id: 'qa-ctm',
-      q: '变换容器避让检查',
-      at: '2026-01-01T00:00:00Z',
-      blocks: [
-        { t: 'text', md: '检查变换容器内的文字避让。' },
-        { t: 'view', kind: 'draw', title: '变换容器避让', alt: '变换容器避让', svg: transformedSvg },
-      ],
-    };
-    fs.writeFileSync(path.join(dir, 'data', 'qa', 'qa-ctm.json'), JSON.stringify(qa));
-    const pageHtml = renderTopic(dir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(REPO, 'vendor')).href + '/');
-    const dataScript = `<script>window.__VL_DATA = ${JSON.stringify({ qa: [qa] }).replace(/</g, '\\u003c')};</script>`;
-    const inspectScript = `<script>setTimeout(() => {
-      const svg = document.querySelector('.dw > svg');
-      const byText = (txt) => [...svg.querySelectorAll('text')].find((el) => el.textContent.trim() === txt);
-      const out = {
-        viewBox: svg ? svg.getAttribute('viewBox') : null,
-        rotATransform: byText('旋转重叠甲')?.getAttribute('transform') || '',
-        rotBTransform: byText('旋转重叠乙')?.getAttribute('transform') || '',
-        flipATransform: byText('翻转重叠甲')?.getAttribute('transform') || '',
-        flipBTransform: byText('翻转重叠乙')?.getAttribute('transform') || '',
-        selfBTransform: byText('自带变换乙')?.getAttribute('transform') || '',
-        anyNaN: [...svg.querySelectorAll('text')].some((el) => /NaN|Infinity/i.test(el.getAttribute('transform') || '')),
-      };
-      const pre = document.createElement('pre');
-      pre.id = 'vl-ctm-out';
-      pre.textContent = JSON.stringify(out);
-      document.body.appendChild(pre);
-    }, 1500);</script>`;
-    const htmlFile = path.join(tmp, 'index.html');
-    fs.writeFileSync(
-      htmlFile,
-      pageHtml.replace('<div class="app"', dataScript + '\n<div class="app"').replace(/<\/html>\s*$/, inspectScript + '\n</html>\n'),
-    );
-    const dom = execFileSync(
-      chrome,
-      ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--window-size=1500,950', '--virtual-time-budget=6000', '--dump-dom', 'file://' + htmlFile],
-      { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], timeout: 60000 },
-    );
-    const m = dom.match(/<pre id="vl-ctm-out">([\s\S]*?)<\/pre>/);
-    assert.ok(m, 'Expected CTM inspection output in DOM');
-    const info = JSON.parse(m[1].replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
-    assert.equal(info.viewBox, '0 0 820 280', `Expected viewBox not to expand abnormally, got ${info.viewBox}`);
-    assert.equal(info.anyNaN, false, 'Expected no NaN/Infinity in any text transform');
-    const rotNudge = info.rotATransform || info.rotBTransform;
-    assert.match(rotNudge, /^translate\(-\d+(?:\.\d+)?,0\)$/, `Expected rotated text to nudge along negative local X, got ${JSON.stringify(info)}`);
-    const flipNudge = info.flipATransform || info.flipBTransform;
-    assert.match(flipNudge, /^translate\(0,-\d+(?:\.\d+)?\)$/, `Expected flipped text to nudge along negative local Y, got ${JSON.stringify(info)}`);
-    assert.match(info.selfBTransform, /^translate\(0,\d+(?:\.\d+)?\)\s+translate\(4,\s*2\)$/, `Expected self-transform to be preserved, got ${info.selfBTransform}`);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test('check.mjs detects clipped <text> outside viewBox with exit code 1 when autofit is disabled', () => {
-  const clippedSvg =
-    '<svg viewBox="0 0 300 120">' +
-    '<rect x="10" y="20" width="280" height="80" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
-    '<text x="275" y="66" font-size="18">这段文字明显超出了右侧 viewBox 边界</text>' +
-    '</svg>';
-  const res = runCheckOnSvg(clippedSvg, { skipAutofit: true });
-  assert.equal(res.exitCode, 1, `Expected exitCode 1 for clipped text:\n${res.stdout}`);
-  assert.ok(res.stdout.includes('SVG 文字超出 viewBox'), `Expected viewBox clip error in output:\n${res.stdout}`);
-  assert.ok(res.stdout.includes('这段文字明显超出了右侧 viewBox 边界'), `Expected clipped text label in output:\n${res.stdout}`);
-});
-
-test('check.mjs detects overlapping sibling <text> boxes with exit code 1 when autofit is disabled', () => {
-  const overlappingSvg =
-    '<svg viewBox="0 0 400 140">' +
-    '<rect x="20" y="20" width="360" height="100" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
-    '<text x="120" y="70" font-size="18">第一段重叠标签</text>' +
-    '<text x="125" y="72" font-size="18">第二段重叠标签</text>' +
-    '</svg>';
-  const res = runCheckOnSvg(overlappingSvg, { skipAutofit: true });
-  assert.equal(res.exitCode, 1, `Expected exitCode 1 for overlapping text:\n${res.stdout}`);
-  assert.ok(res.stdout.includes('SVG 文字重叠'), `Expected overlap error in output:\n${res.stdout}`);
-  assert.ok(
-    res.stdout.includes('第一段重叠标签') && res.stdout.includes('第二段重叠标签'),
-    `Expected overlapping text labels in output:\n${res.stdout}`,
-  );
-});
-
 test('check.mjs reports zero SVG geometry errors on valid SVG fixture', () => {
   const res = runCheckOnSvg(VALID_SVG);
   assert.equal(res.exitCode, 0, `Expected exitCode 0 on valid SVG fixture:\n${res.stdout}`);
@@ -2750,45 +2540,6 @@ test('eval/visual-eval.mjs MEASURE detects desktop .dw overflow as tooWide and t
     const gateFailures = checkDryRunGate([evalResult], { failed: false, issues: [] });
     assert.equal(gateFailures.length, 1);
     assert.match(gateFailures[0], /图超宽\(1\)/);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test('VL_CHECK_SKIP_SVG_AUTOFIT=1 passes on valid SVG and runCheck(skipSvgAutofit: true) catches raw viewBox clip', async () => {
-  const validRes = runCheckOnSvg(VALID_SVG, { skipAutofit: true });
-  assert.equal(validRes.exitCode, 0, `Expected exitCode 0 on valid SVG with VL_CHECK_SKIP_SVG_AUTOFIT=1:\n${validRes.stdout}`);
-
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-runcheck-raw-'));
-  const dir = path.join(tmp, 'raw-clip');
-  try {
-    fs.mkdirSync(path.join(dir, 'data', 'qa'), { recursive: true });
-    fs.writeFileSync(
-      path.join(dir, 'topic.json'),
-      JSON.stringify({ slug: 'raw-clip', title: '原始越界检查', learner: '初学者', scope: '测试', brief: '底稿', starters: ['问'] }),
-    );
-    fs.writeFileSync(
-      path.join(dir, 'data', 'qa', 'qa-clip.json'),
-      JSON.stringify({
-        id: 'qa-clip',
-        q: '原始越界测试',
-        at: '2026-01-01T00:00:00Z',
-        blocks: [
-          { t: 'text', md: '测试原始越界。' },
-          {
-            t: 'view',
-            kind: 'draw',
-            title: '原始越界图',
-            alt: '原始越界图',
-            svg: '<svg viewBox="0 0 300 120"><rect x="10" y="20" width="280" height="80" rx="8" style="fill:var(--accent-soft);stroke:var(--accent)"/><text x="275" y="66" font-size="18">这段文字明显超出了右侧 viewBox 边界</text></svg>',
-          },
-        ],
-      }),
-    );
-    const checkRes = await runCheck(dir, { skipSvgAutofit: true });
-    assert.equal(checkRes.failed, false);
-    assert.equal(checkRes.exit, 1);
-    assert.ok(checkRes.issues.some((i) => i.includes('SVG 文字超出 viewBox')), `Expected raw viewBox clip issue:\n${checkRes.issues.join('\n')}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
