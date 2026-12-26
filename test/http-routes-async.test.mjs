@@ -5,10 +5,11 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVE = path.join(REPO, 'serve.mjs');
+const { writeJsonAsync } = await import(pathToFileURL(SERVE).href);
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -290,4 +291,127 @@ test('async GET /:slug/api/topic, media attachment, video Range, captions, and f
   const fileHuge = await fetch(`${h.base}/${slug}/api/file?name=huge.txt`);
   assert.equal(fileHuge.status, 413);
   assert.deepEqual(await fileHuge.json(), { error: 'too_large' });
+});
+
+test('concurrent POST /api/profile (level/drop/text/del/restore) does not lose updates', async (t) => {
+  const h = await startServer(t);
+  const slug = 'concurrent-profile';
+  const points = [
+    { id: 'p1', name: '知识点1', level: '讲过', qa: ['q1'], at: '2026-01-01T00:00:00.000Z' },
+    { id: 'p2', name: '知识点2', level: '讲过', qa: ['q1'], at: '2026-01-01T00:00:00.000Z' },
+    { id: 'p3', name: '知识点3', level: '讲过', qa: ['q1'], at: '2026-01-01T00:00:00.000Z' },
+    { id: 'p4', name: '知识点4', level: '讲过', qa: ['q1'], at: '2026-01-01T00:00:00.000Z' },
+  ];
+  const dir = seedTopic(h.vlHome, slug, {
+    dream: { at: '2026-01-01T00:00:00.000Z', digest: { subject: '数学', text: '小结' }, points },
+  });
+  const profileAt = '2026-01-02T00:00:00.000Z';
+  fs.writeFileSync(
+    path.join(h.vlHome, 'learner-profile.json'),
+    JSON.stringify({
+      v: 2,
+      at: profileAt,
+      general: '旧习惯',
+      subjects: { 数学: '旧数学', 物理: '旧物理', 化学: '旧化学', 生物: '旧生物' },
+      prev: { general: '更旧习惯', subjects: { 物理: '更旧物理', 生物: '更旧生物' } },
+    }),
+    'utf8',
+  );
+
+  const postProfile = (body) =>
+    fetch(`${h.base}/api/profile`, {
+      method: 'POST',
+      headers: h.jsonHeaders,
+      body: JSON.stringify(body),
+    }).then(async (r) => ({ status: r.status, body: await r.json() }));
+
+  // 30 rounds of 4 concurrent op: "level" on the same topic.json
+  for (let round = 0; round < 30; round++) {
+    const targetLevel = round % 2 === 0 ? '已掌握' : '大概懂';
+    const results = await Promise.all(
+      points.map((pt) => postProfile({ op: 'level', slug, id: pt.id, level: targetLevel })),
+    );
+    for (const r of results) assert.equal(r.status, 200);
+    const saved = JSON.parse(fs.readFileSync(path.join(dir, 'topic.json'), 'utf8'));
+    for (const pt of points) {
+      const got = saved.dream.points.find((x) => x.id === pt.id);
+      assert.equal(got?.level, targetLevel, `round ${round}: point ${pt.id} lost level update`);
+    }
+  }
+
+  // Concurrent op: "drop" + op: "level" on different points in the same topic.json
+  const mixResults = await Promise.all([
+    postProfile({ op: 'drop', slug, id: 'p1' }),
+    postProfile({ op: 'level', slug, id: 'p2', level: '讲过' }),
+    postProfile({ op: 'drop', slug, id: 'p3' }),
+    postProfile({ op: 'level', slug, id: 'p4', level: '已掌握' }),
+  ]);
+  for (const r of mixResults) assert.equal(r.status, 200);
+  const afterMix = JSON.parse(fs.readFileSync(path.join(dir, 'topic.json'), 'utf8'));
+  assert.ok(afterMix.dream.points.find((x) => x.id === 'p1')?.gone);
+  assert.equal(afterMix.dream.points.find((x) => x.id === 'p2')?.level, '讲过');
+  assert.ok(afterMix.dream.points.find((x) => x.id === 'p3')?.gone);
+  assert.equal(afterMix.dream.points.find((x) => x.id === 'p4')?.level, '已掌握');
+
+  // Concurrent op: "text" and op: "del" on learner-edits.json and learner-profile.json
+  const textAndDelResults = await Promise.all([
+    postProfile({ op: 'text', key: 'general', text: '新学习习惯', at: profileAt }),
+    postProfile({ op: 'text', key: 'subject', name: '数学', text: '新数学画像', at: profileAt }),
+    postProfile({ op: 'text', key: 'subject', name: '化学', text: '新化学画像', at: profileAt }),
+    postProfile({ op: 'del', key: 'subject', name: '物理' }),
+    postProfile({ op: 'del', key: 'subject', name: '生物' }),
+  ]);
+  for (const r of textAndDelResults) assert.equal(r.status, 200);
+  const edits = JSON.parse(fs.readFileSync(path.join(h.vlHome, 'learner-edits.json'), 'utf8'));
+  const profile = JSON.parse(fs.readFileSync(path.join(h.vlHome, 'learner-profile.json'), 'utf8'));
+  assert.equal(edits.general?.text, '新学习习惯');
+  assert.equal(edits.subjects?.数学?.text, '新数学画像');
+  assert.equal(edits.subjects?.化学?.text, '新化学画像');
+  assert.equal(edits.subjects?.物理?.off, true);
+  assert.equal(edits.subjects?.生物?.off, true);
+  assert.equal(profile.general, '');
+  assert.equal(profile.subjects?.数学, undefined);
+  assert.equal(profile.subjects?.化学, undefined);
+  assert.equal(profile.subjects?.物理, undefined);
+  assert.equal(profile.subjects?.生物, undefined);
+  assert.equal(profile.prev?.subjects?.物理, undefined);
+  assert.equal(profile.prev?.subjects?.生物, undefined);
+
+  // Concurrent op: "restore" on both deleted subjects
+  const restoreResults = await Promise.all([
+    postProfile({ op: 'restore', key: 'subject', name: '物理' }),
+    postProfile({ op: 'restore', key: 'subject', name: '生物' }),
+  ]);
+  for (const r of restoreResults) assert.equal(r.status, 200);
+  const editsAfterRestore = JSON.parse(fs.readFileSync(path.join(h.vlHome, 'learner-edits.json'), 'utf8'));
+  assert.equal(editsAfterRestore.subjects?.物理, undefined);
+  assert.equal(editsAfterRestore.subjects?.生物, undefined);
+});
+
+test('writeJsonAsync queues writes per path in FIFO order so an earlier large write cannot overwrite a newer small write', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-write-queue-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const target = path.join(tmp, 'doc.json');
+  const bigPad = 'x'.repeat(512 * 1024);
+
+  for (let round = 0; round < 30; round++) {
+    const pLarge = writeJsonAsync(target, { round, kind: 'large', pad: bigPad });
+    const pSmall = writeJsonAsync(target, { round, kind: 'small' });
+    await Promise.all([pLarge, pSmall]);
+    const finalDoc = JSON.parse(fs.readFileSync(target, 'utf8'));
+    assert.deepEqual(finalDoc, { round, kind: 'small' }, `round ${round}: earlier large write overwrote newer small write`);
+  }
+
+  // No leftover .tmp files
+  assert.deepEqual(fs.readdirSync(tmp), ['doc.json']);
+
+  // A failed write does not poison subsequent writes on the same path
+  const blocker = path.join(tmp, 'not-a-dir');
+  fs.writeFileSync(blocker, 'block', 'utf8');
+  const blockedTarget = path.join(blocker, 'child.json');
+  await assert.rejects(() => writeJsonAsync(blockedTarget, { ok: false }));
+  fs.unlinkSync(blocker);
+  await writeJsonAsync(blockedTarget, { ok: true });
+  assert.deepEqual(JSON.parse(fs.readFileSync(blockedTarget, 'utf8')), { ok: true });
 });

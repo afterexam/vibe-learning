@@ -279,13 +279,15 @@ async function handle(req, res) {
       const f = docFile(data, p.get('path'));
       if (!f) return json(res, 400, { error: 'path' });
       const to = path.join(ROOT, '_deleted', slug + '-备注', path.relative(data, f));
-      try {
-        await fsp.mkdir(path.dirname(to), { recursive: true });
-        await fsp.rename(f, to);
-        markTopicDirtyForPath(f);
-      } catch (e) {
-        if (e?.code !== 'ENOENT') throw e;
-      }
+      await enqueuePathWrite(f, async () => {
+        try {
+          await fsp.mkdir(path.dirname(to), { recursive: true });
+          await fsp.rename(f, to);
+          markTopicDirtyForPath(f);
+        } catch (e) {
+          if (e?.code !== 'ENOENT') throw e;
+        }
+      });
       return json(res, 200, { ok: true });
     }
     case 'GET col': {
@@ -1759,8 +1761,8 @@ async function profileView() {
   };
 }
 // 删掉的画像和删项目一样不真删，挪进 _deleted/画像/
-async function keepDeleted(what) {
-  await writeJsonAsync(path.join(ROOT, '_deleted', '画像', new Date().toISOString().replace(/[:.]/g, '-') + '-' + Math.random().toString(36).slice(2, 6) + '.json'), what);
+function keepDeleted(what) {
+  writeJson(path.join(ROOT, '_deleted', '画像', new Date().toISOString().replace(/[:.]/g, '-') + '-' + Math.random().toString(36).slice(2, 6) + '.json'), what);
 }
 async function editProfile(req, res) {
   const b = await readBody(req, res, 32 << 10);
@@ -1771,27 +1773,28 @@ async function editProfile(req, res) {
   if (b.op === 'level' || b.op === 'drop') {
     if (!SLUG.test(String(b.slug ?? '')) || (b.op === 'level' && !LEVELS.includes(b.level))) return bad('point');
     const f = path.join(ROOT, b.slug, 'topic.json');
-    const topic = await readJsonAsync(f);
+    const topic = readJson(f);
     const was = livePoints(topic?.dream?.points).find((p) => p.id === b.id);
     if (!was) return bad('not_found', 404);
-    if (b.op === 'drop') await keepDeleted({ slug: b.slug, point: was });
+    if (b.op === 'drop') keepDeleted({ slug: b.slug, point: was });
     topic.dream.points = editPoint(topic.dream.points, b.id, b.op === 'drop' ? { gone: true } : { level: b.level }, at);
-    await writeJsonAsync(f, topic);
+    writeJson(f, topic);
     return json(res, 200, await profileView());
   }
   const general = b.key === 'general';
   const name = general ? '' : cut(b.name, 20);
   if (!general && (b.key !== 'subject' || !name || name === '__proto__')) return bad('key');
-  const [edits, p] = await Promise.all([readEditsAsync(), readProfileAsync()]);
-  const setEdit = async (e) => {
+  const edits = readEdits();
+  const p = readProfile();
+  const setEdit = (e) => {
     if (general) edits.general = e; else if (e) edits.subjects[name] = e; else delete edits.subjects[name];
-    await writeJsonAsync(EDITS_FILE, edits);
+    writeJson(EDITS_FILE, edits);
   };
   // 做梦写的那份里对应的一段清掉：改的时候他已经看过、并进自己写的了；删的时候就是要删掉它
-  const clearDreamed = async (prevToo) => {
+  const clearDreamed = (prevToo) => {
     if (!p) return;
     for (const x of prevToo && p.prev ? [p, p.prev] : [p]) { if (general) x.general = ''; else if (x.subjects) delete x.subjects[name]; }
-    await writeJsonAsync(PROFILE_FILE, p);
+    writeJson(PROFILE_FILE, p);
   };
   if (b.op === 'text') {
     const text = cut(b.text, Infinity);
@@ -1799,18 +1802,18 @@ async function editProfile(req, res) {
     if (text.length > TEXT_MAX[general ? 'general' : 'subject']) return bad('too_long');
     // 他打开页面以后又整理过一次：先让他看到新的，别把没看过的盖掉
     if (String(b.at ?? '') !== (p?.at || '')) return json(res, 409, { error: 'changed', view: await profileView() });
-    await setEdit({ text, at });
-    await clearDreamed(false);
+    setEdit({ text, at });
+    clearDreamed(false);
   } else if (b.op === 'del') {
     const all = composeProfile(p, edits);
     const was = general ? all.general : all.subjects.find((x) => x.name === name);
     if (!was) return bad('not_found', 404);
-    await keepDeleted({ key: b.key, ...was });
-    await setEdit({ off: true, at });
-    await clearDreamed(true);
+    keepDeleted({ key: b.key, ...was });
+    setEdit({ off: true, at });
+    clearDreamed(true);
   } else if (b.op === 'restore') {
     if (!(general ? edits.general : edits.subjects[name])?.off) return bad('not_found', 404);
-    await setEdit(null);
+    setEdit(null);
   } else return bad('op');
   return json(res, 200, await profileView());
 }
@@ -1835,18 +1838,34 @@ function writeJson(f, v) {
   fs.renameSync(tmp, f);
   markTopicDirtyForPath(f);
 }
+// 按目标文件路径串行化异步写入，避免同一文件连着写两次时先到的大请求后落盘覆盖新内容
+const PATH_WRITE_QUEUES = new Map();
+function enqueuePathWrite(f, fn) {
+  const key = path.resolve(f);
+  const prev = PATH_WRITE_QUEUES.get(key) || Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.then(() => {}, () => {});
+  PATH_WRITE_QUEUES.set(key, tail);
+  tail.finally(() => {
+    if (PATH_WRITE_QUEUES.get(key) === tail) PATH_WRITE_QUEUES.delete(key);
+  });
+  return next;
+}
 let writeJsonAsyncSeq = 0;
-async function writeJsonAsync(f, v) {
-  await fsp.mkdir(path.dirname(f), { recursive: true });
-  const tmp = `${f}.${process.pid}.${++writeJsonAsyncSeq}.tmp`;
-  try {
-    await fsp.writeFile(tmp, JSON.stringify(v, null, 2) + '\n');
-    await fsp.rename(tmp, f);
-  } catch (e) {
-    await fsp.unlink(tmp).catch(() => {});
-    throw e;
-  }
-  markTopicDirtyForPath(f);
+function writeJsonAsync(f, v) {
+  const text = JSON.stringify(v, null, 2) + '\n';
+  return enqueuePathWrite(f, async () => {
+    await fsp.mkdir(path.dirname(f), { recursive: true });
+    const tmp = `${f}.${process.pid}.${++writeJsonAsyncSeq}.tmp`;
+    try {
+      await fsp.writeFile(tmp, text);
+      await fsp.rename(tmp, f);
+    } catch (e) {
+      await fsp.unlink(tmp).catch(() => {});
+      throw e;
+    }
+    markTopicDirtyForPath(f);
+  });
 }
 
 // 按集合目录缓存已解析文档（mtimeMs + size 文件指纹），合并并发扫描，代际号防旧快照回填
@@ -4057,6 +4076,7 @@ export {
   profileForAsync,
   dreamTick,
   readProfileAsync,
+  writeJsonAsync,
   DREAM,
   DREAM_CACHE,
   DREAM_SKIP,
