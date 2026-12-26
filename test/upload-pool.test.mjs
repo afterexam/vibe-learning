@@ -621,15 +621,20 @@ test('Browser E2E: home.html and template.html upload 10 images with K=4 pool, o
     const homeResult = await cdp.evalJs(`(async () => {
       if (!window.VLUpload) throw new Error('VLUpload not loaded on home.html');
       const origFetch = window.fetch.bind(window);
-      let inFlight = 0, maxInFlight = 0, failOnce = false;
+      let inFlight = 0, maxInFlight = 0, failName = '';
+      // 按图认，不按先后认：几张图同时在压，先传的不一定是排在前面的那张
+      const isUploadOf = (name, init) => {
+        const im = [...document.querySelectorAll('#imgs .ask-img img')].find((x) => x.alt === '附图：' + name);
+        return !!im && JSON.parse(init.body).data === im.src;
+      };
       window.fetch = async (url, init) => {
         if (String(url).endsWith('/api/upload')) {
           inFlight += 1;
           if (inFlight > maxInFlight) maxInFlight = inFlight;
           try {
             await new Promise((r) => setTimeout(r, 120));
-            if (failOnce) {
-              failOnce = false;
+            if (failName && isUploadOf(failName, init)) {
+              failName = '';
               return new Response(JSON.stringify({ error: 'injected' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
             }
             return await origFetch(url, init);
@@ -678,7 +683,7 @@ test('Browser E2E: home.html and template.html upload 10 images with K=4 pool, o
       while (document.querySelector('#imgs [data-unimg]')) {
         document.querySelector('#imgs [data-unimg]').click();
       }
-      failOnce = true;
+      failName = 'mix-500.png';
       const dt2 = new DataTransfer();
       dt2.items.add(await makePngFile('mix-500.png', '#f00'));
       dt2.items.add(new File([new Uint8Array([0, 1, 2, 3])], 'mix-corrupt.png', { type: 'image/png' }));
