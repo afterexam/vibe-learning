@@ -1844,6 +1844,15 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     } catch (e) {
       const code = (e && e.code) || 'upstream_error';
       const blocks = toBlocks(parseObjects((e && e.text) || p.text), '');
+      // 手机锁屏、切后台、网络抖一下，流会断，可服务端照样接着答（页面断开后台接着答）。
+      // 先问一下服务端：这一问它收着了（还在答，或已经存好），就别把问题塞回提问框、也别报错，等它自己出现
+      const kept = !blocks.length && code !== 'cancelled' && code !== 'busy' && await serverKept(p.qid);
+      if (kept) {
+        dropP();
+        renderStream();
+        toast('连接断了一下，回答还在后台接着写，好了会自己出来。');
+        return;
+      }
       if (blocks.length && code !== 'cancelled') await settle(p, blocks, true);
       else {
         dropP();
@@ -1864,6 +1873,18 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       dropP();
       renderComposer();
     }
+  }
+  // 流断了以后：服务端是不是还收着这一问（在答，或回答已经存下了）
+  async function serverKept(qid) {
+    if (!qid) return false;
+    await new Promise((r) => setTimeout(r, 2000)); // 服务端断开 1.5 秒后才转成后台接着答
+    try {
+      const r = await fetch('api/rev', { cache: 'no-store' });
+      if (!r.ok) return false;
+      const j = await r.json();
+      const lives = Array.isArray(j.lives) ? j.lives : j.live ? [j.live] : [];
+      return lives.some((L) => L && L.id === qid) || !!(j.docs && j.docs['qa/' + qid]);
+    } catch { return false; }
   }
   async function settle(p, blocks, interrupted, dropped) {
     clearPendingPreview(p);
