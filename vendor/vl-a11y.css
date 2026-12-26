@@ -245,7 +245,7 @@ main[tabindex="-1"]:focus {
 .vl-motion-btn[aria-pressed="true"],
 .vl-motion-btn.on {
   color: var(--accent, #2E44C6);
-  border-color: color-mix(in srgb, var(--accent, #2E44C6) 50%, var(--rule, #D5DCE4));
+  border-color: var(--border-interactive-active, #3B51CC);
   background: var(--accent-soft, rgba(46, 68, 198, .08));
   font-weight: 600;
 }
