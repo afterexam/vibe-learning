@@ -209,6 +209,14 @@ test('static HTML semantics are preserved across home.html, template.html, and a
   assert.match(home, /\.mlist\s*\{[^}]*minmax\(\s*min\(\s*100%\s*,\s*460px\s*\)\s*,\s*1fr\s*\)/);
   assert.match(home, /\.model\s*\{[^}]*min-width:\s*0/);
   assert.match(home, /\.model\s+b,\s*\.model\s+span\s*\{[^}]*overflow-wrap:\s*anywhere/);
+
+  // SC 1.4.10 & SC 2.5.8 template.html breadcrumb reflow & .toc-chap target size contracts
+  const a11yCss = fs.readFileSync(path.join(HERE, 'vendor', 'vl-a11y.css'), 'utf8');
+  assert.match(tmpl, /\.crumbs\s*\{[^}]*flex:\s*1\s+1\s+180px/);
+  assert.match(tmpl, /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?\.crumbs\s*\{[^}]*flex:\s*1\s+0\s+100%/);
+  assert.match(tmpl, /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?button\.crumb\s*\{[^}]*min-width:\s*44px[^}]*min-height:\s*28px/);
+  assert.match(tmpl, /\.toc-chap\s*\{[^}]*min-height:\s*24px/);
+  assert.match(a11yCss, /\.toc-chap\s*\{[^}]*min-height:\s*24px/);
 });
 
 test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + persistence + live reduced-motion) and SC 1.4.13 tooltips (hoverable, Escape, zoom, mobile, offsets)', { skip: !CHROME }, async () => {
@@ -848,6 +856,82 @@ test('headless Chrome verifies SC 2.4.3 / SC 4.1.2 focus preservation (probe, TO
     assert.equal(tocStepRes.stepAfterDisabledPrev, 0);
     assert.deepEqual(tocStepRes.afterLastStep, { step: 1, nextAriaDisabled: 'true', prevAriaDisabled: 'false', focusInStepper: true, focusNotBody: true });
     assert.deepEqual(tocStepRes.afterFirstStep, { step: 0, prevAriaDisabled: 'true', focusInStepper: true, focusNotBody: true });
+
+    // B2. SC 2.5.8 (.toc-chap >= 24px height & non-overlapping with .toc-i at 1440x900)
+    //     and SC 1.4.10 / SC 2.5.8 narrow-viewport breadcrumb reflow (320x640, 375x812)
+    const tocGeom = await cdp.evalJs(`(() => {
+      const chap = document.querySelector('.toc .toc-chap');
+      const firstItem = chap && chap.nextElementSibling ? chap.nextElementSibling.querySelector('.toc-i') : null;
+      const cr = chap.getBoundingClientRect();
+      const ir = firstItem.getBoundingClientRect();
+      return { chapHeight: cr.height, gapToItem: ir.top - cr.bottom };
+    })()`);
+    assert.ok(tocGeom.chapHeight >= 24, `expected .toc-chap height >= 24px, got ${tocGeom.chapHeight}`);
+    assert.ok(tocGeom.gapToItem >= 0, `expected .toc-chap not to overlap .toc-i, gap=${tocGeom.gapToItem}`);
+
+    for (const vp of [
+      { width: 320, height: 640 },
+      { width: 375, height: 812 },
+    ]) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: vp.width, height: vp.height, deviceScaleFactor: 1, mobile: true });
+      await new Promise((r) => setTimeout(r, 120));
+      const crumbGeom = await cdp.evalJs(`(() => {
+        const crumbs = document.getElementById('crumbs');
+        const btn = crumbs.querySelector('button.crumb');
+        const badge = crumbs.querySelector('.mode-badge');
+        const cr = crumbs.getBoundingClientRect();
+        const br = btn.getBoundingClientRect();
+        const mr = badge.getBoundingClientRect();
+        const cs = getComputedStyle(btn);
+        const contentW = br.width - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+        return {
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          btnW: br.width,
+          btnH: br.height,
+          contentW,
+          badgeInCrumbs: mr.left >= cr.left - 1 && mr.right <= cr.right + 1 && mr.width > 0,
+          badgeInViewport: mr.right <= window.innerWidth + 1,
+        };
+      })()`);
+      assert.ok(crumbGeom.scrollWidth <= crumbGeom.innerWidth, `${vp.width}px should not overflow horizontally (${crumbGeom.scrollWidth} > ${crumbGeom.innerWidth})`);
+      assert.ok(crumbGeom.btnW >= 44, `${vp.width}px button.crumb width should be >= 44px, got ${crumbGeom.btnW}`);
+      assert.ok(crumbGeom.btnH >= 24, `${vp.width}px button.crumb height should be >= 24px, got ${crumbGeom.btnH}`);
+      assert.ok(crumbGeom.contentW > 0, `${vp.width}px button.crumb content width should be > 0, got ${crumbGeom.contentW}`);
+      assert.equal(crumbGeom.badgeInCrumbs, true, `${vp.width}px .mode-badge must stay inside .crumbs`);
+      assert.equal(crumbGeom.badgeInViewport, true, `${vp.width}px .mode-badge must stay inside viewport`);
+    }
+
+    // Course breadcrumb edge case at 320x640 with long course prefix (.crumb-up) + long title
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 320, height: 640, deviceScaleFactor: 1, mobile: true });
+    await cdp.navigate(`http://127.0.0.1:${port}/${capSlug}/`);
+    const courseCrumbGeom = await cdp.evalJs(`(() => {
+      const up = document.querySelector('#crumbs .crumb-up');
+      const btn = document.querySelector('#crumbs button.crumb');
+      if (up) up.textContent = '微积分与数学分析完整入门课程合集';
+      if (btn) btn.textContent = '第一讲：导数的几何意义与瞬时变化率详解';
+      const crumbs = document.getElementById('crumbs');
+      const badge = crumbs.querySelector('.mode-badge');
+      const cr = crumbs.getBoundingClientRect();
+      const br = btn.getBoundingClientRect();
+      const mr = badge.getBoundingClientRect();
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+        btnW: br.width,
+        btnH: br.height,
+        badgeInCrumbs: mr.left >= cr.left - 1 && mr.right <= cr.right + 1 && mr.width > 0,
+        badgeInViewport: mr.right <= window.innerWidth + 1,
+      };
+    })()`);
+    assert.ok(courseCrumbGeom.scrollWidth <= courseCrumbGeom.innerWidth, `course 320px should not overflow horizontally (${courseCrumbGeom.scrollWidth} > ${courseCrumbGeom.innerWidth})`);
+    assert.ok(courseCrumbGeom.btnW >= 44, `course 320px button.crumb width should be >= 44px, got ${courseCrumbGeom.btnW}`);
+    assert.ok(courseCrumbGeom.btnH >= 24, `course 320px button.crumb height should be >= 24px, got ${courseCrumbGeom.btnH}`);
+    assert.equal(courseCrumbGeom.badgeInCrumbs, true, 'course 320px .mode-badge must stay inside .crumbs');
+    assert.equal(courseCrumbGeom.badgeInViewport, true, 'course 320px .mode-badge must stay inside viewport');
+
+    // Restore desktop viewport for remaining checks
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 
     // C. Home page 4s poll focus preservation & hidden .pdel pointer-events check
     await cdp.navigate(`http://127.0.0.1:${port}/`);
