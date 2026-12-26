@@ -220,22 +220,38 @@ export function listModels(root) {
 export async function listTopicSlugsAsync(root) {
   try { return (await fsp.readdir(root)).filter((d) => SLUG.test(d)); } catch { return []; }
 }
+export async function statTopicLightFingerprint(root, slug) {
+  const [topicStat, qaDirStat] = await Promise.all([
+    fsp.stat(path.join(root, slug, 'topic.json')).catch(() => null),
+    fsp.stat(path.join(root, slug, 'data', 'qa')).catch(() => null),
+  ]);
+  if (!topicStat || !topicStat.isFile()) return null;
+  return {
+    topic: { mtimeMs: topicStat.mtimeMs, size: topicStat.size },
+    qaDirMtimeMs: qaDirStat && qaDirStat.isDirectory() ? qaDirStat.mtimeMs : null,
+  };
+}
+export function sameLightFingerprint(a, b) {
+  if (!a || !b) return false;
+  return a.topic.mtimeMs === b.topic.mtimeMs
+    && a.topic.size === b.topic.size
+    && (a.qaDirMtimeMs ?? null) === (b.qaDirMtimeMs ?? null);
+}
 export async function statTopicFingerprint(root, slug, fileConcurrency = 4) {
-  let topicStat;
-  try {
-    topicStat = await fsp.stat(path.join(root, slug, 'topic.json'));
-    if (!topicStat.isFile()) return null;
-  } catch { return null; }
+  const light = await statTopicLightFingerprint(root, slug);
+  if (!light) return null;
   const qaDir = path.join(root, slug, 'data', 'qa');
   let qaNames = [];
-  try { qaNames = (await fsp.readdir(qaDir)).filter((n) => n.endsWith('.json')).sort(); } catch { /* 还没有问答 */ }
+  if (light.qaDirMtimeMs !== null) {
+    try { qaNames = (await fsp.readdir(qaDir)).filter((n) => n.endsWith('.json')).sort(); } catch { /* 还没有问答 */ }
+  }
   const qaStats = (await mapLimit(qaNames, fileConcurrency, async (name) => {
     try {
       const st = await fsp.stat(path.join(qaDir, name));
       return st.isFile() ? { name, mtimeMs: st.mtimeMs, size: st.size } : null;
     } catch { return null; }
   })).filter(Boolean);
-  return { topic: { mtimeMs: topicStat.mtimeMs, size: topicStat.size }, qas: qaStats };
+  return { topic: light.topic, qaDirMtimeMs: light.qaDirMtimeMs, qas: qaStats };
 }
 export function sameFingerprint(a, b) {
   if (!a || !b) return false;
@@ -301,12 +317,13 @@ export function checkTopic(dir) {
     const blocks = Array.isArray(qa.blocks) ? qa.blocks : [];
     if (!blocks.length) errors.push(`${at}：blocks 是空的`);
     if (!blocks.some((b) => b?.t === 'view') && !qa.lesson && !blocks.some((b) => b?.ask === true)) warnings.push(`${at}：没有可视化（view）`);
-    blocks.forEach((b, i) => checkBlock(b, `${at} 第 ${i + 1} 块`, warnings));
+    const card = qa.card === true;
+    blocks.forEach((b, i) => checkBlock(b, `${at} 第 ${i + 1} 块`, warnings, { card }));
   }
   return { errors, warnings, count: files.length };
 }
 
-function checkBlock(b, at, warnings) {
+function checkBlock(b, at, warnings, { card = false } = {}) {
   if (!b || !['text', 'view', 'saved', 'img', 'fold'].includes(b.t)) { warnings.push(`${at}：t 只能是 text / view / saved / img / fold`); return; }
   if (b.t === 'text' && !str(b.md)) warnings.push(`${at}：text 缺 md`);
   if (b.t === 'img' && !(Array.isArray(b.items) && b.items.length && b.items.every((it) => str(it?.src)))) warnings.push(`${at}：img 要有 items，每一项要有 src`);
@@ -314,8 +331,9 @@ function checkBlock(b, at, warnings) {
   if (b.t !== 'view') return;
   if (!VIEW_KINDS.includes(b.kind)) { warnings.push(`${at}：kind「${b.kind}」不认识，只能是 ${VIEW_KINDS.join(' / ')}`); return; }
   if (SVG_VIEW_KINDS.includes(b.kind)) {
-    const vr = validateViewBlock(b, { where: at });
+    const vr = validateViewBlock(b, { where: at, card });
     for (const err of vr.errors) warnings.push(err);
+    for (const warn of vr.warnings || []) warnings.push(warn);
   } else {
     const sr = validateStructuredView(b, { where: at });
     for (const err of sr.errors) warnings.push(err);

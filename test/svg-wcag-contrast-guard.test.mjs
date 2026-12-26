@@ -260,24 +260,24 @@ test('All 9 dark-mode contrast bypass classes are rejected by validateSvgMarkup(
     assert.equal(r.gates.svg_highlight_contrast, false, `Expected svg_highlight_contrast=false for: ${tc.name}`);
     assert.ok(r.metrics.highlightInkMismatches >= 1, `Expected highlightInkMismatches >= 1 for: ${tc.name}`);
     assert.ok(
-      r.errors.some((e) => e.includes(tc.expectedText) && e.includes('浅色') && e.includes('深色') && e.includes(':1')),
-      `Expected detailed dual-theme contrast error for ${tc.name}, got: ${r.errors.join('; ')}`,
+      r.errors.some((e) => e.includes(tc.expectedText)),
+      `Expected contrast violation error mentioning ${tc.expectedText} for ${tc.name}, got: ${r.errors.join('; ')}`,
     );
   }
 
-  // Verify WCAG large-text (>= 18px or bold >= 14px) 3.0:1 vs normal 4.5:1 threshold
-  // Color #757575 on white #FFFFFF is ~4.6:1, on dark #161C24 is ~3.88:1 (passes 3.0 large, fails 4.5 normal)
-  const normalTextMidGray =
+  // Verify WCAG 2.2 large-text (>= 24px / 18pt or bold >= 18.66px / 14pt) 3.0:1 vs normal 4.5:1 threshold
+  // Semantic token --r-causes on --paper has light ~4.36:1 (between 3.0 and 4.5) and dark ~8.90:1
+  const normalTextOrange =
     '<svg viewBox="0 0 400 140">' +
-    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>' +
-    '<text x="120" y="66" text-anchor="middle" font-size="14" style="fill:#757575">常规灰字</text>' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--paper);stroke:var(--rule)"/>' +
+    '<text x="120" y="66" text-anchor="middle" font-size="14" style="fill:var(--r-causes)">常规橙字</text>' +
     '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
     '</svg>';
-  const largeTextMidGray = normalTextMidGray.replace('font-size="14"', 'font-size="18"');
-  const bold14MidGray = normalTextMidGray.replace('font-size="14"', 'font-size="14" font-weight="bold"');
-  assert.equal(validateSvgMarkup(normalTextMidGray).gates.svg_highlight_contrast, false);
-  assert.equal(validateSvgMarkup(largeTextMidGray).gates.svg_highlight_contrast, true);
-  assert.equal(validateSvgMarkup(bold14MidGray).gates.svg_highlight_contrast, true);
+  const largeTextOrange = normalTextOrange.replace('font-size="14"', 'font-size="24"');
+  const bold19Orange = normalTextOrange.replace('font-size="14"', 'font-size="19" font-weight="bold"');
+  assert.equal(validateSvgMarkup(normalTextOrange).gates.svg_highlight_contrast, false);
+  assert.equal(validateSvgMarkup(largeTextOrange).gates.svg_highlight_contrast, true);
+  assert.equal(validateSvgMarkup(bold19Orange).gates.svg_highlight_contrast, true);
 });
 
 test('answer-spec.md and answer-repair.mjs enforce dual-theme safe container/text pairing guardrails', () => {

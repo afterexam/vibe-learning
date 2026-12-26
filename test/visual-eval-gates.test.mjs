@@ -83,7 +83,7 @@ function makeTextWallBlocks() {
       kind: 'draw',
       title: '文字墙卡片',
       alt: '全是文字的卡片',
-      svg: `<svg viewBox="0 0 720 300"><rect x="10" y="10" width="700" height="280" rx="8" fill="var(--sheet)" stroke="var(--rule)"/>${longLines}</svg>`,
+      svg: `<svg viewBox="0 0 720 300"><rect x="10" y="10" width="700" height="280" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>${longLines}</svg>`,
     },
   ];
 }

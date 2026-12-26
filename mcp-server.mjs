@@ -18,6 +18,9 @@ import {
   fixEscapes,
   QUALITY_GATES,
   QUALITY_GATE_HINTS,
+  CARD_MAX_VIEWBOX_WIDTH,
+  CARD_SOFT_VIEWBOX_HEIGHT,
+  CARD_MAX_VIEWBOX_HEIGHT,
 } from './visual-validator.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -153,17 +156,17 @@ const TOOLS = [
   },
 ];
 const text = (t, structured) => ({ content: [{ type: 'text', text: t }], ...(structured ? { structuredContent: structured } : {}) });
-const requestMeta = new Map(); // request_id -> { validate: 'answer' | 'repair' | 'json', rejects: number }
+const requestMeta = new Map(); // request_id -> { validate: 'answer' | 'repair' | 'json', card: boolean, rejects: number }
 const MAX_REQUEST_META = 500;
 const MAX_LOCAL_REJECTS = 2;
 function normalizeValidateMode(mode) {
   if (mode === 'answer' || mode === 'repair' || mode === 'json') return mode;
   return 'json';
 }
-function rememberRequestMeta(id, validate) {
+function rememberRequestMeta(id, validate, card = false) {
   if (!id) return;
   if (requestMeta.has(id)) requestMeta.delete(id);
-  requestMeta.set(id, { validate: normalizeValidateMode(validate), rejects: 0 });
+  requestMeta.set(id, { validate: normalizeValidateMode(validate), card: card === true, rejects: 0 });
   while (requestMeta.size > MAX_REQUEST_META) {
     const oldest = requestMeta.keys().next().value;
     requestMeta.delete(oldest);
@@ -188,8 +191,9 @@ async function callTool(name, args = {}) {
     const j = await appCall('next');
     if (j.request) {
       const validate = normalizeValidateMode(j.request.validate);
-      rememberRequestMeta(j.request.id, validate);
-      log('next_request picked', j.request.id, j.request.prompt.length + ' 字', 'validate=' + validate);
+      const card = j.request.card === true;
+      rememberRequestMeta(j.request.id, validate, card);
+      log('next_request picked', j.request.id, j.request.prompt.length + ' 字', 'validate=' + validate, 'card=' + card);
     }
     return text(j.request ? '有一道题' : '没有题', { request: j.request, answering: j.answering || 0 });
   }
@@ -227,12 +231,13 @@ async function callTool(name, args = {}) {
     }
     if (validateMode === 'answer' || validateMode === 'repair') {
       const requireView = validateMode === 'answer';
-      const v = validateBlocks(objs, { requireView, askBack: true }); // 这一问让不让追问，交回去以后由 serve.mjs 再看一遍
+      const card = meta?.card === true;
+      const v = validateBlocks(objs, { requireView, card, askBack: true }); // 这一问让不让追问，交回去以后由 serve.mjs 再看一遍
       if (!v.ok) {
         const rejects = meta ? meta.rejects : 0;
         if (rejects < MAX_LOCAL_REJECTS) {
           if (meta) meta.rejects = rejects + 1;
-          return fail(id, formatValidationError(v, { fromText: !hasBlocks }));
+          return fail(id, formatValidationError(v, { fromText: !hasBlocks, card }));
         }
         log('submit_answer passthrough after', rejects, 'local rejects', id);
       }
@@ -258,7 +263,7 @@ function parseBlockItem(item) {
     try { return JSON.parse(item); } catch { return null; }
   }
 }
-export function formatValidationError(validation, { fromText = false } = {}) {
+export function formatValidationError(validation, { fromText = false, card = false } = {}) {
   const gates = validation?.gates || {};
   const allFalse = Object.keys(gates).length > 0 && Object.values(gates).every((ok) => ok === false);
   const failedGates = (allFalse && gates.json_format === false)
@@ -272,6 +277,12 @@ export function formatValidationError(validation, { fromText = false } = {}) {
       hints.push('确保每行是一个完整合法的 JSON 对象，或改用 blocks 参数（每个对象一项，无需手工转义）重交。');
     } else if (QUALITY_GATE_HINTS[gate]) {
       hints.push(QUALITY_GATE_HINTS[gate]);
+    }
+    if (card === true && gate === 'svg_root_and_viewbox') {
+      hints.push(`侧栏备注卡片（${CARD_MAX_VIEWBOX_WIDTH}px 窄卡）SVG 的 viewBox 须满足宽 ≤ ${CARD_MAX_VIEWBOX_WIDTH}、高 ≤ ${CARD_MAX_VIEWBOX_HEIGHT}（建议高 ≤ ${CARD_SOFT_VIEWBOX_HEIGHT}）。`);
+    }
+    if (card === true && gate === 'view_schema') {
+      hints.push(`侧栏备注卡片（${CARD_MAX_VIEWBOX_WIDTH}px 窄卡）禁用 kind: "steps" 翻页图，请改用精简的 kind: "draw" 单图（viewBox 宽 ≤ ${CARD_MAX_VIEWBOX_WIDTH}、高 ≤ ${CARD_MAX_VIEWBOX_HEIGHT}，建议高 ≤ ${CARD_SOFT_VIEWBOX_HEIGHT}）。`);
     }
   }
   hints.push(fromText
