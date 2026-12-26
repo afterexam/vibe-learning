@@ -4759,10 +4759,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         const etag = resp.headers.get('etag');
         if (resp.status === 304) {
           if (etag) lastRevEtag = etag;
+          for (const s of subs) if (sigOf(s) !== s.sig) fire(s);
           return;
         }
         if (!resp.ok) throw fail('unavailable');
-        lastRevEtag = etag || '';
         const r = await resp.json();
         revs = r.docs || {};
         const rawLv = Array.isArray(r.lives) ? r.lives : r.live ? [r.live] : [];
@@ -4798,6 +4798,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         if (Array.isArray(r.modes) && r.modes.length) { S.modes = r.modes; renderAskModes(); }
         if (r.page !== page) { page = r.page; pageChanged(); }
         if (r.topic !== topicRev) { topicRev = r.topic; topicChanged(); }
+        lastRevEtag = etag || '';
         for (const s of subs) if (sigOf(s) !== s.sig) fire(s);
       } catch { /* 服务暂时连不上，下一轮再试 */ } finally {
         polling = false;

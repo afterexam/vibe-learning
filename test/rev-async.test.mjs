@@ -574,3 +574,218 @@ const delta = (t) => emit({ type: 'stream_event', event: { type: 'content_block_
   const askRes = await askPromise;
   await askRes.text();
 });
+
+function loadTemplateServiceHarness(fetchImpl) {
+  const html = fs.readFileSync(path.join(REPO, 'template.html'), 'utf8');
+  const startMarker = '// ---------- 本机服务 ----------';
+  const endMarker = '// Claude Code 重新生成了学习页：';
+  const start = html.indexOf(startMarker);
+  const end = html.indexOf(endMarker, start);
+  assert.ok(start >= 0 && end > start, 'Failed to locate connectLocal/makeService in template.html');
+  const slice = html.slice(start, end);
+
+  const listeners = new Map();
+  let intervalCb = null;
+  const stats = { liveChanged: 0, renderAskModes: 0, pageChanged: 0, topicChanged: 0 };
+  const S = { pends: new Map(), lives: [], liveAt: 0, modes: ['deep'] };
+  const doc = {
+    visibilityState: 'visible',
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+  };
+
+  const factory = new Function(
+    'location', 'fetch', 'window', 'document', 'setInterval', 'S', 'VLC',
+    'liveChanged', 'renderAskModes', 'pageChanged', 'topicChanged',
+    `${slice}\nreturn { connectLocal, makeService };`,
+  );
+  const { connectLocal, makeService } = factory(
+    { protocol: 'http:' },
+    fetchImpl,
+    {},
+    doc,
+    (fn) => { intervalCb = fn; return 1; },
+    S,
+    null,
+    () => { stats.liveChanged++; },
+    () => { stats.renderAskModes++; },
+    () => { stats.pageChanged++; },
+    () => { stats.topicChanged++; },
+  );
+
+  async function triggerPoll() {
+    assert.ok(intervalCb, 'Expected makeService to register polling interval');
+    intervalCb();
+    // Flush microtasks for async poll() and any triggered fire(s)
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    await sleep(10);
+  }
+
+  return { connectLocal, makeService, triggerPoll, stats, S };
+}
+
+function makeMockResp({ status = 200, etag = '', jsonData = null, jsonError = null } = {}) {
+  const hdrs = new Map();
+  if (etag) hdrs.set('etag', etag);
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    headers: { get: (k) => hdrs.get(String(k).toLowerCase()) ?? null },
+    async json() {
+      if (jsonError) throw jsonError;
+      return jsonData;
+    },
+  };
+}
+
+test('template.html poll() does not advance lastRevEtag when resp.json() throws mid-body', async () => {
+  const revHeadersSeen = [];
+  let revCall = 0;
+
+  const harness = loadTemplateServiceHarness(async (url, init = {}) => {
+    if (url.startsWith('api/rev')) {
+      revCall++;
+      revHeadersSeen.push((init.headers && init.headers['If-None-Match']) || '');
+      if (revCall === 1) {
+        return makeMockResp({
+          status: 200,
+          etag: '"etag-v1"',
+          jsonData: { docs: { 'qa/q1': 100 }, topic: 100, page: 100, modes: ['deep'] },
+        });
+      }
+      if (revCall === 2) {
+        // Headers arrived with new ETag, then connection dropped mid-body during resp.json()
+        return makeMockResp({
+          status: 200,
+          etag: '"etag-v2"',
+          jsonError: new TypeError('network error: aborted mid-body'),
+        });
+      }
+      if (revCall === 3) {
+        // Server returns 304 only if client sent the new ETag; since client must still send etag-v1, return 200
+        if (init.headers && init.headers['If-None-Match'] === '"etag-v2"') {
+          return makeMockResp({ status: 304, etag: '"etag-v2"' });
+        }
+        return makeMockResp({
+          status: 200,
+          etag: '"etag-v2"',
+          jsonData: { docs: { 'qa/q1': 200 }, topic: 200, page: 100, modes: ['deep'] },
+        });
+      }
+      return makeMockResp({ status: 304, etag: '"etag-v2"' });
+    }
+    if (url.startsWith('api/col')) {
+      return makeMockResp({
+        status: 200,
+        jsonData: { docs: [{ id: 'q1', data: { id: 'q1', at: '2026-01-01T00:00:00Z', q: 'v1' } }] },
+      });
+    }
+    if (url.startsWith('api/doc')) {
+      return makeMockResp({
+        status: 200,
+        jsonData: { data: { id: 'q1', at: '2026-01-01T00:00:00Z', q: 'v2' } },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  });
+
+  const svc = await harness.connectLocal();
+  assert.ok(svc, 'connectLocal() should return service');
+
+  const snapshots = [];
+  svc.db.collection('qa').orderBy('at').onSnapshot((snap) => {
+    snapshots.push(snap.docs.map((d) => d.data()));
+  });
+  await sleep(10);
+  assert.equal(snapshots.length, 1);
+  assert.equal(snapshots[0][0].q, 'v1');
+
+  // Poll #1: resp.json() fails mid-body; ETag must stay '"etag-v1"'
+  await harness.triggerPoll();
+  assert.equal(revHeadersSeen[1], '"etag-v1"');
+  assert.equal(harness.stats.topicChanged, 0);
+  assert.equal(snapshots.length, 1);
+
+  // Poll #2: must still send '"etag-v1"', receive 200 with v2, and update topic + doc
+  await harness.triggerPoll();
+  assert.equal(revHeadersSeen[2], '"etag-v1"', 'Expected poll() to keep old ETag after resp.json() error');
+  assert.equal(harness.stats.topicChanged, 1, 'Expected topicChanged() to fire once v2 succeeded');
+  assert.equal(snapshots.length, 2, 'Expected subscriber to receive v2 snapshot');
+  assert.equal(snapshots[1][0].q, 'v2');
+
+  // Poll #3: now that v2 was applied, poll() should send '"etag-v2"'
+  await harness.triggerPoll();
+  assert.equal(revHeadersSeen[3], '"etag-v2"', 'Expected poll() to commit new ETag after applying v2');
+});
+
+test('template.html poll() retries failed subscriptions (s.sig === null) on 304 Not Modified', async () => {
+  let revCall = 0;
+  let docCall = 0;
+
+  const harness = loadTemplateServiceHarness(async (url) => {
+    if (url.startsWith('api/rev')) {
+      revCall++;
+      if (revCall === 1) {
+        return makeMockResp({
+          status: 200,
+          etag: '"etag-1"',
+          jsonData: { docs: { 'qa/q1': 100 }, topic: 100, page: 100, modes: ['deep'] },
+        });
+      }
+      if (revCall === 2) {
+        return makeMockResp({
+          status: 200,
+          etag: '"etag-2"',
+          jsonData: { docs: { 'qa/q1': 200 }, topic: 100, page: 100, modes: ['deep'] },
+        });
+      }
+      return makeMockResp({ status: 304, etag: '"etag-2"' });
+    }
+    if (url.startsWith('api/col')) {
+      return makeMockResp({
+        status: 200,
+        jsonData: { docs: [{ id: 'q1', data: { id: 'q1', at: '2026-01-01T00:00:00Z', q: 'v1' } }] },
+      });
+    }
+    if (url.startsWith('api/doc')) {
+      docCall++;
+      if (docCall === 1) {
+        // First document fetch fails -> fire(s) resets s.sig = null
+        return makeMockResp({ status: 500 });
+      }
+      return makeMockResp({
+        status: 200,
+        jsonData: { data: { id: 'q1', at: '2026-01-01T00:00:00Z', q: 'v2' } },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  });
+
+  const svc = await harness.connectLocal();
+  assert.ok(svc);
+
+  const snapshots = [];
+  svc.db.collection('qa').orderBy('at').onSnapshot((snap) => {
+    snapshots.push(snap.docs.map((d) => d.data()));
+  });
+  await sleep(10);
+  assert.equal(snapshots.length, 1);
+  assert.equal(snapshots[0][0].q, 'v1');
+
+  // Poll #1: rev returns 200 with updated qa/q1 and etag-2, but api/doc fails -> s.sig becomes null
+  await harness.triggerPoll();
+  assert.equal(docCall, 1);
+  assert.equal(snapshots.length, 1, 'Failed api/doc should not emit updated snapshot');
+
+  // Poll #2: rev returns 304 Not Modified, but poll() must still retry fire(s) since s.sig === null
+  await harness.triggerPoll();
+  assert.equal(docCall, 2, 'Expected 304 poll to retry failed subscription');
+  assert.equal(snapshots.length, 2, 'Expected retried fire(s) to emit v2 snapshot');
+  assert.equal(snapshots[1][0].q, 'v2');
+
+  // Poll #3: rev returns 304 again, and since s.sig now matches sigOf(s), fire(s) should not refire
+  await harness.triggerPoll();
+  assert.equal(docCall, 2, 'Up-to-date subscription should not refire on subsequent 304');
+});
