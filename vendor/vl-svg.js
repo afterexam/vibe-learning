@@ -40,6 +40,7 @@
   let ALLOWED_CALC_MODE_SET = new Set();
   let ALLOWED_DATA_ANIM_SET = new Set();
   let hooksRegistered = false;
+  let mathErrorHandler = null;
   const sanitizeState = { smilCount: 0, extraRemoved: [] };
 
   function applyPolicy(policy) {
@@ -122,6 +123,7 @@
   function init(options) {
     const opts = options || {};
     if (opts.policy) applyPolicy(opts.policy);
+    if (typeof opts.onMathError === 'function') mathErrorHandler = opts.onMathError;
     registerPurifyHooks();
     return SVG_POLICY;
   }
@@ -131,7 +133,7 @@
     const text = String(raw || '');
     if (!text.trim() || !window.DOMPurify) return '';
     registerPurifyHooks();
-    const src = stripSvgProlog(text);
+    const src = protectSvgMathLt(stripSvgProlog(text));
     if (!/^<svg[\s>]/i.test(src)) {
       if (typeof opts.onInvalid === 'function') opts.onInvalid(text);
       return '';
@@ -176,10 +178,19 @@
   }
 
   // ---------- KaTeX 公式排版 ----------
-  // 模型在 JSON 里把 \\frac 写成了 \frac，读出来成了换页符 + rac：公式里这几个控制字符换回反斜杠加字母
-  const texFix = (t) => String(t).replace(/[\f\t\b\r\v]/g, (c) => ({ '\f': '\\f', '\t': '\\t', '\b': '\\b', '\r': '\\r', '\v': '\\v' })[c]);
+  // 优先复用共享 vendor/vl-math.js（window.VLMath），缺失时提供最小安全回退
+  const VLM = () => (typeof window !== 'undefined' && window.VLMath) || null;
+  const FALLBACK_DISPLAY_ENV_RE = /\\begin\{(?:align\*?|alignat\*?|equation\*?|gather\*?|CD)\}/;
+
+  const texFix = (t) => {
+    const m = VLM();
+    if (m && typeof m.texFix === 'function') return m.texFix(t);
+    return String(t == null ? '' : t).replace(/\r\n/g, '\n');
+  };
 
   function stripMathDelims(t) {
+    const m = VLM();
+    if (m && typeof m.stripMathDelims === 'function') return m.stripMathDelims(t);
     const s = String(t == null ? '' : t).trim();
     if (/^\$\$[\s\S]*\$\$$/.test(s) && s.length >= 4) return s.slice(2, -2).trim();
     if (/^\\\[[\s\S]*\\\]$/.test(s) && s.length >= 4) return s.slice(2, -2).trim();
@@ -188,14 +199,19 @@
     return s;
   }
 
-  function renderKatex(tex, { displayMode = false, stripDelims = false } = {}) {
-    if (!window.katex) return null;
-    const src = texFix(stripDelims ? stripMathDelims(tex) : String(tex == null ? '' : tex)).trim();
-    try {
-      return window.katex.renderToString(src, { throwOnError: false, displayMode, output: 'html' }); /* 不带 MathML：选中、备注取到的字就是看到的字 */
-    } catch {
-      return null;
-    }
+  function isMixedOrMultiMath(t) {
+    const m = VLM();
+    return m && typeof m.isMixedOrMultiMath === 'function' ? m.isMixedOrMultiMath(t) : false;
+  }
+
+  function hasUnclosedMathDelim(t) {
+    const m = VLM();
+    return m && typeof m.hasUnclosedMathDelim === 'function' ? m.hasUnclosedMathDelim(t) : false;
+  }
+
+  function protectSvgMathLt(svg) {
+    const m = VLM();
+    return m && typeof m.protectSvgMathLt === 'function' ? m.protectSvgMathLt(svg) : String(svg == null ? '' : svg);
   }
 
   const MATH_RULES = [
@@ -206,46 +222,80 @@
   ];
 
   // Shell / PHP 等变量串（如 $PATH:$HOME、$a,$b、$DIR/$FILE）：单个 $...$ 内仅含变量名加末尾分隔符，且结尾 $ 紧跟字母或下划线时不当公式
-  const isShellVarSpan = (tex, nextChar) => /^[A-Za-z0-9_]+[:,/;.|-]*$/.test(tex) && /^[A-Za-z_]/.test(nextChar || '');
+  const isShellVarSpan = (tex, nextChar) => {
+    const m = VLM();
+    if (m && typeof m.isShellVarSpan === 'function') return m.isShellVarSpan(tex, nextChar);
+    return /^[A-Za-z0-9_]+[:,/;.|-]*$/.test(tex) && /^[A-Za-z_]/.test(nextChar || '');
+  };
+
+  function scanMath(text, opts) {
+    const m = VLM();
+    if (m && typeof m.scanMath === 'function') return m.scanMath(text, opts);
+    return [{ type: 'text', raw: String(text == null ? '' : text), start: 0, end: String(text == null ? '' : text).length }];
+  }
+
+  function renderKatex(tex, { displayMode = false, stripDelims = false, context = '' } = {}) {
+    if (!window.katex) return null;
+    const src = texFix(stripDelims ? stripMathDelims(tex) : String(tex == null ? '' : tex)).trim();
+    if (!src) return null;
+    const m = VLM();
+    const dispRe = (m && m.DISPLAY_ENV_RE) || FALLBACK_DISPLAY_ENV_RE;
+    const effectiveDisplay = Boolean(displayMode) || dispRe.test(src);
+    try {
+      return window.katex.renderToString(src, {
+        throwOnError: true,
+        displayMode: effectiveDisplay,
+        output: 'html', /* 不带 MathML：选中、备注取到的字就是看到的字 */
+        strict: 'ignore',
+      });
+    } catch (err) {
+      if (typeof mathErrorHandler === 'function') {
+        try {
+          mathErrorHandler({
+            event: 'katex_error',
+            tex: src.slice(0, 300),
+            error: String(err && err.message || err).slice(0, 300),
+            displayMode: effectiveDisplay,
+            context: String(context || '').slice(0, 64) || 'render',
+          });
+        } catch { /* 遥测容错 */ }
+      }
+      return null;
+    }
+  }
 
   function hasMath(t) {
+    const m = VLM();
+    if (m && typeof m.hasMath === 'function') return m.hasMath(t, { preserveCode: false });
     const s = String(t == null ? '' : t);
     for (const { re, pre, singleDollar } of MATH_RULES) {
       re.lastIndex = 0;
-      for (let m; (m = re.exec(s));) {
-        if (singleDollar && isShellVarSpan(pre ? m[2] : m[1], s[m.index + m[0].length])) continue;
+      for (let match; (match = re.exec(s));) {
+        if (singleDollar && isShellVarSpan(pre ? match[2] : match[1], s[match.index + match[0].length])) continue;
         return true;
       }
     }
     return false;
   }
 
-  function mathOut(text, { preserveCode = true, allowDisplay = true } = {}) {
+  function mathOut(text, { preserveCode = true, allowDisplay = true, context = 'text' } = {}) {
     const box = [];
-    let out = String(text == null ? '' : text);
-    if (!window.katex) return { text: out, box };
-    const put = (tex, disp, raw) => {
-      const h = renderKatex(tex, { displayMode: allowDisplay && disp });
-      if (h == null) return raw;
-      box.push(h);
-      return 'VLMATHx' + (box.length - 1) + 'x';
-    };
-    const keep = [];
-    if (preserveCode) {
-      // 代码块、行内代码里的 $ 不动
-      out = out.replace(/```[\s\S]*?```|`[^`\n]+`/g, (m) => { keep.push(m); return 'VLCODEx' + (keep.length - 1) + 'x'; });
-    }
-    for (const { re, disp, pre, singleDollar } of MATH_RULES) {
-      re.lastIndex = 0;
-      out = pre
-        ? out.replace(re, (m, p, t, offset, full) => {
-          if (singleDollar && isShellVarSpan(t, full[offset + m.length])) return m;
-          return p + put(t, disp, m.slice(p.length));
-        })
-        : out.replace(re, (m, t) => put(t, disp, m));
-    }
-    if (preserveCode && keep.length) {
-      out = out.replace(/VLCODEx(\d+)x/g, (m, i) => keep[+i]);
+    const src = String(text == null ? '' : text);
+    if (!window.katex) return { text: src, box };
+    const tokens = scanMath(src, { preserveCode });
+    if (!tokens.some((tk) => tk.type === 'math')) return { text: src, box };
+    let out = '';
+    for (let i = 0; i < tokens.length; i++) {
+      const tk = tokens[i];
+      if (tk.type !== 'math') {
+        out += tk.raw;
+        continue;
+      }
+      const h = renderKatex(tk.tex, { displayMode: allowDisplay && tk.display, context });
+      // 解析失败时降级为等宽代码片段，绝不输出红色 .katex-error 或泄漏 VLMATHx0x 占位符
+      const html = h != null ? h : ('<code class="math-fallback">' + esc(texFix(tk.tex).trim() || tk.raw) + '</code>');
+      box.push(html);
+      out += 'VLMATHx' + (box.length - 1) + 'x';
     }
     return { text: out, box };
   }
@@ -254,10 +304,10 @@
     return box && box.length ? String(html).replace(/VLMATHx(\d+)x/g, (m, i) => box[+i] ?? m) : String(html);
   }
 
-  function inlineMathHTML(t) {
+  function inlineMathHTML(t, context = 'inline') {
     const raw = String(t == null ? '' : t);
     if (!window.katex) return esc(raw);
-    const { text, box } = mathOut(raw, { preserveCode: false, allowDisplay: false });
+    const { text, box } = mathOut(raw, { preserveCode: false, allowDisplay: false, context });
     return mathIn(esc(text), box);
   }
 
@@ -375,7 +425,7 @@
     div.style.color = extractSvgMathColor(el, parentText, svg || parentText.ownerSVGElement, cs, ctx);
     const span = document.createElement('span');
     span.className = 'vlm';
-    span.innerHTML = inlineMathHTML(txt);
+    span.innerHTML = inlineMathHTML(txt, 'svg');
     div.appendChild(span);
     fo.appendChild(div);
     return fo;
@@ -559,13 +609,42 @@
             charOffset += (node.textContent || '').length;
           }
         }
-        if (!segs.some((l) => l.hasMath)) continue;
+        // 合并跨 <tspan> 拆分的公式段（例如 <tspan>$a + </tspan><tspan>b$</tspan>），以起始段位置锚定渲染
+        const mergedSegs = [];
+        for (let si = 0; si < segs.length; si++) {
+          const cur = segs[si];
+          if (hasUnclosedMathDelim(cur.raw)) {
+            let combinedRaw = cur.raw;
+            let endIdx = si;
+            let closed = false;
+            for (let sj = si + 1; sj < segs.length; sj++) {
+              combinedRaw += segs[sj].raw;
+              endIdx = sj;
+              if (hasMath(combinedRaw) && !hasUnclosedMathDelim(combinedRaw)) {
+                closed = true;
+                break;
+              }
+            }
+            if (closed) {
+              mergedSegs.push({
+                ...cur,
+                raw: combinedRaw,
+                txt: combinedRaw.trim() || combinedRaw,
+                hasMath: true,
+              });
+              si = endIdx;
+              continue;
+            }
+          }
+          mergedSegs.push(cur);
+        }
+        if (!mergedSegs.some((l) => l.hasMath)) continue;
 
         // 独占一个 text chunk（自身起新 chunk 且下一段也起新 chunk 或已是末段）时沿用声明的 x/y 与原 text-anchor；
         // 否则用 getStartPositionOfChar 取真实左边缘起点，并将锚点固定为 'start'，避免 middle/end 时偏移或同行叠字
-        const lines = segs.map((seg, i) => {
+        const lines = mergedSegs.map((seg, i) => {
           const startsChunk = i === 0 || seg.hasExplicitX;
-          const nextStartsChunk = i === segs.length - 1 || segs[i + 1].hasExplicitX;
+          const nextStartsChunk = i === mergedSegs.length - 1 || mergedSegs[i + 1].hasExplicitX;
           if (startsChunk && nextStartsChunk) {
             return { ...seg, x: seg.curX, y: seg.curY, anchorOverride: null, useMeasured: false };
           }
@@ -1073,7 +1152,280 @@
     }
     // 6. 最小可读宽阶段（跨图读后写）
     if (enforceMinSvgs.length) enforceSvgMinWidthBatch(enforceMinSvgs);
+    // 7. 暗色模式轻量级对比度兜底（幂等、跨图先读后写，避免强制同步回流）
+    guardDarkContrastBatch(allSvgs);
     return entries.length;
+  }
+
+  // ---------- 暗色模式轻量级对比度兜底（幂等、跨图先读后写） ----------
+  function parseCssRgba(raw) {
+    const s = String(raw || '').trim();
+    if (!s || s === 'none' || s === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+    const hex = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(s);
+    if (hex) {
+      const h = hex[1];
+      if (h.length <= 4) {
+        return {
+          r: parseInt(h[0] + h[0], 16),
+          g: parseInt(h[1] + h[1], 16),
+          b: parseInt(h[2] + h[2], 16),
+          a: h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1,
+        };
+      }
+      return {
+        r: parseInt(h.slice(0, 2), 16),
+        g: parseInt(h.slice(2, 4), 16),
+        b: parseInt(h.slice(4, 6), 16),
+        a: h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
+      };
+    }
+    const rgb = /^rgba?\(\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)\s*[,\s]\s*([0-9.]+)(?:\s*[,/]\s*([0-9.]+%?))?\s*\)$/i.exec(s);
+    if (rgb) {
+      let a = 1;
+      if (rgb[4] != null) a = rgb[4].endsWith('%') ? parseFloat(rgb[4]) / 100 : parseFloat(rgb[4]);
+      return { r: parseFloat(rgb[1]), g: parseFloat(rgb[2]), b: parseFloat(rgb[3]), a: Math.min(1, Math.max(0, Number.isFinite(a) ? a : 1)) };
+    }
+    const srgb = /^color\(\s*srgb\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)(?:\s*\/\s*([0-9.]+%?))?\s*\)$/i.exec(s);
+    if (srgb) {
+      let a = 1;
+      if (srgb[4] != null) a = srgb[4].endsWith('%') ? parseFloat(srgb[4]) / 100 : parseFloat(srgb[4]);
+      return {
+        r: parseFloat(srgb[1]) * 255,
+        g: parseFloat(srgb[2]) * 255,
+        b: parseFloat(srgb[3]) * 255,
+        a: Math.min(1, Math.max(0, Number.isFinite(a) ? a : 1)),
+      };
+    }
+    return null;
+  }
+
+  function compositeRgbaOver(fg, alpha, bg) {
+    const a = Math.min(1, Math.max(0, alpha));
+    const inv = 1 - a;
+    return { r: fg.r * a + bg.r * inv, g: fg.g * a + bg.g * inv, b: fg.b * a + bg.b * inv, a: 1 };
+  }
+
+  function relLum(c) {
+    const lin = (v) => {
+      const s = Math.min(255, Math.max(0, v)) / 255;
+      return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+  }
+
+  function wcagContrast(c1, c2) {
+    const l1 = relLum(c1);
+    const l2 = relLum(c2);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  }
+
+  function isDarkColorScheme() {
+    return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  }
+
+  function restoreContrastGuards(svgs) {
+    let restored = 0;
+    for (const svg of svgs) {
+      if (!svg || !svg.querySelectorAll) continue;
+      svg.querySelectorAll('[data-vl-contrast-guard]').forEach((el) => {
+        const orig = el.getAttribute('data-vl-orig-fill');
+        const prio = el.getAttribute('data-vl-orig-fill-prio') || '';
+        if (orig) el.style.setProperty('fill', orig, prio);
+        else el.style.removeProperty('fill');
+        el.removeAttribute('data-vl-contrast-guard');
+        el.removeAttribute('data-vl-orig-fill');
+        el.removeAttribute('data-vl-orig-fill-prio');
+        restored++;
+      });
+    }
+    return restored;
+  }
+
+  function resolveBrowserGradientStops(svg, fillStr, visited) {
+    const m = /url\(\s*['"]?#([^'")\s]+)['"]?\s*\)/i.exec(String(fillStr || ''));
+    if (!m) return null;
+    const id = m[1];
+    const seen = visited || new Set();
+    if (seen.has(id)) return null;
+    seen.add(id);
+    const grad = (svg && svg.querySelector && (typeof CSS !== 'undefined' && CSS.escape ? svg.querySelector('#' + CSS.escape(id)) : null)) || document.getElementById(id);
+    if (!grad) return null;
+    const stops = grad.querySelectorAll('stop');
+    if (stops.length) {
+      const out = [];
+      stops.forEach((st) => {
+        const cs = getComputedStyle(st);
+        const c = parseCssRgba(cs.stopColor || st.getAttribute('stop-color') || '#000000');
+        const op = parseFloat(cs.stopOpacity);
+        if (c) out.push({ r: c.r, g: c.g, b: c.b, a: c.a * (Number.isFinite(op) ? op : 1) });
+      });
+      return out.length ? out : null;
+    }
+    const href = grad.getAttribute('href') || grad.getAttribute('xlink:href');
+    if (href && href.startsWith('#')) {
+      return resolveBrowserGradientStops(svg, 'url(' + href + ')', seen);
+    }
+    return null;
+  }
+
+  function effectiveElementOpacity(el, svg) {
+    let op = 1;
+    for (let cur = el; cur && cur !== svg; cur = cur.parentElement) {
+      const v = parseFloat(getComputedStyle(cur).opacity);
+      if (Number.isFinite(v)) op *= Math.min(1, Math.max(0, v));
+      if (op <= 0) return 0;
+    }
+    return op;
+  }
+
+  function guardDarkContrastBatch(items, opts) {
+    if (!items || !items.length) return 0;
+    const svgs = [];
+    for (const it of items) {
+      const svg = it && it.nodeType === 1 ? it : it && it.svg;
+      if (svg && svg.nodeType === 1) svgs.push(svg);
+    }
+    if (!svgs.length) return 0;
+
+    if (!isDarkColorScheme()) {
+      restoreContrastGuards(svgs);
+      return 0;
+    }
+
+    if (opts && opts.recheck) {
+      restoreContrastGuards(svgs);
+    }
+
+    // 1. 纯读阶段：跨所有 SVG 读取主题令牌、可见图形与文本边界框和计算样式
+    const rootStyle = getComputedStyle(document.documentElement);
+    const sheetRgb = parseCssRgba(rootStyle.getPropertyValue('--sheet')) || { r: 22, g: 28, b: 36, a: 1 };
+    const inkRgb = parseCssRgba(rootStyle.getPropertyValue('--ink')) || { r: 227, g: 232, b: 238, a: 1 };
+    const markerInkRgb = parseCssRgba(rootStyle.getPropertyValue('--marker-ink')) || { r: 23, g: 18, b: 0, a: 1 };
+
+    const writes = [];
+    for (const svg of svgs) {
+      if (!svg.isConnected) continue;
+      const svgRect = svg.getBoundingClientRect();
+      if (svgRect.width <= 0 || svgRect.height <= 0) continue;
+
+      const shapes = [];
+      svg.querySelectorAll('rect, circle, ellipse, polygon, path').forEach((sh) => {
+        if (sh.closest('defs, marker, clipPath, mask, .st-off')) return;
+        const cs = getComputedStyle(sh);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return;
+        const rawFill = cs.fill;
+        if (!rawFill || rawFill === 'none') return;
+        const effOp = effectiveElementOpacity(sh, svg);
+        const fillOp = parseFloat(cs.fillOpacity);
+        const effAlpha = effOp * (Number.isFinite(fillOp) ? Math.min(1, Math.max(0, fillOp)) : 1);
+        if (effAlpha <= 0) return;
+
+        let colors = null;
+        if (/^url\(/i.test(rawFill)) {
+          colors = resolveBrowserGradientStops(svg, rawFill);
+        } else {
+          const parsed = parseCssRgba(rawFill);
+          if (parsed && parsed.a > 0) colors = [parsed];
+        }
+        if (!colors || !colors.length) return;
+        const rect = sh.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        shapes.push({ el: sh, tag: sh.tagName.toLowerCase(), rect, colors, effAlpha });
+      });
+
+      if (!shapes.length) continue;
+
+      const textTargets = [];
+      svg.querySelectorAll('text, tspan').forEach((el) => {
+        if (el.closest('defs, marker, clipPath, mask, title, desc, .st-off')) return;
+        if (!el.textContent || !el.textContent.trim()) return;
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'text' && el.querySelector('tspan')) {
+          let hasDirectText = false;
+          for (let n = el.firstChild; n; n = n.nextSibling) {
+            if (n.nodeType === 3 && n.data && n.data.trim()) { hasDirectText = true; break; }
+          }
+          if (!hasDirectText) return;
+        }
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden' || cs.fill === 'none') return;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const fg = parseCssRgba(cs.fill);
+        if (!fg || fg.a <= 0) return;
+        textTargets.push({ el, rect, fg });
+      });
+
+      for (const t of textTargets) {
+        const cx = t.rect.left + t.rect.width / 2;
+        const cy = t.rect.top + t.rect.height / 2;
+        let bgCandidates = [sheetRgb];
+        let hitCount = 0;
+
+        for (let i = 0; i < shapes.length; i++) {
+          const sh = shapes[i];
+          if ((sh.el.compareDocumentPosition(t.el) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) continue;
+          const r = sh.rect;
+          if (cx < r.left || cx > r.right || cy < r.top || cy > r.bottom) continue;
+          if (sh.tag === 'circle' || sh.tag === 'ellipse') {
+            const rx = r.width / 2;
+            const ry = r.height / 2;
+            const nx = (cx - (r.left + rx)) / rx;
+            const ny = (cy - (r.top + ry)) / ry;
+            if (nx * nx + ny * ny > 1.05) continue;
+          }
+          hitCount++;
+          const next = [];
+          for (const bg of bgCandidates) {
+            for (const c of sh.colors) {
+              const a = Math.min(1, Math.max(0, c.a * sh.effAlpha));
+              next.push(a <= 0 ? bg : compositeRgbaOver(c, a, bg));
+            }
+          }
+          bgCandidates = next.length > 8 ? [next[0], next[next.length - 1]] : next;
+        }
+
+        if (!hitCount) continue;
+
+        const worstCr = (fgColor) => {
+          let m = Infinity;
+          for (const bg of bgCandidates) {
+            const effFg = fgColor.a < 1 ? compositeRgbaOver(fgColor, fgColor.a, bg) : fgColor;
+            const cr = wcagContrast(effFg, bg);
+            if (cr < m) m = cr;
+          }
+          return m;
+        };
+
+        const curCr = worstCr(t.fg);
+        if (curCr >= 4.5) continue;
+
+        const markerCr = worstCr(markerInkRgb);
+        const inkCr = worstCr(inkRgb);
+        const chosenToken = markerCr >= inkCr ? 'var(--marker-ink)' : 'var(--ink)';
+        const bestCr = Math.max(markerCr, inkCr);
+        if (bestCr > curCr + 0.1) {
+          writes.push({ el: t.el, token: chosenToken });
+        }
+      }
+    }
+
+    // 2. 纯写阶段：记录原始 inline fill 并应用高对比度令牌
+    for (let i = 0; i < writes.length; i++) {
+      const { el, token } = writes[i];
+      if (!el.hasAttribute('data-vl-contrast-guard')) {
+        el.setAttribute('data-vl-orig-fill', el.style.getPropertyValue('fill') || '');
+        el.setAttribute('data-vl-orig-fill-prio', el.style.getPropertyPriority('fill') || '');
+      }
+      el.setAttribute('data-vl-contrast-guard', token);
+      el.style.setProperty('fill', token);
+    }
+    return writes.length;
+  }
+
+  function guardDarkContrast(svg, opts) {
+    if (!svg) return 0;
+    return guardDarkContrastBatch([svg], opts);
   }
 
   function enhanceDrawing(svg, options) {
@@ -1368,6 +1720,19 @@
     }
   }
 
+  // 监听系统浅/暗色主题切换，自动重新评估暗色对比度保护并在切回浅色时无损还原
+  if (window.matchMedia) {
+    try {
+      const darkMql = window.matchMedia('(prefers-color-scheme: dark)');
+      const onSchemeChange = () => {
+        const svgs = [...document.querySelectorAll('.dw > svg')];
+        if (svgs.length) guardDarkContrastBatch(svgs, { recheck: true });
+      };
+      if (typeof darkMql.addEventListener === 'function') darkMql.addEventListener('change', onSchemeChange);
+      else if (typeof darkMql.addListener === 'function') darkMql.addListener(onSchemeChange);
+    } catch { /* 忽略不支持的环境 */ }
+  }
+
   window.VLSvg = {
     SVG_NS,
     DEFAULT_SVG_POLICY,
@@ -1380,6 +1745,10 @@
     sanitizeSvg,
     texFix,
     stripMathDelims,
+    isMixedOrMultiMath,
+    hasUnclosedMathDelim,
+    protectSvgMathLt,
+    scanMath,
     renderKatex,
     hasMath,
     mathOut,
@@ -1406,6 +1775,8 @@
     rewriteSvgIds,
     enhanceDrawing,
     enhanceDrawingsBatch,
+    guardDarkContrast,
+    guardDarkContrastBatch,
     retightenAllMathFOs,
     parseTimeMs,
     isReducedMotion,

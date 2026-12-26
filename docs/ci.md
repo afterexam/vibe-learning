@@ -6,7 +6,7 @@
 |---|---|---|---|
 | 离线 CI | `.github/workflows/ci.yml` | 每个 PR、合入 main、手动、被发布工作流复用（`workflow_call`） | 不要 |
 | 版本发布 | `.github/workflows/release.yml` | 推送 `v*` 版本标签 | 不要（仅用内置 `GITHUB_TOKEN` 与 OIDC） |
-| 自动合并 Stitch 的 PR | `.github/workflows/stitch-auto-merge.yml` | `ci` 或 `eval-live-visual` 跑完时、每半小时一次、手动（默认只看不合） | 不要 |
+| 自动合并 Stitch 的 PR | `.github/workflows/stitch-auto-merge.yml` | `main` 上的 `ci` 或 `stitch/**` 分支的 `ci` / `eval-live-visual` 成功时、每半小时一次、手动（默认只看不合） | 可选（`STITCH_AUTO_MERGE_TOKEN`，仅需 `Actions: Read and write`，不配则自动回退 `GITHUB_TOKEN`） |
 | 真模型出图评测 | `.github/workflows/eval-live-visual.yml` | 手动、每天北京时间 02:30（main）、`google-labs-stitch[bot]` 的 `stitch/*` PR 自动触发（前置 `gate` 按视觉路径过滤，未命中则跳过实测且 `eval` 汇总检查返回通过）、其他同仓库 PR 带 `live-eval` 标签时强制运行 | 仅实际执行 `live-eval` 作业时要（放在 environment `live-eval`）；前置 `gate` 和汇总 `eval` 作业不用密钥 |
 
 ## 离线 CI 做什么
@@ -117,12 +117,27 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 
 - 是 Stitch 的应用账号开的（认账号编号，不认标题和分支名），分支在本仓库，要合进 `main`，不是草稿。
 - `test` 和 `eval` 都通过，别的检查也没有失败或没跑完的，和 `main` 没有冲突。`eval` 分数低也算通过，它只拦跑不起来的情况。
-- 没碰工作流、依赖、安装脚本、第三方库、给 AI 的说明，也没碰 `serve.mjs`、`mcp-server.mjs`（登录、文件权限都在里面）。完整名单在工作流的 `SENSITIVE` 里。
+- 没碰下面三类文件。完整名单在工作流的 `SENSITIVE` 里：
+  - 管合并的规则：`.github/` 等 `.git*`、`AGENTS.md` 这类给 AI 的说明。
+  - 外来的东西：依赖、第三方库、安装脚本、`scripts/`。
+  - 登录和权限：`access.mjs`、`permissions.mjs`，和守着它们的测试。
 - 没有 `hold` 标签。
+
+别的服务端代码（`serve.mjs`、`mcp-server.mjs` 等）测试绿了就合，没有人先看。登录和权限不会跟着放开：
+
+- 开端口、验登录都在 `access.mjs`，请求过了那里才到 `serve.mjs`；起 AI、给工具、给目录都在 `permissions.mjs`。
+- `test/access-guard.test.mjs` 把服务真的开起来，逐个试 `serve.mjs` 里的每个接口，没登录的、别的网站来的都要被挡住；还查别的文件有没有自己开端口、起程序、多给 AI 工具。改服务端时绕过了上面两个文件，`test` 会红。
+
+测试全绿、合了以后却出问题，就是少了测试：修的时候补一个能抓住它的，先确认它在有问题的版本上会红。
 
 合之前还要在**最新的 `main`** 上再测一遍：把「现在的 `main` + 这个 PR」合到临时分支 `auto-merge-test`，在上面跑 `ci`，过了才合，用完就删。PR 自己的 `test` 可能是在旧的 `main` 上跑的，两个 PR 各自都绿，合到一起也会红（#87 和 #90 就是这样）。每个 PR 因此多等一轮 `ci`，约 6 分钟；分支里已经带着最新 `main` 的 PR 不用再测。没过的不合，会在 PR 上留言，等 `main` 或 PR 有新提交再测；想原样重测，删掉那条留言。
 
-一次只合一个，合完在 `main` 上启动 `ci`，过了再合下一个；`main` 的 CI 红了就停下，等人修。工作流自带的 token 合并时不会自己触发 `main` 的 CI，所以要由它启动。
+`workflow_run` 仅响应本仓库 `main` 分支上 `ci` 的成功运行，以及 `stitch/**` 分支上 `ci` 或 `eval-live-visual` 的成功运行（其他分支、fork 以及 `skipped` / `cancelled` / `failure` 结果都不会启动 runner）；若偶发使用非 `stitch/` 前缀分支的 Stitch PR，每半小时一次的 `cron`（`17,47 * * * *`）兜底仍会按账号编号识别并合并。
+
+一次只合一个，合完由独立步骤在 `main` 上派发 `ci.yml`，过了再合下一个；`main` 的 CI 红了就停下，等人修。工作流自带的 `GITHUB_TOKEN` 合并时不会自动触发 `main` 的 `push` CI，且受 GitHub Actions 防递归限制，由默认 `GITHUB_TOKEN` 派发的 `main` `ci.yml` 绿灯后也不会立即再次唤醒 `stitch-auto-merge`：
+
+- **可选即时唤醒（推荐）**：在仓库 Settings → Secrets and variables → Actions 中添加仓库级 secret `STITCH_AUTO_MERGE_TOKEN`，使用仅授予本仓库 `Actions: Read and write` 权限的 fine-grained PAT。配置后，合并后派发的 `main` `ci.yml` 绿灯时会立刻唤醒 `stitch-auto-merge` 继续合并下一个排队 PR。
+- **零配置回退与故障告警**：未配置 `STITCH_AUTO_MERGE_TOKEN` 时自动回退到默认 `GITHUB_TOKEN` 派发 `main` `ci.yml`，待每半小时的 `cron` 兜底唤醒下一个 PR；若密钥过期或派发失败，工作流会输出警告并保留已合并 PR 的 Step Summary。
 
 它自己不检出、不运行 PR 里的代码，只调 GitHub 接口；运行的总是 `main` 上的那份工作流。合并前的测试由 `ci` 跑，它只有只读权限、没有密钥。
 

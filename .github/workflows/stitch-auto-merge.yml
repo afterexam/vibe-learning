@@ -8,6 +8,7 @@ on:
   workflow_run:
     workflows: [ci, eval-live-visual]
     types: [completed]
+    branches: [main, 'stitch/**']
   schedule:
     - cron: "17,47 * * * *" # 兜底：上面的事件漏了，也会半小时内补上
   workflow_dispatch:
@@ -26,7 +27,16 @@ concurrency:
 
 jobs:
   merge:
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        ((github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.name == 'ci') ||
+         (startsWith(github.event.workflow_run.head_branch, 'stitch/') &&
+          (github.event.workflow_run.name == 'ci' ||
+           github.event.workflow_run.name == 'eval-live-visual')))))
     runs-on: ubuntu-24.04
     timeout-minutes: 60 # 要等 ci 跑完，一轮里可能测不止一个 PR
     permissions:
@@ -35,7 +45,9 @@ jobs:
       checks: read # 看检查结果
       actions: write # 启动 ci
     steps:
-      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      - name: Check and merge one Stitch PR
+        id: merge
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
         with:
@@ -51,7 +63,9 @@ jobs:
               /^scripts\//, /^install\.(sh|ps1)$/, /^setup\.mjs$/, /^mac\//,
               /^(plugin|mcp_config)\.json$/, /^(AGENTS|CLAUDE|SKILL)\.md$/,
               /^vendor\/(?!vl-)/, // 第三方库；vl- 开头的是自己写的
-              /^(serve|mcp-server)\.mjs$/, // 登录、文件权限、AI 能用哪些工具
+              // 登录、AI 能用哪些工具、能动哪些文件。serve.mjs 等别的服务端代码不拦：绕不过这两个文件，下面几个测试守着
+              /^(access|permissions)\.mjs$/,
+              /^test\/(access-guard|login-async-scrypt|logout-csrf|source-dirs|files-realpath)\.test\.mjs$/,
             ];
             const OK = new Set(['success', 'skipped', 'neutral']);
             const dry = process.env.DRY_RUN === 'true';
@@ -168,8 +182,45 @@ jobs:
                 continue;
               }
               say(`#${number}：已合`);
-              // 用工作流自带的 token 合并，不会触发 main 上 push 的 ci，要自己启动
-              await github.rest.actions.createWorkflowDispatch({ ...repo, workflow_id: 'ci.yml', ref: 'main' });
+              core.setOutput('merged', 'true');
+              core.setOutput('pr_number', String(number));
               break; // 一次只合一个，等 main 的 ci 过了再合下一个
             }
             await core.summary.write();
+
+      # 用工作流自带的 token 合并不会触发 main 上 push 的 ci，单独派发；
+      # 若配置了最小权限仓库密钥 STITCH_AUTO_MERGE_TOKEN（Actions: Read and write），
+      # 派发出的 main ci 绿灯后会立刻唤醒本工作流继续处理下一个排队 PR，否则由定时任务兜底。
+      - name: Dispatch main CI
+        if: steps.merge.outputs.merged == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PR_NUMBER: ${{ steps.merge.outputs.pr_number }}
+          HAS_CUSTOM_TOKEN: ${{ secrets.STITCH_AUTO_MERGE_TOKEN != '' }}
+        with:
+          github-token: ${{ secrets.STITCH_AUTO_MERGE_TOKEN || github.token }}
+          script: |
+            const prNumber = process.env.PR_NUMBER;
+            const customToken = process.env.HAS_CUSTOM_TOKEN === 'true';
+            const tokenHint = customToken
+              ? '使用自定义密钥 STITCH_AUTO_MERGE_TOKEN（main CI 绿灯后会自动触发下一次检查）'
+              : '使用默认 GITHUB_TOKEN（未配置 STITCH_AUTO_MERGE_TOKEN，main CI 绿灯后由定时任务兜底）';
+            try {
+              await github.rest.actions.createWorkflowDispatch({
+                ...context.repo,
+                workflow_id: 'ci.yml',
+                ref: 'main',
+              });
+              const msg = `已为 #${prNumber} 派发 main 分支的 ci.yml（${tokenHint}）`;
+              core.info(msg);
+              await core.summary.addRaw(`${msg}\n\n`).write();
+            } catch (e) {
+              const status = e.status ?? 'unknown';
+              const detail = e.message ? `：${e.message}` : '';
+              const tokenTip = customToken
+                ? '请检查仓库密钥 STITCH_AUTO_MERGE_TOKEN 是否有效且具备仓库 Actions: Read and write 权限；'
+                : '请检查工作流 actions: write 权限与仓库 Actions 设置；';
+              const warn = `#${prNumber} 已合并，但派发 main 分支的 ci.yml 失败（status=${status}${detail}）。${tokenTip}请手动触发 main 分支的 ci.yml，或等待下次合并前检查。`;
+              core.warning(warn);
+              await core.summary.addRaw(`> ⚠️ ${warn}\n\n`).write();
+            }

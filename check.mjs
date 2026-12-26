@@ -31,7 +31,7 @@ if (caRes.error || !caRes.repaired || !caRes.objs?.length) {
 // 使用共享视觉校验器汇总项目内已保存问答的 SVG 质量门禁状态
 for (const qa of (() => { try { return fs.readdirSync(path.join(dir, 'data', 'qa')).filter((n) => n.endsWith('.json')).map((n) => JSON.parse(fs.readFileSync(path.join(dir, 'data', 'qa', n), 'utf8'))).filter(Boolean); } catch { return []; } })()) {
   if (!Array.isArray(qa.blocks) || qa.lesson) continue;
-  const vr = validateBlocks(qa.blocks, { requireView: false });
+  const vr = validateBlocks(qa.blocks, { requireView: false, card: qa.card === true });
   if (!vr.ok) for (const err of vr.errors) console.warn(`视觉校验提醒（${qa.id}）：${err}`);}
 // 页面从本机服务的 /_vendor/ 取开源库；这里用 file:// 打开，换成 vendor/ 的文件地址
 const pageHtml = renderTopic(dir).replaceAll('"/_vendor/', '"' + pathToFileURL(path.join(HERE, 'vendor')).href + '/');
@@ -93,7 +93,7 @@ const fixture = {
     // 回归样例：隐藏 .st-off 步含 10px 小字标注（保持跨步 --vl-svg-min-w 稳定且桌面端零溢出）
     { t: 'view', kind: 'steps', title: '隐藏步含 10px 标注分步图', alt: '两步分步图，第二步含 10px 标注', steps: [{ md: '第一步：展示主框（第二步 10px 标注当前隐藏）' }, { md: '第二步：展开 10px 细粒度标注' }], svg: '<svg viewBox="0 0 720 150"><rect x="20" y="20" width="680" height="110" rx="10" style="fill:var(--sheet);stroke:var(--rule)"/><g data-step="1"><text x="360" y="66" text-anchor="middle" font-size="15" font-weight="bold">第一步主图</text></g><g data-step="2"><text x="360" y="106" text-anchor="middle" font-size="10" style="fill:var(--ink-2)">第二步 10px 隐藏标注</text></g></svg>' },
     { t: 'img', items: [{ src: 'media/样例.jpg', caption: '一张截图的说明，长一点看看换行' }, { src: 'media/样例二.jpg', caption: '第二张' }] },
-    { t: 'fold', kind: 'quiz', title: 'Q1　一道自测题，题目比较长，看看折起来的时候怎么换行', md: '答案。' },
+    { t: 'fold', kind: 'quiz', title: 'Q1　一道自测题，带公式 $E = mc^2$，题目比较长，看看折起来的时候怎么换行', md: '答案。' },
   ],
 };
 // 两条备注：一条从样例回答的开头长出来、里面追问过一次；另一条是备注的备注
@@ -675,6 +675,12 @@ const runner = `<script>
     () => {
       const s = sample();
       if (!s) { out.push({ where: '开头那页', kind: '找不到样例回答', detail: '' }); return; }
+      const fsum = s.querySelector('details.fold-quiz > summary');
+      if (fsum && window.katex) {
+        if (!fsum.querySelector('.katex') || fsum.textContent.includes("$E = mc^2$")) {
+          out.push({ where: '开头那页', kind: '折叠块标题里的公式没排版', detail: fsum.textContent.slice(0, 60) });
+        }
+      }
       if (!s.querySelector('mark.hl')) out.push({ where: '开头那页', kind: '存下的标记没显示', detail: '' });
       const cm = s.querySelector('.cm[data-t="zz-t1"]');
       if (railVisible()) {
