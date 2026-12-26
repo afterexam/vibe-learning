@@ -19,7 +19,7 @@ import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopicAsync, codeRevAsync, listTopicSlugsAsync, statTopicLightFingerprint, sameLightFingerprint, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
 import { SVG_POLICY, createGateMap, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, appendMathErrorTelemetry, summarizeTelemetry, isAskBack } from './visual-validator.mjs';
-import { HOST, UPLOAD_NAME, createAccess, randomToken, validAppToken } from './access.mjs';
+import { HOST, UPLOAD_NAME, createAccess, randomToken, validAppToken, COMPRESS_MIN_BYTES, pickEncoding, compressBuffer, variantEtag, sendCompressed } from './access.mjs';
 import { appRule, createPermissions, grantTools, isPathInsideDir, topicFile } from './permissions.mjs';
 import { repairAnswer } from './answer-repair.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, reportFeedback, crumb, inRequest, routeOf, count, head, tail, hostOf, task, taskOutcome, taskDefault, taskAttrs, step, startStep } from './sentry.mjs';
@@ -170,7 +170,7 @@ async function handle(req, res) {
   const url = new URL(req.url, BASE);
   if (url.pathname === '/__vl') return json(res, 200, { app: APP, pid: process.pid, code: CODE });
   // 页面用的几个开源库（Markdown、清理 HTML、公式），放在本机，不从网上取
-  if (url.pathname.startsWith('/_vendor/') && req.method === 'GET') return sendVendor(res, url.pathname.slice(9));
+  if (url.pathname.startsWith('/_vendor/') && req.method === 'GET') return sendVendor(req, res, url.pathname.slice(9));
   const parts = url.pathname.split('/').filter(Boolean);
 
   // 首页：学过的项目，和开新项目的输入框
@@ -673,19 +673,42 @@ async function getHomeSnapshot() {
   }
   return snap;
 }
-async function sendHome(req, res) {
-  const snap = await getHomeSnapshot();
-  if (etagMatches(req.headers['if-none-match'], snap.etag)) {
-    res.writeHead(304, { ETag: snap.etag, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+function sendJsonSnapshot(req, res, snap, cacheControl) {
+  if (!snap.raw) snap.raw = Buffer.from(snap.body, 'utf8');
+  const enc = snap.raw.length >= COMPRESS_MIN_BYTES ? pickEncoding(req?.headers?.['accept-encoding']) : '';
+  const etag = variantEtag(snap.etag, enc);
+  if (cacheControl !== 'no-store' && req && etagMatches(req.headers['if-none-match'], etag)) {
+    res.writeHead(304, {
+      ETag: etag,
+      'Cache-Control': cacheControl,
+      Vary: 'Accept-Encoding',
+      'X-Content-Type-Options': 'nosniff',
+    });
     return res.end();
   }
-  res.writeHead(200, {
+  let bodyBuf = snap.raw;
+  if (enc === 'br') {
+    if (!snap.br) snap.br = compressBuffer(snap.raw, 'br');
+    bodyBuf = snap.br;
+  } else if (enc === 'gzip') {
+    if (!snap.gzip) snap.gzip = compressBuffer(snap.raw, 'gzip');
+    bodyBuf = snap.gzip;
+  }
+  const isHead = req?.method === 'HEAD';
+  const headers = {
     'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-cache',
-    ETag: snap.etag,
+    'Cache-Control': cacheControl,
+    ETag: etag,
+    Vary: 'Accept-Encoding',
     'X-Content-Type-Options': 'nosniff',
-  });
-  return res.end(snap.body);
+  };
+  if (enc) headers['Content-Encoding'] = enc;
+  if (!isHead) headers['Content-Length'] = bodyBuf.length;
+  res.writeHead(200, headers);
+  return res.end(isHead ? undefined : bodyBuf);
+}
+async function sendHome(req, res) {
+  return sendJsonSnapshot(req, res, await getHomeSnapshot(), 'no-cache');
 }
 // course：打开的是哪门课的页（没有就是首页）
 async function homePage(course) {
@@ -2227,27 +2250,10 @@ async function getProfileSnapshot() {
   return snap;
 }
 async function sendProfile(req, res) {
-  const snap = await getProfileSnapshot();
-  if (etagMatches(req.headers['if-none-match'], snap.etag)) {
-    res.writeHead(304, { ETag: snap.etag, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
-    return res.end();
-  }
-  res.writeHead(200, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-cache',
-    ETag: snap.etag,
-    'X-Content-Type-Options': 'nosniff',
-  });
-  return res.end(snap.body);
+  return sendJsonSnapshot(req, res, await getProfileSnapshot(), 'no-cache');
 }
 function sendProfileSnapNoStore(res, snap) {
-  res.writeHead(200, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    ETag: snap.etag,
-    'X-Content-Type-Options': 'nosniff',
-  });
-  return res.end(snap.body);
+  return sendJsonSnapshot(res.req, res, snap, 'no-store');
 }
 async function profilePage() {
   const [tpl, snap] = await Promise.all([fsp.readFile(path.join(HERE, 'profile.html'), 'utf8'), getProfileSnapshot()]);
@@ -2520,14 +2526,62 @@ async function listFilesAsync(dir, { sort = true } = {}) {
 
 // ---------- 页面用的开源库：vendor/ 下的文件 ----------
 const VENDOR_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2' };
-function sendVendor(res, rel) {
+const VENDOR_COMPRESSIBLE = new Set(['.js', '.css']);
+const VENDOR_CACHE = new Map(); // absPath -> { mtimeMs, size, raw, etag, br, gzip }
+async function sendVendor(req, res, rel) {
   const base = path.join(HERE, 'vendor');
   const f = path.resolve(base, rel);
-  const type = VENDOR_TYPES[path.extname(f)];
-  if (!type || !f.startsWith(base + path.sep) || !fs.existsSync(f)) return json(res, 404, { error: 'not_found' });
-  // vl- 开头的是这个项目自己的脚本（比如自定义 API），会跟着更新，不让浏览器缓存
-  res.writeHead(200, { 'Content-Type': type, 'Cache-Control': path.basename(f).startsWith('vl-') ? 'no-cache' : 'max-age=86400', 'X-Content-Type-Options': 'nosniff' });
-  fs.createReadStream(f).pipe(res);
+  const ext = path.extname(f).toLowerCase();
+  const type = VENDOR_TYPES[ext];
+  if (!type || !f.startsWith(base + path.sep)) return json(res, 404, { error: 'not_found' });
+  let st;
+  try { st = await fsp.stat(f); } catch {
+    VENDOR_CACHE.delete(f);
+    return json(res, 404, { error: 'not_found' });
+  }
+  if (!st.isFile()) return json(res, 404, { error: 'not_found' });
+  let entry = VENDOR_CACHE.get(f);
+  if (!entry || entry.mtimeMs !== st.mtimeMs || entry.size !== st.size) {
+    let raw;
+    try { raw = await fsp.readFile(f); } catch {
+      VENDOR_CACHE.delete(f);
+      return json(res, 404, { error: 'not_found' });
+    }
+    const etag = '"' + crypto.createHash('sha256').update(raw).digest('base64url') + '"';
+    entry = { mtimeMs: st.mtimeMs, size: st.size, raw, etag, br: null, gzip: null };
+    VENDOR_CACHE.set(f, entry);
+  }
+  // vl- 开头的是这个项目自己的脚本（比如自定义 API），会跟着更新，每次协商验证
+  const cacheControl = path.basename(f).startsWith('vl-') ? 'no-cache' : 'max-age=86400';
+  const compressible = VENDOR_COMPRESSIBLE.has(ext);
+  const enc = compressible && entry.raw.length >= COMPRESS_MIN_BYTES ? pickEncoding(req.headers['accept-encoding']) : '';
+  const etag = compressible ? variantEtag(entry.etag, enc) : entry.etag;
+  if (etagMatches(req.headers['if-none-match'], etag)) {
+    const h304 = { ETag: etag, 'Cache-Control': cacheControl, 'X-Content-Type-Options': 'nosniff' };
+    if (compressible) h304.Vary = 'Accept-Encoding';
+    res.writeHead(304, h304);
+    return res.end();
+  }
+  let bodyBuf = entry.raw;
+  if (enc === 'br') {
+    if (!entry.br) entry.br = compressBuffer(entry.raw, 'br');
+    bodyBuf = entry.br;
+  } else if (enc === 'gzip') {
+    if (!entry.gzip) entry.gzip = compressBuffer(entry.raw, 'gzip');
+    bodyBuf = entry.gzip;
+  }
+  const isHead = req.method === 'HEAD';
+  const headers = {
+    'Content-Type': type,
+    'Cache-Control': cacheControl,
+    ETag: etag,
+    'X-Content-Type-Options': 'nosniff',
+  };
+  if (compressible) headers.Vary = 'Accept-Encoding';
+  if (enc) headers['Content-Encoding'] = enc;
+  if (!isHead) headers['Content-Length'] = bodyBuf.length;
+  res.writeHead(200, headers);
+  return res.end(isHead ? undefined : bodyBuf);
 }
 
 // ---------- 课程：截图和视频 ----------
@@ -4251,8 +4305,12 @@ function readBody(req, res, max = MAX_BODY) {
 }
 
 function json(res, code, v) {
-  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-  res.end(JSON.stringify(v));
+  const raw = Buffer.from(JSON.stringify(v), 'utf8');
+  sendCompressed(res, code, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  }, raw);
 }
 
 export {

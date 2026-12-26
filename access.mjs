@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { count, capture, report } from './sentry.mjs';
 
 export const HOST = '127.0.0.1';
@@ -45,12 +46,75 @@ function buildPageCsp(nonce, frameAncestors) {
   ].join('; ');
 }
 
+export const COMPRESS_MIN_BYTES = 1024;
+const BROTLI_OPTS = { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } };
+const GZIP_OPTS = { level: 6 };
+
+// 按 RFC 9110 解析 Accept-Encoding：忽略 q=0，按权重比较，同权重优先 br，其次 gzip
+export function pickEncoding(acceptEncoding) {
+  if (!acceptEncoding) return '';
+  let brQ = null;
+  let gzipQ = null;
+  let starQ = null;
+  for (const raw of String(acceptEncoding).split(',')) {
+    const parts = raw.trim().split(';');
+    const token = parts[0].trim().toLowerCase();
+    if (!token) continue;
+    let q = 1;
+    let valid = true;
+    for (let i = 1; i < parts.length; i++) {
+      const m = /^\s*q\s*=\s*([01](?:\.\d+)?|\.\d+)\s*$/i.exec(parts[i]);
+      if (m) {
+        q = Number(m[1]);
+        if (!Number.isFinite(q) || q < 0 || q > 1) valid = false;
+        break;
+      }
+      if (/^\s*q\s*=/i.test(parts[i])) {
+        valid = false;
+        break;
+      }
+    }
+    if (!valid) continue;
+    if (token === 'br') brQ = brQ === null ? q : Math.max(brQ, q);
+    else if (token === 'gzip' || token === 'x-gzip') gzipQ = gzipQ === null ? q : Math.max(gzipQ, q);
+    else if (token === '*') starQ = starQ === null ? q : Math.max(starQ, q);
+  }
+  const effBr = brQ !== null ? brQ : (starQ !== null ? starQ : 0);
+  const effGzip = gzipQ !== null ? gzipQ : (starQ !== null ? starQ : 0);
+  if (effBr <= 0 && effGzip <= 0) return '';
+  return effBr >= effGzip ? 'br' : 'gzip';
+}
+
+export function compressBuffer(buf, enc) {
+  if (enc === 'br') return zlib.brotliCompressSync(buf, BROTLI_OPTS);
+  if (enc === 'gzip') return zlib.gzipSync(buf, GZIP_OPTS);
+  return buf;
+}
+
+export function variantEtag(baseEtag, enc) {
+  if (!enc || !baseEtag) return baseEtag;
+  return baseEtag.endsWith('"') ? baseEtag.slice(0, -1) + '-' + enc + '"' : baseEtag + '-' + enc;
+}
+
+export function sendCompressed(res, code, headers, rawBuf) {
+  const buf = Buffer.isBuffer(rawBuf) ? rawBuf : Buffer.from(String(rawBuf ?? ''), 'utf8');
+  const enc = buf.length >= COMPRESS_MIN_BYTES ? pickEncoding(res.req?.headers?.['accept-encoding']) : '';
+  const out = enc ? compressBuffer(buf, enc) : buf;
+  const isHead = res.req?.method === 'HEAD';
+  const h = { ...headers, Vary: 'Accept-Encoding' };
+  if (enc) h['Content-Encoding'] = enc;
+  if (!isHead) h['Content-Length'] = out.length;
+  res.writeHead(code, h);
+  res.end(isHead ? undefined : out);
+}
+
 function htmlHeaders({ csp, xFrameOptions }) {
   const h = {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': csp,
+    Vary: 'Accept-Encoding',
   };
   if (xFrameOptions) h['X-Frame-Options'] = xFrameOptions;
   return h;
@@ -102,8 +166,7 @@ export function randomToken() {
 const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function loginPage(here, res, code, err, next) {
   const themeCss = fs.readFileSync(path.join(here, 'vendor', 'vl-theme.css'), 'utf8').replace(/<\/style/gi, '<\\/style');
-  res.writeHead(code, htmlHeaders({ csp: LOGIN_CSP, xFrameOptions: 'DENY' }));
-  res.end(`<!DOCTYPE html>
+  const body = `<!DOCTYPE html>
 <html lang="zh-CN">
 <title>Vibe Learning</title>
 <meta charset="utf-8">
@@ -132,7 +195,8 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   </form>
   ${err ? `<p class="err" role="alert">${escHtml(err)}</p>` : ''}
 </main>
-`);
+`;
+  sendCompressed(res, code, htmlHeaders({ csp: LOGIN_CSP, xFrameOptions: 'DENY' }), Buffer.from(body, 'utf8'));
 }
 
 // root 数据目录，here 代码目录；json(res, code, 对象) 回一个 JSON；agentKind() 现在用哪个 AI
@@ -280,8 +344,7 @@ export function createAccess({ root, port, here, json, agentKind }) {
     const nonce = crypto.randomBytes(16).toString('base64');
     const { frameAncestors, xFrameOptions } = framePolicy();
     const content = String(body ?? '').replace(/^<script>$/gm, `<script nonce="${nonce}">`);
-    res.writeHead(200, htmlHeaders({ csp: buildPageCsp(nonce, frameAncestors), xFrameOptions }));
-    res.end(content);
+    sendCompressed(res, 200, htmlHeaders({ csp: buildPageCsp(nonce, frameAncestors), xFrameOptions }), Buffer.from(content, 'utf8'));
   }
 
   // 返回 'app'（插件，凭口令）、'page'（页面和接口）；没让进的已经回过了，返回 null
