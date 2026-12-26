@@ -172,10 +172,22 @@ export function codeRev() {
   const m = (f) => { try { return fs.statSync(path.join(HERE, f)).mtimeMs; } catch { return 0; } };
   return Math.max(m('template.html'), m('answer-spec.md'), m('home.html'), m('profile.html'), m('vendor/vl-theme.css'), m('vendor/vl-svg.css'), m('vendor/vl-math.js'), m('vendor/vl-svg.js'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js'), m('vendor/vl-upload.js'), m('visual-validator.mjs'), m('view-schema.mjs'));
 }
+const CODE_REV_TTL_MS = 10_000;
+let codeRevCache = null; // { value, expiresAt }
+let codeRevInflight = null;
 export async function codeRevAsync() {
+  const now = Date.now();
+  if (codeRevCache && codeRevCache.expiresAt > now) return codeRevCache.value;
+  if (codeRevInflight) return codeRevInflight;
   const m = async (f) => { try { return (await fsp.stat(path.join(HERE, f))).mtimeMs; } catch { return 0; } };
-  const rs = await Promise.all([m('template.html'), m('answer-spec.md'), m('home.html'), m('profile.html'), m('vendor/vl-theme.css'), m('vendor/vl-svg.css'), m('vendor/vl-math.js'), m('vendor/vl-svg.js'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js'), m('vendor/vl-upload.js'), m('visual-validator.mjs'), m('view-schema.mjs')]);
-  return Math.max(...rs);
+  codeRevInflight = Promise.all([m('template.html'), m('answer-spec.md'), m('home.html'), m('profile.html'), m('vendor/vl-theme.css'), m('vendor/vl-svg.css'), m('vendor/vl-math.js'), m('vendor/vl-svg.js'), m('vendor/vl-a11y.css'), m('vendor/vl-a11y.js'), m('vendor/vl-upload.js'), m('visual-validator.mjs'), m('view-schema.mjs')])
+    .then((rs) => {
+      const value = Math.max(...rs);
+      codeRevCache = { value, expiresAt: Date.now() + CODE_REV_TTL_MS };
+      return value;
+    })
+    .finally(() => { codeRevInflight = null; });
+  return codeRevInflight;
 }
 
 // 首页用：每个学习项目的标题、问了几个问题、最后问的是什么、什么时候

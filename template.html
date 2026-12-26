@@ -63,10 +63,10 @@ a { color: var(--accent); }
 .btn.home { display: grid; place-items: center; width: 34px; height: 32px; padding: 0; text-decoration: none; color: var(--ink-2); }
 .btn.home:hover { color: var(--ink); }
 .top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; padding: 10px max(16px, env(safe-area-inset-right, 0px)) 10px max(16px, env(safe-area-inset-left, 0px)); border-bottom: 1px solid var(--rule); background: var(--sheet); }
-.crumbs { flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; white-space: nowrap; }
+.crumbs { flex: 1 1 180px; min-width: 0; display: flex; align-items: center; overflow: hidden; white-space: nowrap; }
 .crumb { border: 0; background: none; padding: 2px 6px; border-radius: 6px; cursor: pointer; font: 700 18px/1.3 var(--f-display); color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .crumb:hover { background: var(--code-bg); }
-.crumb-up { flex: none; padding: 2px 6px; border-radius: 6px; color: var(--ink-2); font-size: 15px; text-decoration: none; }
+.crumb-up { flex: 0 1 auto; min-width: 0; max-width: 45%; padding: 2px 6px; border-radius: 6px; color: var(--ink-2); font-size: 15px; text-decoration: none; overflow: hidden; text-overflow: ellipsis; }
 .crumb-up:hover { background: var(--code-bg); color: var(--ink); }
 .crumb-sep { flex: none; color: var(--ink-3); margin: 0 2px; }
 /* 这个项目用的回答模式：快速 / 深度思考 */
@@ -95,7 +95,7 @@ a { color: var(--accent); }
 .toc-acts button:hover { color: var(--ink); border-color: var(--ink-3); }
 .toc-busy { font-size: 12px; color: var(--ink-3); }
 .toc-at { flex: none; font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
-.toc-chap { display: flex; align-items: center; gap: 4px; width: calc(100% - 8px); margin: 12px 0 2px 8px; padding: 0; border: 0; background: none; text-align: left; font: inherit; font-size: 12px; font-weight: 600; color: var(--ink-3); cursor: pointer; }
+.toc-chap { display: flex; align-items: center; gap: 4px; width: calc(100% - 8px); min-height: 24px; margin: 10px 0 4px 8px; padding: 3px 0; box-sizing: border-box; border: 0; background: none; text-align: left; font: inherit; font-size: 12px; font-weight: 600; color: var(--ink-3); cursor: pointer; }
 .toc-chap:hover { color: var(--ink-2); }
 .toc-chap i { font-style: normal; width: 1em; flex: none; }
 .toc-head .toc-title { flex: none; white-space: nowrap; }
@@ -207,7 +207,7 @@ button.trail-i:hover { color: var(--accent); }
 /* 提问框上面切模式：深度思考 / 快速。只有一个模式时不显示 */
 .modesel { position: relative; display: inline-flex; align-self: center; flex: none; margin: 0; }
 .modesel-btn { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px 5px 12px; border: 1px solid var(--rule-ui); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 13px; cursor: pointer; transition: border-color .15s, color .15s; }
-.modesel-btn:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); color: var(--ink); }
+.modesel-btn:hover { border-color: var(--border-interactive-hover); color: var(--ink); }
 .modesel.open .modesel-btn { border-color: var(--accent); color: var(--accent); }
 .modesel-caret { opacity: .65; transition: transform .15s; }
 .modesel.open .modesel-caret { transform: rotate(180deg); }
@@ -235,7 +235,7 @@ tspan.cm.on { fill: var(--accent); }
 .cm { border-bottom: 2px solid color-mix(in srgb, var(--accent) 50%, transparent); background: color-mix(in srgb, var(--accent) 6%, transparent); cursor: pointer; }
 .cm.on { border-bottom-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .card { position: absolute; left: 0; width: min(100%, 340px); container-type: inline-size; background: var(--sheet); border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; line-height: 1.6; transition: top .18s ease, box-shadow .18s; cursor: pointer; }
-.card:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); }
+.card:hover { border-color: var(--border-interactive-hover); }
 .card.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), var(--shadow); z-index: 2; }
 .card-quote { border-left: 3px solid var(--marker); padding-left: 8px; color: var(--ink-3); font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .card-body { max-height: 240px; overflow: hidden; }
@@ -267,8 +267,8 @@ tspan.cm.on { fill: var(--accent); }
 .a { position: relative; }
 .ico { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 1px solid var(--rule-ui); border-radius: 50%; background: var(--sheet); color: var(--ink-3); cursor: pointer; transition: opacity .12s, color .12s, border-color .12s; }
 .ico svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.ico:hover { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); }
-.ico.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); background: var(--accent-soft); }
+.ico:hover { color: var(--accent); border-color: var(--border-interactive-hover); }
+.ico.on { color: var(--accent); border-color: var(--border-interactive-active); background: var(--accent-soft); }
 /* [data-tip] 悬浮提示由 vendor/vl-a11y.js 挂载到 document.body 的真实 DOM 节点统一渲染（WCAG 2.2 SC 1.4.13） */
 .rt { position: absolute; top: -12px; right: -12px; z-index: 3; opacity: 0; }
 .qa:hover .rt, .rt:focus-visible, .rt.on { opacity: 1; }
@@ -308,13 +308,13 @@ tspan.cm.on { fill: var(--accent); }
 .rt-list h1 { font: 700 26px/1.3 var(--f-display); margin: 0 0 18px; }
 .rt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
 .rt-card { display: flex; flex-direction: column; gap: 6px; min-height: 112px; padding: 13px 15px; border: 1px solid var(--rule); border-radius: 12px; background: var(--sheet); text-align: left; font: inherit; color: inherit; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
-.rt-card:hover { border-color: color-mix(in srgb, var(--accent) 40%, var(--rule)); box-shadow: var(--shadow); }
+.rt-card:hover { border-color: var(--border-interactive-hover); box-shadow: var(--shadow); }
 .rt-card[data-tag] { background: var(--tc); border-color: color-mix(in srgb, var(--te) 25%, var(--rule)); }
 .rt-card b { font-weight: 600; font-size: 15px; line-height: 1.45; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .rt-card p { margin: 0; flex: 1; color: var(--ink-2); font-size: 13.5px; line-height: 1.55; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .rt-card span { color: var(--ink-3); font-size: 12.5px; }
 .toc > ul > li.toc-group { margin-top: 14px; }
-.btn.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--rule)); }
+.btn.on { color: var(--accent); border-color: var(--border-interactive-active); }
 .flash { animation: flash 1.8s ease-out; }
 @keyframes flash { 0%, 40% { box-shadow: 0 0 0 3px var(--marker); } 100% { box-shadow: 0 0 0 3px transparent; } }
 
@@ -421,7 +421,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .sq { display: grid; grid-template-columns: minmax(0, var(--lw, 1fr)) minmax(0, 1fr); column-gap: 20px; }
 .sq-lanes { position: relative; display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); }
 .sq-head { text-align: center; padding-bottom: 4px; }
-.sq-head span { display: inline-block; max-width: calc(100% - 4px); font-size: 12.5px; font-weight: 600; line-height: 1.35; padding: 3px 9px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); overflow-wrap: anywhere; }
+.sq-head > div > span { display: inline-block; max-width: calc(100% - 4px); font-size: 12.5px; font-weight: 600; line-height: 1.35; padding: 3px 9px; border-radius: 99px; background: var(--accent-soft); color: var(--accent); overflow-wrap: anywhere; }
 .sq-cell { min-height: 48px; }
 .sq-life { position: absolute; top: 0; bottom: 0; border-left: 1.5px dashed var(--rule); }
 .sq-arr { position: absolute; top: 24px; height: 0; border-top: 2px solid var(--accent); }
@@ -619,6 +619,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   .a { padding: 16px; }
   .q { font-size: 18px; }
   .dw { overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
+}
+@media (max-width: 640px) {
+  .top { gap: 8px 10px; }
+  .crumbs { flex: 1 0 100%; order: 1; min-width: 0; gap: 6px; padding-top: 8px; border-top: 1px solid var(--rule); }
+  button.crumb { flex: 0 1 auto; min-width: 44px; min-height: 28px; padding: 2px 6px; line-height: 24px; text-align: left; }
+  .crumb-up { max-width: 42%; }
+  .mode-badge { margin-left: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
@@ -915,14 +922,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const steps = objArr(v.steps, 10);
       const actors = arr(v.actors).filter((a) => isObj(a) && a.id).slice(0, 5);
       if (!actors.length) {
-        return '<ol class="fl">' + steps.map((s, i) => '<li><span class="fn">' + (i + 1) + '</span><div><b>' + esc(s.title) + '</b><div class="md">' + md(s.body || '') + '</div></div></li>').join('') + '</ol>';
+        return '<ol class="fl">' + steps.map((s, i) => '<li><span class="fn">' + (i + 1) + '</span><div><b>' + mathText(s.title) + '</b><div class="md">' + md(s.body || '') + '</div></div></li>').join('') + '</ol>';
       }
       // 时序图：每个角色一条竖线，每一步画一条从谁到谁的箭头，旁边写这一步在干什么
       const n = actors.length;
       const col = (id) => actors.findIndex((a) => a.id === id);
       const mid = (i) => ((i + 0.5) / n) * 100;
       const lives = actors.map((_, i) => '<span class="sq-life" style="left:' + pct(mid(i)) + '"></span>').join('');
-      let h = '<div class="sq" style="--n:' + n + ';--lw:' + Math.max(0.8, n * 0.3).toFixed(1) + 'fr"><div class="sq-lanes sq-head">' + actors.map((a) => '<div><span>' + esc(a.name || a.id) + '</span></div>').join('') + '</div><div class="sq-gap"></div>';
+      let h = '<div class="sq" style="--n:' + n + ';--lw:' + Math.max(0.8, n * 0.3).toFixed(1) + 'fr"><div class="sq-lanes sq-head">' + actors.map((a) => '<div><span>' + mathText(a.name || a.id) + '</span></div>').join('') + '</div><div class="sq-gap"></div>';
       steps.forEach((s, k) => {
         const a = col(s.from);
         const b = col(s.to);
@@ -935,7 +942,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         } else if (at >= 0 || a >= 0) {
           g = '<span class="sq-num at" style="left:' + pct(mid(at >= 0 ? at : a)) + '">' + (k + 1) + '</span>';
         }
-        h += '<div class="sq-lanes sq-cell">' + lives + g + '</div><div class="sq-txt"><b><i>' + (k + 1) + '</i>' + esc(s.title) + '</b>' + (s.body ? '<div class="md">' + md(s.body) + '</div>' : '') + '</div>';
+        h += '<div class="sq-lanes sq-cell">' + lives + g + '</div><div class="sq-txt"><b><i>' + (k + 1) + '</i>' + mathText(s.title) + '</b>' + (s.body ? '<div class="md">' + md(s.body) + '</div>' : '') + '</div>';
       });
       return h + '</div>';
     },
@@ -1113,21 +1120,61 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     for (const it of items) syncSmilMotion(it.svg);
   }
+  // 带容量上限的 LRU 缓存：按不可变内容签名缓存单块与单条 QA 的 HTML，避免重复 Markdown/KaTeX/SVG 净化
+  function createLRU(limit) {
+    const map = new Map();
+    return {
+      get(k) {
+        if (!map.has(k)) return undefined;
+        const v = map.get(k);
+        map.delete(k);
+        map.set(k, v);
+        return v;
+      },
+      set(k, v) {
+        if (map.has(k)) map.delete(k);
+        else if (map.size >= limit) map.delete(map.keys().next().value);
+        map.set(k, v);
+        return v;
+      },
+      clear() { map.clear(); },
+      get size() { return map.size; },
+    };
+  }
+  const blockCache = createLRU(600);
+  const viewKeyReplacer = (k, v) => (k === 'kept' ? undefined : v);
   // 课程的截图在项目的 media/ 里，只认这个目录里的相对地址
   const mediaSrc = (src) => (/^media\/[^/]+$/.test(String(src)) ? 'media/' + encodeURIComponent(String(src).slice(6)) : '');
   // key：这一块是哪个问答的第几块，折叠块靠它记住开着没有
   function blockHTML(b, key) {
     if (!b) return '';
-    if (b.t === 'text') return '<div class="md a-text">' + md(b.md) + '</div>';
-    if (b.t === 'view') return viewHTML(b);
+    if (b.t === 'text') {
+      const ck = 't\0' + String(b.md == null ? '' : b.md);
+      const hit = blockCache.get(ck);
+      if (hit !== undefined) return hit;
+      return blockCache.set(ck, '<div class="md a-text">' + md(b.md) + '</div>');
+    }
+    if (b.t === 'view') {
+      let ck = '';
+      try { ck = 'v\0' + JSON.stringify(b, viewKeyReplacer); } catch { ck = ''; }
+      if (ck) {
+        const hit = blockCache.get(ck);
+        if (hit !== undefined) return hit;
+        return blockCache.set(ck, viewHTML(b));
+      }
+      return viewHTML(b);
+    }
     // 截图：一排小图，点了看大图
     if (b.t === 'img') {
       const items = arr(b.items).filter((it) => it && mediaSrc(it.src));
       return items.length ? '<div class="shots">' + items.map((it, idx) => '<figure class="shot"><img src="' + esc(mediaSrc(it.src)) + '" alt="' + esc(it.caption || ('课程截图 ' + (idx + 1))) + '" loading="lazy" data-zoom>' + (it.caption ? '<figcaption>' + esc(it.caption) + '</figcaption>' : '') + '</figure>').join('') + '</div>' : '';
     }
-    // 折叠块：老师原话（raw）、自测题（quiz，标题是题目，点开是答案）
+    // 折叠块：老师原话（raw）、自测题（quiz，标题是题目，点开是答案）；缓存内部 HTML，展开态留在外层 <details>
     if (b.t === 'fold') {
-      return '<details class="fold' + (b.kind ? ' fold-' + esc(b.kind) : '') + '"' + (key ? ' data-fold="' + esc(key) + '"' + (S.open.has(key) ? ' open' : '') : '') + '><summary>' + mathText(b.title) + '</summary><div class="md">' + md(b.md) + '</div></details>';
+      const ck = 'f\0' + String(b.title == null ? '' : b.title) + '\0' + String(b.md == null ? '' : b.md);
+      let inner = blockCache.get(ck);
+      if (inner === undefined) inner = blockCache.set(ck, '<summary>' + mathText(b.title) + '</summary><div class="md">' + md(b.md) + '</div>');
+      return '<details class="fold' + (b.kind ? ' fold-' + esc(b.kind) : '') + '"' + (key ? ' data-fold="' + esc(key) + '"' + (S.open.has(key) ? ' open' : '') : '') + '>' + inner + '</details>';
     }
     if (b.t === 'saved') {
       const name = String(b.path).replace(/^\.?\/?files\//, '');
@@ -1761,7 +1808,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (S.pends.get(t || '') === p) S.pends.delete(t || '');
     };
     if (p.card) { delete S.inputs[t]; S.active = t; } else if (!opt.bg) { $('ask-input').value = ''; autosize(); S.imgs = []; renderImgs(); }
-    renderStream(!p.card && !p.near && !opt.bg);
+    if (!mountPending(p, !p.card && !p.near && !opt.bg)) renderStream(!p.card && !p.near && !opt.bg);
     // 课程里在某一块旁边问的：回答接在那一块后面，滚过去看它
     if (p.near) { const el = pendEl(p); if (el) el.closest('.qa').scrollIntoView({ block: 'start' }); }
     renderComposer();
@@ -1805,6 +1852,15 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     } catch (e) {
       const code = (e && e.code) || 'upstream_error';
       const blocks = toBlocks(parseObjects((e && e.text) || p.text), '');
+      // 手机锁屏、切后台、网络抖一下，流会断，可服务端照样接着答（页面断开后台接着答）。
+      // 先问一下服务端：这一问它收着了（还在答，或已经存好），就别把问题塞回提问框、也别报错，等它自己出现
+      const kept = !blocks.length && code !== 'cancelled' && code !== 'busy' && await serverKept(p.qid);
+      if (kept) {
+        dropP();
+        renderStream();
+        toast('连接断了一下，回答还在后台接着写，好了会自己出来。');
+        return;
+      }
       if (blocks.length && code !== 'cancelled') await settle(p, blocks, true);
       else {
         dropP();
@@ -1826,6 +1882,18 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       renderComposer();
     }
   }
+  // 流断了以后：服务端是不是还收着这一问（在答，或回答已经存下了）
+  async function serverKept(qid) {
+    if (!qid) return false;
+    await new Promise((r) => setTimeout(r, 2000)); // 服务端断开 1.5 秒后才转成后台接着答
+    try {
+      const r = await fetch('api/rev', { cache: 'no-store' });
+      if (!r.ok) return false;
+      const j = await r.json();
+      const lives = Array.isArray(j.lives) ? j.lives : j.live ? [j.live] : [];
+      return lives.some((L) => L && L.id === qid) || !!(j.docs && j.docs['qa/' + qid]);
+    } catch { return false; }
+  }
   async function settle(p, blocks, interrupted, dropped) {
     clearPendingPreview(p);
     if (p.frame) { cancelAnimationFrame(p.frame); p.frame = 0; }
@@ -1837,7 +1905,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     S.qas.push(qa);
     invalidateQAIndex();
     if (S.draft && S.draft.t === p.t) S.draft = null;
-    renderStream();
+    if (!settlePendingInPlace(p, qa)) renderStream();
     if (window.VLA11y) window.VLA11y.announce(interrupted ? '回答中断，已显示收到的部分' : '回答完成', { key: 'ask:' + p.qid, force: true });
     if (await saveQA(qa)) autoTitle(qa);
   }
@@ -1985,19 +2053,49 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     return '<div class="fb" data-fb="' + esc(qa.id) + '" role="group" aria-label="这个回答有帮助吗">' + b('up', '赞', ICON_UP) + b('down', '踩', ICON_DOWN) +
       (open ? '<form class="fb-r" data-fbr="' + esc(qa.id) + '"><input class="fb-in" type="text" maxlength="500" enterkeyhint="send" autocomplete="off" placeholder="可选：说说原因" aria-label="可选：说说原因（回车发送，Esc 跳过）" value="' + esc(S.fbDraft) + '"><button type="submit" class="fb-b fb-send" aria-label="发送原因">' + ICON_SEND + '</button></form>' : '') + '</div>';
   }
+  const QA_BODY_CACHE_MAX = 200;
+  const qaBodyCache = new Map();
+  function qaBodyGet(k) {
+    if (!qaBodyCache.has(k)) return undefined;
+    const v = qaBodyCache.get(k);
+    qaBodyCache.delete(k);
+    qaBodyCache.set(k, v);
+    return v;
+  }
+  function qaBodySet(k, v) {
+    if (qaBodyCache.has(k)) qaBodyCache.delete(k);
+    else if (qaBodyCache.size >= QA_BODY_CACHE_MAX) qaBodyCache.delete(qaBodyCache.keys().next().value);
+    qaBodyCache.set(k, v);
+    return v;
+  }
   function qaHTML(qa) {
     // 旧数据里「换个角度」加上的图，接在原回答后面
     const blocks = arr(qa.blocks).concat(...arr(qa.extra).map((ex) => arr(ex.blocks)));
     const t = pageOf(qa);
     // 复述页里 AI 画的图，可以收进思维模型（首页上有一栏）；别的页里的回答，白框右上角能开始复述
     const inRetell = !!retellOf(t);
-    const inner = blocks.map((b, i) => {
-      let h = blockHTML(b, qa.id + ':' + i);
-      if (b.t === 'view' && b.kind === 'steps') h = keySteps(h, qa.id + ':' + i);
-      if (!inRetell || i >= arr(qa.blocks).length || b.t !== 'view' || b.kind !== 'draw' || !h) return h;
-      const on = !!b.kept;
-      return h.replace(/^<figure class="view-fig/, '<figure class="view-fig keepable').replace(/<\/figure>$/, '<button type="button" class="ico keep' + (on ? ' on' : '') + '" data-keep="' + esc(qa.id) + '" data-i="' + i + '" aria-pressed="' + (on ? 'true' : 'false') + '" aria-label="' + (on ? '已收进思维模型' : '收进思维模型') + '" data-tip="' + (on ? '已收进思维模型' : '收进思维模型') + '">' + iconKeep(on) + '</button></figure>');
-    }).join('');
+    const openSet = S && S.open instanceof Set ? S.open : null;
+    let openBits = '';
+    if (openSet && openSet.size) {
+      const openIdx = [];
+      for (let i = 0; i < blocks.length; i++) if (blocks[i] && blocks[i].t === 'fold' && openSet.has(qa.id + ':' + i)) openIdx.push(i);
+      if (openIdx.length) openBits = openIdx.join(',');
+    }
+    let bodyKey = '';
+    try {
+      bodyKey = qa.id + '\0' + (inRetell ? '1' : '0') + '\0' + openBits + '\0' + JSON.stringify(qa.blocks || null) + '\0' + JSON.stringify(qa.extra || null);
+    } catch { bodyKey = ''; }
+    let inner = bodyKey ? qaBodyGet(bodyKey) : undefined;
+    if (inner === undefined) {
+      inner = blocks.map((b, i) => {
+        let h = blockHTML(b, qa.id + ':' + i);
+        if (b.t === 'view' && b.kind === 'steps') h = keySteps(h, qa.id + ':' + i);
+        if (!inRetell || i >= arr(qa.blocks).length || b.t !== 'view' || b.kind !== 'draw' || !h) return h;
+        const on = !!b.kept;
+        return h.replace(/^<figure class="view-fig/, '<figure class="view-fig keepable').replace(/<\/figure>$/, '<button type="button" class="ico keep' + (on ? ' on' : '') + '" data-keep="' + esc(qa.id) + '" data-i="' + i + '" aria-pressed="' + (on ? 'true' : 'false') + '" aria-label="' + (on ? '已收进思维模型' : '收进思维模型') + '" data-tip="' + (on ? '已收进思维模型' : '收进思维模型') + '">' + iconKeep(on) + '</button></figure>');
+      }).join('');
+      if (bodyKey) qaBodySet(bodyKey, inner);
+    }
     const undo = isLesson(qa) ? '' : '<button type="button" class="ico undo' + (inRetell ? ' solo' : '') + '" data-undo="' + esc(qa.id) + '" aria-label="撤销" data-tip="撤销">' + ICON_UNDO + '</button>';
     const rt = inRetell ? '' : '<button type="button" class="ico rt' + (retellsOf(qa.id).length ? ' on' : '') + '" data-retell="' + esc(qa.id) + '" aria-label="复述" data-tip="复述">' + ICON_RETELL + '</button>';
     // 课程里：预先放好的笔记带 lesson；学习者在笔记某一块旁边问的（near），接在那一块后面，往里缩一点
@@ -2264,7 +2362,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       return null;
     };
     const update = () => {
-      nav.innerHTML = tocHTML();
+      const html = tocHTML();
+      nav.innerHTML = html;
+      nav.dataset.tocSig = html;
       nav.scrollTop = top;
     };
     if (window.VLA11y && window.VLA11y.preserveFocus) {
@@ -2581,16 +2681,273 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   var NARROW = window.matchMedia ? matchMedia('(max-width: 1079px)') : { matches: false };
   if (NARROW.addEventListener) NARROW.addEventListener('change', () => renderStream());
+  const pendingArticleHTML = (p) => '<article class="qa' + (p.near ? ' asked' : '') + '"><div class="q">' + esc(p.q) + '</div>' + qImgs(p.images, p.fnames) + '<div class="a" data-pend="' + esc(p.qid) + '" aria-busy="true">' + pendingInner(p) + '</div></article>';
+  function buildEl(html) {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    return tpl.content.firstElementChild;
+  }
+  function qaDomSig(qa, qaNotes) {
+    const t = pageOf(qa);
+    const inRetell = !!retellOf(t);
+    const openIdx = [];
+    if (S.open && S.open.size) {
+      const blocks = arr(qa.blocks).concat(...arr(qa.extra).map((ex) => arr(ex.blocks)));
+      for (let i = 0; i < blocks.length; i++) if (blocks[i] && blocks[i].t === 'fold' && S.open.has(qa.id + ':' + i)) openIdx.push(i);
+    }
+    const tailBtn = qa.invite ? inviteHTML(qa) : inRetell && isAsk(qa) ? revealHTML(qa) : '';
+    const ns = (qaNotes || notesOn(qa.id)).map((n) => [n.t, n.anchor.start, n.anchor.end, n.anchor.text, colorOf(n.t) || '']);
+    return JSON.stringify([
+      qa.id, qa.q, qa.blocks || null, qa.extra || null, qa.images || null, qa.fnames || null,
+      Number(qa.dropped) || 0, !!qa.interrupted, qa.invite || null, qa.near || '', qa.lesson || null, qa.thread || '',
+      inRetell, retellsOf(qa.id).length > 0, S.fb[qa.id] || null, S.fbOpen === qa.id,
+      openIdx, tailBtn, qa.marks || null, qa.qmarks || null, ns,
+      !qa.thread && qa.near && COURSE() ? 1 : 0, COURSE() && COURSE().video ? 1 : 0,
+    ]);
+  }
+  function cardSig(n) {
+    const qs = pageQAs(n.t);
+    const pend = pendOf(n.t);
+    const qSigs = qs.map((q) => {
+      const openIdx = [];
+      if (S.open && S.open.size) {
+        const blocks = arr(q.blocks);
+        for (let i = 0; i < blocks.length; i++) if (blocks[i] && blocks[i].t === 'fold' && S.open.has(q.id + ':' + i)) openIdx.push(i);
+      }
+      return [q.id, q.q, q.blocks || null, S.fb[q.id] || null, S.fbOpen === q.id, openIdx];
+    });
+    return JSON.stringify([
+      n.t, n.anchor.qa, n.anchor.text, colorOf(n.t) || '',
+      !!(S.draft && S.draft.t === n.t), delArm === n.t,
+      pend ? pend.qid : '', qSigs,
+    ]);
+  }
+  function postProcessQAs(items) {
+    if (!items.length) return;
+    const markedSvgs = [];
+    for (const { el, qa, notes } of items) {
+      fixDrawings(el);
+      linkTimes(el);
+      applySteps(el);
+      if (motionCtrl) motionCtrl.sync(el);
+      applyMarks(qa);
+      applyAnchors(qa, notes);
+      if (VLS && typeof VLS.guardDarkContrastBatch === 'function') {
+        for (const s of el.querySelectorAll('.dw > svg')) if (s.querySelector('tspan.hl, tspan.cm')) markedSvgs.push(s);
+      }
+    }
+    if (markedSvgs.length) VLS.guardDarkContrastBatch(markedSvgs);
+  }
+  function postProcessPendOrLive(el) {
+    if (!el) return;
+    const d = el.querySelector('.pend-done');
+    const t = el.querySelector('.pend-tail');
+    if (d) { fixDrawings(d); applySteps(d); }
+    if (t) { fixDrawings(t, { streamingPreview: true }); applyStepsPreview(t); }
+    if (motionCtrl) {
+      if (d) motionCtrl.sync(d);
+      if (t) motionCtrl.sync(t);
+    }
+  }
+  function postProcessCard(card) {
+    if (!card) return;
+    const pendBox = card.querySelector('[data-pend]');
+    if (pendBox) {
+      card.querySelectorAll('.ca:not([data-pend])').forEach((ca) => { fixDrawings(ca); linkTimes(ca); applySteps(ca); if (motionCtrl) motionCtrl.sync(ca); });
+      postProcessPendOrLive(pendBox);
+    } else {
+      fixDrawings(card);
+      linkTimes(card);
+      applySteps(card);
+      if (motionCtrl) motionCtrl.sync(card);
+    }
+    const inp = card.querySelector('.card-input');
+    if (inp && inp.value) fit(inp, 120);
+  }
+  function reconcileToc(t) {
+    const stream = $('stream');
+    let toc = stream.querySelector(':scope > .toc');
+    if (!S.qas.length) {
+      if (toc) toc.remove();
+      return;
+    }
+    const html = tocHTML();
+    if (!toc) {
+      toc = document.createElement('nav');
+      toc.className = 'toc';
+      toc.setAttribute('aria-label', '目录');
+      toc.innerHTML = html;
+      toc.dataset.tocSig = html;
+      stream.insertBefore(toc, stream.firstChild);
+    } else if (toc.dataset.tocSig !== html) {
+      const top = toc.scrollTop;
+      toc.innerHTML = html;
+      toc.dataset.tocSig = html;
+      toc.scrollTop = top;
+    }
+    const nowEl = toc.querySelector('.toc-i.now');
+    if (nowEl && S.tocPage !== t && toc.offsetParent) {
+      if (nowEl.offsetTop < toc.scrollTop || nowEl.offsetTop > toc.scrollTop + toc.clientHeight - 60) toc.scrollTop = nowEl.offsetTop - 40;
+    }
+    S.tocPage = t;
+  }
+  function reconcileCards(notes, focused) {
+    const main = $('main');
+    const rail = $('rail');
+    if (!main || !rail) return;
+    const existing = new Map();
+    for (const c of [...rail.querySelectorAll(':scope > .card'), ...main.querySelectorAll(':scope > .card')]) {
+      existing.set(c.dataset.t, c);
+    }
+    const keep = new Set();
+    for (const n of notes) {
+      keep.add(n.t);
+      const sig = cardSig(n);
+      const isInline = NARROW.matches && !pageQAs(n.t).length;
+      const target = isInline ? main : rail;
+      const old = existing.get(n.t);
+      if (old && old.dataset.cardSig === sig && old.parentElement === target && old.classList.contains('inline') === isInline) {
+        old.classList.toggle('on', S.active === n.t);
+        const inp = old.querySelector('.card-input');
+        if (inp && document.activeElement !== inp) {
+          const want = S.inputs[n.t] || '';
+          if (inp.value !== want) { inp.value = want; if (want) fit(inp, 120); }
+        }
+        continue;
+      }
+      const fresh = buildEl(cardHTML(n));
+      if (!fresh) continue;
+      if (isInline) fresh.classList.add('inline');
+      fresh.dataset.cardSig = sig;
+      if (old) {
+        ro.unobserve(old);
+        if (old.parentElement === target) old.replaceWith(fresh);
+        else { old.remove(); target.appendChild(fresh); }
+      } else {
+        target.appendChild(fresh);
+      }
+      ro.observe(fresh);
+      postProcessCard(fresh);
+      if (focused === n.t) {
+        const inp = fresh.querySelector('.card-input');
+        if (inp) inp.focus({ preventScroll: true });
+      }
+    }
+    for (const [t, c] of existing) {
+      if (!keep.has(t)) {
+        ro.unobserve(c);
+        c.remove();
+      }
+    }
+  }
+  function streamModeOf(t, qs) {
+    if (t === RT) return 'retells';
+    if (t && !leafOf(t) && !retellOf(t) && !anchorOf(t)) return 'missing';
+    if (!t && !qs.length && !pendOf('') && !liveOn('')) return 'empty';
+    if (!t && COURSE() && qs.some(isLesson)) return 'course';
+    return 'normal';
+  }
+  function mountPending(p, scroll) {
+    const stream = $('stream');
+    const main = $('main');
+    const rail = $('rail');
+    if (!stream || !main || !rail) return false;
+    if (p.card) {
+      const old = rail.querySelector(':scope > .card[data-t="' + CSS.escape(p.t) + '"]') || main.querySelector(':scope > .card[data-t="' + CSS.escape(p.t) + '"]');
+      const an = p.anchor || anchorOf(p.t);
+      if (!old || !an) return false;
+      const n = { t: p.t, anchor: an };
+      const isInline = NARROW.matches && !pageQAs(n.t).length;
+      const fresh = buildEl(cardHTML(n));
+      if (!fresh) return false;
+      if (isInline) fresh.classList.add('inline');
+      fresh.dataset.cardSig = cardSig(n);
+      ro.unobserve(old);
+      old.replaceWith(fresh);
+      ro.observe(fresh);
+      postProcessCard(fresh);
+      document.querySelectorAll('#rail .card, #main > .card').forEach((c) => c.classList.toggle('on', c.dataset.t === S.active));
+      document.querySelectorAll('#main .cm').forEach((s) => s.classList.toggle('on', s.dataset.t === S.active));
+      layoutRail();
+      renderCrumbs();
+      return true;
+    }
+    if (p.t !== S.page || S.page === RT) return false;
+    const mode = stream.dataset.mode;
+    if (stream.dataset.page !== S.page || stream.dataset.narrow !== (NARROW.matches ? '1' : '0') || (mode !== 'normal' && mode !== 'course')) return false;
+    const fresh = buildEl(pendingArticleHTML(p));
+    if (!fresh) return false;
+    let inserted = false;
+    if (p.near && mode === 'course') {
+      const qs = pageQAs(S.page);
+      const after = qs.filter((q) => !isLesson(q) && q.near === p.near);
+      const anchorId = after.length ? after[after.length - 1].id : p.near;
+      const anchorEl = main.querySelector(':scope > .qa[data-qa="' + CSS.escape(anchorId) + '"]');
+      if (anchorEl) {
+        anchorEl.after(fresh);
+        inserted = true;
+      }
+    }
+    if (!inserted) {
+      const tailRef = main.querySelector(':scope > .qa.live-qa, :scope > .card.inline');
+      if (tailRef) main.insertBefore(fresh, tailRef);
+      else main.appendChild(fresh);
+    }
+    if (retellOf(S.page)) {
+      main.querySelectorAll(':scope > .qa[data-qa] > .inv[data-reveal]').forEach((btn) => {
+        const qaEl = btn.closest('.qa');
+        btn.remove();
+        const qa = qaEl && qaById(qaEl.dataset.qa);
+        if (qa) qaEl.dataset.qaSig = qaDomSig(qa, notesOn(qa.id));
+      });
+    }
+    postProcessPendOrLive(fresh);
+    layoutRail();
+    if (scroll) $('stream-scroll').scrollTop = $('stream-scroll').scrollHeight;
+    renderCrumbs();
+    markPart();
+    return true;
+  }
+  function settlePendingInPlace(p, qa) {
+    if (p.card || p.t !== S.page || S.page === RT) return false;
+    const main = $('main');
+    const pendBox = pendEl(p);
+    const pendArt = pendBox && pendBox.closest('article.qa');
+    if (!main || !pendArt || !main.contains(pendArt)) return false;
+    const box = $('stream-scroll');
+    const top = box.scrollTop;
+    const atBottom = box.scrollHeight - top - box.clientHeight < 80;
+    const fresh = buildEl(qaHTML(qa));
+    if (!fresh) return false;
+    const qaNotes = notesOn(qa.id);
+    fresh.dataset.qaSig = qaDomSig(qa, qaNotes);
+    pendArt.replaceWith(fresh);
+    postProcessQAs([{ el: fresh, qa, notes: qaNotes }]);
+    const qs = pageQAs(S.page);
+    const prevLast = qs.length >= 2 ? qs[qs.length - 2] : null;
+    if (prevLast) {
+      const prevEl = main.querySelector(':scope > .qa[data-qa="' + CSS.escape(prevLast.id) + '"]');
+      if (prevEl) {
+        prevEl.querySelectorAll(':scope > .inv[data-invite], :scope > .inv[data-reveal]').forEach((b) => b.remove());
+        prevEl.dataset.qaSig = qaDomSig(prevLast, notesOn(prevLast.id));
+      }
+    }
+    reconcileToc(S.page);
+    layoutRail();
+    box.scrollTop = atBottom ? box.scrollHeight : top;
+    renderCrumbs();
+    markPart();
+    return true;
+  }
   function renderStream(scroll) {
     const t = S.page;
+    const stream = $('stream');
     const box = $('stream-scroll');
     const top = box.scrollTop;
     const atBottom = box.scrollHeight - top - box.clientHeight < 80;
     const focused = document.activeElement && document.activeElement.classList.contains('card-input') ? document.activeElement.dataset.t : null;
     const fbFocus = document.activeElement && document.activeElement.closest && document.activeElement.closest('.fb') ? fbFocusKey(document.activeElement) : null;
     const qs = pageQAs(t);
-    let main = t === RT ? retellsHTML() : (t ? headHTML(t) : '') + streamHTML(t, qs);
-    if (!main) main = emptyHTML();
     const notesByQa = new Map();
     const notes = [];
     for (const q of qs) {
@@ -2598,14 +2955,186 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       notesByQa.set(q.id, ns);
       for (const n of ns) notes.push(n);
     }
+    const mode = streamModeOf(t, qs);
+    const narrowKey = NARROW.matches ? '1' : '0';
+    const canReconcile = (mode === 'normal' || mode === 'course') &&
+      stream.dataset.page === t &&
+      stream.dataset.narrow === narrowKey &&
+      stream.dataset.mode === mode &&
+      $('main') && $('rail');
+    if (canReconcile) {
+      reconcileToc(t);
+      const main = $('main');
+      const p = pendOf(t);
+      const L = liveOn(t);
+      const visQs = L ? qs.filter((q) => !(q.pending && q.id === L.id)) : qs;
+      const existingQAs = new Map();
+      const existingParts = new Map();
+      let existingTrail = null;
+      let existingHead = null;
+      let existingPend = null;
+      let existingLive = null;
+      const staleCandidates = [];
+      for (const ch of [...main.children]) {
+        if (ch.classList.contains('card')) continue;
+        if (ch.classList.contains('qa') && ch.dataset.qa) existingQAs.set(ch.dataset.qa, ch);
+        else if (ch.classList.contains('part') && ch.id) existingParts.set(ch.id, ch);
+        else if (ch.classList.contains('trail')) existingTrail = ch;
+        else if (ch.classList.contains('thread-head') || ch.classList.contains('lesson-head') || (ch.tagName === 'H1' && ch.classList.contains('sr-only'))) existingHead = ch;
+        else if (ch.classList.contains('live-qa')) existingLive = ch;
+        else if (ch.classList.contains('qa') && ch.querySelector('[data-pend]')) existingPend = ch;
+        else staleCandidates.push(ch);
+      }
+      const desired = [];
+      const changedQAs = [];
+      const freshPendOrLive = [];
+      const used = new Set();
+      if (t) {
+        const th = trailHTML();
+        if (th) {
+          if (existingTrail) {
+            if (existingTrail.dataset.sig !== th) { existingTrail.innerHTML = th; existingTrail.dataset.sig = th; }
+            desired.push(existingTrail);
+            used.add(existingTrail);
+          } else {
+            const el = buildEl('<nav class="trail inline" aria-label="这一页是怎么来的">' + th + '</nav>');
+            if (el) { el.dataset.sig = th; desired.push(el); used.add(el); }
+          }
+        }
+        const hh = headHTML(t);
+        if (existingHead && existingHead.dataset.sig === hh) {
+          desired.push(existingHead);
+          used.add(existingHead);
+        } else {
+          const el = buildEl(hh);
+          if (el) { el.dataset.sig = hh; desired.push(el); used.add(el); }
+        }
+      } else if (mode === 'course') {
+        const hh = lessonHeadHTML();
+        if (existingHead && existingHead.dataset.sig === hh) {
+          desired.push(existingHead);
+          used.add(existingHead);
+        } else {
+          const el = buildEl(hh);
+          if (el) { el.dataset.sig = hh; desired.push(el); used.add(el); }
+        }
+      } else {
+        const title = TOPIC.title || 'Vibe Learning';
+        if (existingHead && existingHead.tagName === 'H1' && existingHead.classList.contains('sr-only')) {
+          if (existingHead.textContent !== title) existingHead.textContent = title;
+          desired.push(existingHead);
+          used.add(existingHead);
+        } else {
+          const el = buildEl('<h1 class="sr-only">' + esc(title) + '</h1>');
+          if (el) { desired.push(el); used.add(el); }
+        }
+      }
+      const pushQA = (qa) => {
+        const qNotes = notesByQa.get(qa.id) || [];
+        const sig = qaDomSig(qa, qNotes);
+        const old = existingQAs.get(qa.id);
+        if (old && old.dataset.qaSig === sig) {
+          if (qNotes.length) old.querySelectorAll('.cm').forEach((s) => s.classList.toggle('on', s.dataset.t === S.active));
+          desired.push(old);
+          used.add(old);
+          return;
+        }
+        const fresh = buildEl(qaHTML(qa));
+        if (!fresh) return;
+        fresh.dataset.qaSig = sig;
+        desired.push(fresh);
+        used.add(fresh);
+        changedQAs.push({ el: fresh, qa, notes: qNotes });
+      };
+      const pushPend = () => {
+        if (!p) return;
+        const pBox = existingPend && existingPend.querySelector('[data-pend]');
+        if (existingPend && pBox && pBox.dataset.pend === p.qid) {
+          desired.push(existingPend);
+          used.add(existingPend);
+          return;
+        }
+        const fresh = buildEl(pendingArticleHTML(p));
+        if (fresh) { desired.push(fresh); used.add(fresh); freshPendOrLive.push(fresh); }
+      };
+      if (mode === 'course') {
+        const lessons = visQs.filter(isLesson);
+        const ids = new Set(lessons.map((q) => q.id));
+        const after = {};
+        const loose = [];
+        for (const q of visQs) if (!isLesson(q)) { if (q.near && ids.has(q.near)) (after[q.near] = after[q.near] || []).push(q); else loose.push(q); }
+        let part = '';
+        for (const l of lessons) {
+          const k = PARTS[l.lesson.part] ? l.lesson.part : '';
+          if (k && k !== part) {
+            part = k;
+            const pid = 'part-' + k;
+            const oldPart = existingParts.get(pid);
+            if (oldPart) { desired.push(oldPart); used.add(oldPart); }
+            else {
+              const el = buildEl('<h2 class="part" id="' + pid + '">' + PARTS[k][0] + '<small>' + PARTS[k][1] + '</small></h2>');
+              if (el) { desired.push(el); used.add(el); }
+            }
+          }
+          pushQA(l);
+          for (const q of (after[l.id] || [])) pushQA(q);
+          if (p && p.near === l.id) pushPend();
+        }
+        for (const q of loose) pushQA(q);
+        if (p && !ids.has(p.near)) pushPend();
+      } else {
+        for (const q of visQs) pushQA(q);
+        if (p) pushPend();
+      }
+      if (L) {
+        const lBox = existingLive && existingLive.querySelector('#live');
+        if (existingLive && lBox && lBox.dataset.id === L.id) {
+          desired.push(existingLive);
+          used.add(existingLive);
+        } else {
+          const fresh = buildEl(liveHTML(L));
+          if (fresh) { desired.push(fresh); used.add(fresh); freshPendOrLive.push(fresh); }
+        }
+      }
+      for (const ch of [...main.children]) {
+        if (!ch.classList.contains('card') && !used.has(ch)) ch.remove();
+      }
+      for (const ch of staleCandidates) if (ch.parentNode === main) ch.remove();
+      const inlineFirst = main.querySelector(':scope > .card.inline');
+      let cursor = main.firstElementChild;
+      for (const node of desired) {
+        if (cursor === inlineFirst) cursor = null;
+        if (node === cursor) {
+          cursor = cursor.nextElementSibling;
+        } else {
+          main.insertBefore(node, cursor || inlineFirst || null);
+        }
+      }
+      postProcessQAs(changedQAs);
+      for (const el of freshPendOrLive) postProcessPendOrLive(el);
+      reconcileCards(notes, focused);
+      if (fbFocus && !document.activeElement.closest('.fb')) fbRefocus(fbFocus);
+      layoutRail();
+      box.scrollTop = scroll || atBottom ? box.scrollHeight : top;
+      renderCrumbs();
+      markPart();
+      return;
+    }
+    let main = t === RT ? retellsHTML() : (t ? headHTML(t) : '') + streamHTML(t, qs);
+    if (!main) main = emptyHTML();
     const trail = t ? trailHTML() : '';
     const oldToc = document.querySelector('#stream .toc');
     const tocTop = oldToc ? oldToc.scrollTop : 0;
-    $('stream').innerHTML = (S.qas.length ? '<nav class="toc" aria-label="目录">' + tocHTML() + '</nav>' : '') +
+    const tocMarkup = S.qas.length ? tocHTML() : '';
+    stream.innerHTML = (S.qas.length ? '<nav class="toc" aria-label="目录">' + tocMarkup + '</nav>' : '') +
       '<main class="main" id="main" tabindex="-1">' + (trail ? '<nav class="trail inline" aria-label="这一页是怎么来的">' + trail + '</nav>' : '') + main + '</main><aside class="rail" id="rail" aria-label="备注">' + notes.map(cardHTML).join('') + '</aside>';
+    stream.dataset.page = t;
+    stream.dataset.narrow = narrowKey;
+    stream.dataset.mode = mode;
     // 目录重画后停在原来滚到的地方；换了页才把这一页滚进视野
     const toc = document.querySelector('#stream .toc');
     if (toc) {
+      toc.dataset.tocSig = tocMarkup;
       toc.scrollTop = tocTop;
       const now = toc.querySelector('.toc-i.now');
       if (now && S.tocPage !== t && toc.offsetParent) {
@@ -2613,13 +3142,25 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       }
       S.tocPage = t;
     }
-    fixDrawings($('stream'));
-    linkTimes($('stream'));
-    applySteps($('stream'));
-    if (motionCtrl) motionCtrl.sync($('stream'));
+    const mainEl = $('main');
+    if (trail) { const tr = mainEl.querySelector(':scope > .trail'); if (tr) tr.dataset.sig = trail; }
+    if (t) { const hd = mainEl.querySelector(':scope > .thread-head'); if (hd) hd.dataset.sig = headHTML(t); }
+    else if (mode === 'course') { const hd = mainEl.querySelector(':scope > .lesson-head'); if (hd) hd.dataset.sig = lessonHeadHTML(); }
+    for (const qa of qs) {
+      const qEl = mainEl.querySelector(':scope > .qa[data-qa="' + CSS.escape(qa.id) + '"]');
+      if (qEl) qEl.dataset.qaSig = qaDomSig(qa, notesByQa.get(qa.id));
+    }
+    for (const n of notes) {
+      const cEl = $('rail').querySelector(':scope > .card[data-t="' + CSS.escape(n.t) + '"]');
+      if (cEl) cEl.dataset.cardSig = cardSig(n);
+    }
+    fixDrawings(stream);
+    linkTimes(stream);
+    applySteps(stream);
+    if (motionCtrl) motionCtrl.sync(stream);
     for (const qa of qs) { applyMarks(qa); applyAnchors(qa, notesByQa.get(qa.id)); }
     if (VLS && typeof VLS.guardDarkContrastBatch === 'function') {
-      const markedSvgs = [...$('stream').querySelectorAll('.dw > svg')].filter((s) => s.querySelector('tspan.hl, tspan.cm'));
+      const markedSvgs = [...stream.querySelectorAll('.dw > svg')].filter((s) => s.querySelector('tspan.hl, tspan.cm'));
       if (markedSvgs.length) VLS.guardDarkContrastBatch(markedSvgs);
     }
     if (NARROW.matches) for (const c of [...$('rail').querySelectorAll('.card')]) if (!pageQAs(c.dataset.t).length) { c.classList.add('inline'); $('main').appendChild(c); }
@@ -2646,6 +3187,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     tpl.innerHTML = qaHTML(qa);
     const fresh = tpl.content.firstElementChild;
     if (!fresh) return false;
+    const qaNotes = notesOn(qa.id);
+    fresh.dataset.qaSig = qaDomSig(qa, qaNotes);
     const fbFocus = old.contains(document.activeElement) && document.activeElement.closest('.fb') ? fbFocusKey(document.activeElement) : null;
     old.replaceWith(fresh);
     if (fbFocus) fbRefocus(fbFocus);
@@ -2654,7 +3197,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     applySteps(fresh);
     if (motionCtrl) motionCtrl.sync(fresh);
     applyMarks(qa);
-    applyAnchors(qa);
+    applyAnchors(qa, qaNotes);
     if (VLS && typeof VLS.guardDarkContrastBatch === 'function') {
       const markedSvgs = [...fresh.querySelectorAll('.dw > svg')].filter((s) => s.querySelector('tspan.hl, tspan.cm'));
       if (markedSvgs.length) VLS.guardDarkContrastBatch(markedSvgs);
@@ -2862,6 +3405,29 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     document.querySelectorAll('#main .cm').forEach((s) => s.classList.toggle('on', s.dataset.t === S.active));
     scheduleLayout();
   }
+  function unmountDraftDOM(d) {
+    if (!d || !d.t) return;
+    const escT = CSS.escape(d.t);
+    const card = document.querySelector('#rail .card[data-t="' + escT + '"], #main > .card[data-t="' + escT + '"]');
+    if (card) {
+      ro.unobserve(card);
+      card.remove();
+    }
+    const touched = new Set();
+    document.querySelectorAll('#main .cm[data-t="' + escT + '"]').forEach((cm) => {
+      const parent = cm.parentNode;
+      if (!parent) return;
+      while (cm.firstChild) parent.insertBefore(cm.firstChild, cm);
+      cm.remove();
+      touched.add(parent);
+    });
+    for (const parent of touched) if (parent.normalize) parent.normalize();
+    if (d.anchor && d.anchor.qa) {
+      const hostQa = qaById(d.anchor.qa);
+      const hostEl = hostQa && document.querySelector('#main > .qa[data-qa="' + CSS.escape(hostQa.id) + '"]');
+      if (hostEl) hostEl.dataset.qaSig = qaDomSig(hostQa, notesOn(hostQa.id));
+    }
+  }
   // 还没问出去的空备注，点到别处就不要了
   // 刚点开、还没说第一句的复述页不在这里扔：它就是正打开着的这一页
   function dropDraft() {
@@ -2869,7 +3435,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!d || d.retell || (S.inputs[d.t] || '').trim() || pendOf(d.t)) return false;
     S.draft = null;
     if (S.active === d.t) S.active = null;
-    renderStream();
+    unmountDraftDOM(d);
+    layoutRail();
     return true;
   }
   // 删掉一条备注：这条备注里的问答，连同在它里面又选中问出来的备注，一路往下都删（不然它们挂不到任何地方，找不回来）。
@@ -3480,10 +4047,54 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function startNote(info) {
     const [a, b] = trimRange(info.full, info.start, info.end);
     if (b <= a) return;
-    S.draft = { t: newId(), anchor: { qa: info.qa.id, start: a, end: b, text: info.full.slice(a, b) } };
-    S.active = S.draft.t;
-    renderStream();
-    const el = document.querySelector('.card-input[data-t="' + CSS.escape(S.draft.t) + '"]');
+    if (S.draft && !S.draft.retell && !pendOf(S.draft.t)) {
+      const prev = S.draft;
+      S.draft = null;
+      unmountDraftDOM(prev);
+    }
+    const draft = { t: newId(), anchor: { qa: info.qa.id, start: a, end: b, text: info.full.slice(a, b) } };
+    S.draft = draft;
+    S.active = draft.t;
+    const main = $('main');
+    const rail = $('rail');
+    const hostEl = main && main.querySelector(':scope > .qa[data-qa="' + CSS.escape(info.qa.id) + '"]');
+    const root = hostEl && hostEl.querySelector('.a');
+    if (!main || !rail || !hostEl || !root) {
+      renderStream();
+      const el = document.querySelector('.card-input[data-t="' + CSS.escape(draft.t) + '"]');
+      if (el) el.focus({ preventScroll: true });
+      return;
+    }
+    const r = locate(root.textContent, draft.anchor);
+    if (r) {
+      wrapRange(root, r[0], r[1], (svg) => {
+        const el = svg ? document.createElementNS(SVG_NS, 'tspan') : document.createElement('span');
+        el.setAttribute('class', 'cm on');
+        el.dataset.t = draft.t;
+        return el;
+      });
+      if (VLS && typeof VLS.guardDarkContrastBatch === 'function') {
+        const escT = CSS.escape(draft.t);
+        const markedSvgs = [...root.querySelectorAll('.dw > svg')].filter((s) => s.querySelector('tspan.cm[data-t="' + escT + '"]'));
+        if (markedSvgs.length) VLS.guardDarkContrastBatch(markedSvgs);
+      }
+    }
+    hostEl.dataset.qaSig = qaDomSig(info.qa, notesOn(info.qa.id));
+    document.querySelectorAll('#rail .card.on, #main > .card.on').forEach((c) => c.classList.remove('on'));
+    document.querySelectorAll('#main .cm.on').forEach((s) => { if (s.dataset.t !== draft.t) s.classList.remove('on'); });
+    const card = buildEl(cardHTML(draft));
+    if (card) {
+      card.dataset.cardSig = cardSig(draft);
+      if (NARROW.matches) {
+        card.classList.add('inline');
+        main.appendChild(card);
+      } else {
+        rail.appendChild(card);
+      }
+      ro.observe(card);
+    }
+    layoutRail();
+    const el = card ? card.querySelector('.card-input') : document.querySelector('.card-input[data-t="' + CSS.escape(draft.t) + '"]');
     if (el) el.focus({ preventScroll: true });
   }
   function addMark(info) {
@@ -4384,6 +4995,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const d = e.target;
     if (!d || !d.dataset || !d.dataset.fold) return;
     if (d.open) S.open.add(d.dataset.fold); else S.open.delete(d.dataset.fold);
+    const qaEl = d.closest && d.closest('#main > .qa[data-qa]');
+    const qa = qaEl && qaById(qaEl.dataset.qa);
+    if (qa) qaEl.dataset.qaSig = qaDomSig(qa, notesOn(qa.id));
     scheduleLayout();
   }, true);
 
@@ -4655,6 +5269,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const fresh = tpl.content.firstElementChild;
       if (fresh) el.replaceWith(fresh); else el.remove();
     });
+    if (qa) {
+      const qaEl = document.querySelector('#main > .qa[data-qa="' + CSS.escape(id) + '"]');
+      if (qaEl) qaEl.dataset.qaSig = qaDomSig(qa, notesOn(qa.id));
+    }
     if (focusKey) fbRefocus(focusKey);
     scheduleLayout();
   }
@@ -4736,7 +5354,6 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     S.files = svc ? svc.files : null;
     if (svc) {
       let first = true;
-      let missedDuringPend = false;
       const sameStruct = (a, b) => pageOf(a) === pageOf(b) &&
         String(a.at || '') === String(b.at || '') &&
         (a.near || '') === (b.near || '') &&
@@ -4744,7 +5361,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         JSON.stringify(a.retell || null) === JSON.stringify(b.retell || null) &&
         JSON.stringify(a.lesson || null) === JSON.stringify(b.lesson || null);
       svc.db.collection('qa').orderBy('at').onSnapshot((s) => {
-        if (S.pends.size) { missedDuringPend = true; return; }
+        if (S.pends.size) return;
+        const prevIds = S.qas.map((q) => q.id);
         const prevById = new Map(S.qas.map((q) => [q.id, q]));
         S.qas = s.docs.map((d) => d.data()).filter((q) => q && q.id).map((q) => {
           if (typeof q.raw !== 'string') return q;
@@ -4759,20 +5377,27 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         if (draftCleared) S.draft = null;
         if (first) {
           first = false;
-          missedDuringPend = false;
           show({ qa: hashParam('q') || undefined, fig: hashParam('i') || undefined });
           resumeCheck(); askFromHome(); pollTidy(); askLeaf(S.page);
           return;
         }
-        const ch = s.changes;
-        const canPatch = !missedDuringPend && !draftCleared && ch && !ch.full && !ch.deleted.length && ch.changed.length === 1;
-        missedDuringPend = false;
-        if (canPatch) {
-          const id = ch.changed[0];
+        const nextById = new Map(S.qas.map((q) => [q.id, q]));
+        let addedCount = 0;
+        let removedCount = 0;
+        const modifiedIds = [];
+        for (const q of S.qas) {
+          const prev = prevById.get(q.id);
+          if (!prev) addedCount++;
+          else if (JSON.stringify(prev) !== JSON.stringify(q)) modifiedIds.push(q.id);
+        }
+        for (const id of prevById.keys()) if (!nextById.has(id)) removedCount++;
+        const sameOrder = prevIds.length === S.qas.length && S.qas.every((q, i) => q.id === prevIds[i]);
+        if (!draftCleared && !addedCount && !removedCount && !modifiedIds.length && sameOrder) return;
+        if (!draftCleared && !addedCount && !removedCount && modifiedIds.length === 1) {
+          const id = modifiedIds[0];
           const prev = prevById.get(id);
           const next = qaById(id);
           if (prev && next && sameStruct(prev, next)) {
-            if (JSON.stringify(prev) === JSON.stringify(next)) return;
             const pg = pageOf(next);
             const colorDiff = (prev.color || '') !== (next.color || '');
             const qDiff = (prev.q || '') !== (next.q || '');
@@ -4800,10 +5425,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function connectLocal() {
     if (!/^https?:$/.test(location.protocol)) return Promise.resolve(null);
     return fetch('api/rev', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((first) => (first && first.docs ? makeService(first) : null), () => null);
+      .then((r) => (r.ok ? r.json().then((first) => ({ first, etag: r.headers.get('etag') || '' })) : null))
+      .then((res) => (res && res.first && res.first.docs ? makeService(res.first, res.etag) : null), () => null);
   }
-  function makeService(first) {
+  function makeService(first, initialEtag) {
     S.modes = Array.isArray(first.modes) && first.modes.length ? first.modes : ['deep'];
     const q = encodeURIComponent;
     const fail = (code, extra) => Object.assign(new Error(code), { code }, extra);
@@ -4921,6 +5546,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     let polling = false;
     let pollAgain = false;
+    let lastRevEtag = initialEtag || '';
     async function poll() {
       if (polling) { pollAgain = true; return; }
       polling = true;
@@ -4932,7 +5558,19 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         const offs = [];
         for (const [id, b] of liveBuf) if (!exSet.has(id)) offs.push(id + ':' + b.text.length + ':' + b.reset);
         if (offs.length) qs.push('liveOffsets=' + q(offs.join(',')));
-        const r = await call(qs.length ? 'api/rev?' + qs.join('&') : 'api/rev');
+        const url = qs.length ? 'api/rev?' + qs.join('&') : 'api/rev';
+        const headers = (!ex.length && !liveBuf.size && !S.lives.length && lastRevEtag)
+          ? { 'If-None-Match': lastRevEtag }
+          : {};
+        const resp = await fetch(url, { cache: 'no-store', headers });
+        const etag = resp.headers.get('etag');
+        if (resp.status === 304) {
+          if (etag) lastRevEtag = etag;
+          for (const s of subs) if (sigOf(s) !== s.sig) fire(s);
+          return;
+        }
+        if (!resp.ok) throw fail('unavailable');
+        const r = await resp.json();
         revs = r.docs || {};
         const rawLv = Array.isArray(r.lives) ? r.lives : r.live ? [r.live] : [];
         const seenLive = new Set();
@@ -4967,6 +5605,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         if (Array.isArray(r.modes) && r.modes.length) { S.modes = r.modes; renderAskModes(); }
         if (r.page !== page) { page = r.page; pageChanged(); }
         if (r.topic !== topicRev) { topicRev = r.topic; topicChanged(); }
+        lastRevEtag = etag || '';
         for (const s of subs) if (sigOf(s) !== s.sig) fire(s);
       } catch { /* 服务暂时连不上，下一轮再试 */ } finally {
         polling = false;

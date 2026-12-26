@@ -6,7 +6,7 @@
 |---|---|---|---|
 | 离线 CI | `.github/workflows/ci.yml` | 每个 PR、合入 main、手动、被发布工作流复用（`workflow_call`） | 不要 |
 | 版本发布 | `.github/workflows/release.yml` | 推送 `v*` 版本标签 | 不要（仅用内置 `GITHUB_TOKEN` 与 OIDC） |
-| 自动合并 Stitch 的 PR | `.github/workflows/stitch-auto-merge.yml` | `main` 上的 `ci` 或 `stitch/**` 分支的 `ci` / `eval-live-visual` 成功时、每半小时一次、手动（默认只看不合） | 可选（`STITCH_AUTO_MERGE_TOKEN`，仅需 `Actions: Read and write`，不配则自动回退 `GITHUB_TOKEN`） |
+| 自动合并 Stitch 的 PR | `.github/workflows/stitch-auto-merge.yml` | `main` 上的 `ci` 或 `stitch/**` 分支的 `ci` / `eval-live-visual` 成功时、合完一个后接着、定时兜底、手动（默认只看不合） | 可选（`STITCH_AUTO_MERGE_TOKEN`，仅需 `Actions: Read and write`，不配则自动回退 `GITHUB_TOKEN`） |
 | 真模型出图评测 | `.github/workflows/eval-live-visual.yml` | 手动、每天北京时间 02:30（main）、`google-labs-stitch[bot]` 的 `stitch/*` PR 自动触发（前置 `gate` 按视觉路径过滤，未命中则跳过实测且 `eval` 汇总检查返回通过）、其他同仓库 PR 带 `live-eval` 标签时强制运行 | 仅实际执行 `live-eval` 作业时要（放在 environment `live-eval`）；前置 `gate` 和汇总 `eval` 作业不用密钥 |
 
 ## 离线 CI 做什么
@@ -15,7 +15,7 @@ Ubuntu 24.04 + Node 22（`package.json` 的 engines 是 `>=18`，但测试和评
 
 1. 仓库根目录已提交 `package-lock.json`（只含可选依赖 `@sentry/node-core`），CI 在 `actions/setup-node` 中启用 `cache: 'npm'`，通过 `npm ci --no-audit --no-fund` 安装依赖；中文字体 `fonts-noto-cjk` 通过 `actions/cache` 缓存到 `~/.local/share/fonts/noto-cjk`，命中时跳过 `apt-get install`。
 2. 运行 `scripts/check-syntax.sh`（本机可用 `npm run lint`）：对所有顶层 `*.mjs`、`eval/*.mjs`、`mac/*.mjs`、`test/*.mjs` 及第一方 `vendor/vl-*.js` 逐一执行 `node --check`（跳过第三方压缩库），对 `install.sh`、`scripts/*.sh`、`.githooks/pre-commit` 执行 `bash -n`，用 `JSON.parse` 校验 `package.json`、`plugin.json`、`mcp_config.json`、`eval/questions.json`，并调用 `pwsh` 的 PowerShell AST 解析器校验 `install.ps1`（CI 下缺失 `pwsh` 直接失败，本机未安装时输出警告并跳过）。本机可运行 `npm run hooks:install` 启用 `.githooks/pre-commit`，提交前自动拦截语法错误。
-3. `npm test`（即 `node --test` 默认并发）：会跑 `test-home-index.mjs`、`test-incremental-sync.mjs`、`test/*.test.mjs`（含浏览器测试，用系统 Chrome：`CHROME=/usr/bin/google-chrome`）。所有测试的服务端口和 Chrome CDP 调试端口均由操作系统动态分配空闲端口（`port 0`），不再硬编码 `4291`/`9344` 等端口，CI 和本机直接跑 `npm test` 均可稳定并行通过；Chrome CDP 启动带就绪轮询与 `stderr` 诊断。
+3. `npm test`（即 `node --test` 默认并发，由 `scripts/unique-test-ports.mjs` 保证同时跑的测试不会拿到同一个端口）：会跑 `test-home-index.mjs`、`test-incremental-sync.mjs`、`test/*.test.mjs`（含浏览器测试，用系统 Chrome：`CHROME=/usr/bin/google-chrome`）。所有测试的服务端口和 Chrome CDP 调试端口均由操作系统动态分配空闲端口（`port 0`），不再硬编码 `4291`/`9344` 等端口，CI 和本机直接跑 `npm test` 均可稳定并行通过；Chrome CDP 启动带就绪轮询与 `stderr` 诊断。
 4. `node eval/visual-eval.mjs --dry-run --limit 2`：用本机假模型把评测整条路走一遍（见下）。
 5. `node check.mjs test/fixtures/ci-sample`：仓库自带的排版与交互检查，覆盖宽屏、中等、大屏、手机四种窗口。作为正式阻塞门禁，任一视口失败都会阻止 PR 合并。
 
@@ -132,12 +132,12 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 
 合之前还要在**最新的 `main`** 上再测一遍：把「现在的 `main` + 这个 PR」合到临时分支 `auto-merge-test`，在上面跑 `ci`，过了才合，用完就删。PR 自己的 `test` 可能是在旧的 `main` 上跑的，两个 PR 各自都绿，合到一起也会红（#87 和 #90 就是这样）。每个 PR 因此多等一轮 `ci`，约 6 分钟；分支里已经带着最新 `main` 的 PR 不用再测。没过的不合，会在 PR 上留言，等 `main` 或 PR 有新提交再测；想原样重测，删掉那条留言。
 
-`workflow_run` 仅响应本仓库 `main` 分支上 `ci` 的成功运行，以及 `stitch/**` 分支上 `ci` 或 `eval-live-visual` 的成功运行（其他分支、fork 以及 `skipped` / `cancelled` / `failure` 结果都不会启动 runner）；若偶发使用非 `stitch/` 前缀分支的 Stitch PR，每半小时一次的 `cron`（`17,47 * * * *`）兜底仍会按账号编号识别并合并。
+`workflow_run` 仅响应本仓库 `main` 分支上 `ci` 的成功运行，以及 `stitch/**` 分支上 `ci` 或 `eval-live-visual` 的成功运行（其他分支、fork 以及 `skipped` / `cancelled` / `failure` 结果都不会启动 runner）；若偶发使用非 `stitch/` 前缀分支的 Stitch PR，`cron`（`17,47 * * * *`，GitHub 会跳过很多次，实际隔几个小时才跑）兜底仍会按账号编号识别并合并。
 
-一次只合一个，合完由独立步骤在 `main` 上派发 `ci.yml`，过了再合下一个；`main` 的 CI 红了就停下，等人修。工作流自带的 `GITHUB_TOKEN` 合并时不会自动触发 `main` 的 `push` CI，且受 GitHub Actions 防递归限制，由默认 `GITHUB_TOKEN` 派发的 `main` `ci.yml` 绿灯后也不会立即再次唤醒 `stitch-auto-merge`：
+一次只合一个，合完由独立步骤在 `main` 上派发 `ci.yml`，过了再合下一个；`main` 的 CI 红了就停下，等人修。工作流自带的 `GITHUB_TOKEN` 合并时不会自动触发 `main` 的 `push` CI，且受 GitHub Actions 防递归限制，由默认 `GITHUB_TOKEN` 派发的 `main` `ci.yml` 绿灯后也不会自己唤醒 `stitch-auto-merge`，所以有两种接法：
 
-- **可选即时唤醒（推荐）**：在仓库 Settings → Secrets and variables → Actions 中添加仓库级 secret `STITCH_AUTO_MERGE_TOKEN`，使用仅授予本仓库 `Actions: Read and write` 权限的 fine-grained PAT。配置后，合并后派发的 `main` `ci.yml` 绿灯时会立刻唤醒 `stitch-auto-merge` 继续合并下一个排队 PR。
-- **零配置回退与故障告警**：未配置 `STITCH_AUTO_MERGE_TOKEN` 时自动回退到默认 `GITHUB_TOKEN` 派发 `main` `ci.yml`，待每半小时的 `cron` 兜底唤醒下一个 PR；若密钥过期或派发失败，工作流会输出警告并保留已合并 PR 的 Step Summary。
+- **可选即时唤醒**：在仓库 Settings → Secrets and variables → Actions 中添加仓库级 secret `STITCH_AUTO_MERGE_TOKEN`，使用仅授予本仓库 `Actions: Read and write` 权限的 fine-grained PAT。配置后，合并后派发的 `main` `ci.yml` 绿灯时会立刻唤醒 `stitch-auto-merge` 继续合并下一个排队 PR。
+- **零配置回退与故障告警**：未配置 `STITCH_AUTO_MERGE_TOKEN` 时自动回退到默认 `GITHUB_TOKEN` 派发 `main` `ci.yml`，再由 `Next round` 这一步等 `main` 的 `test` 出结果：绿了就启动下一轮，红了停下。下一轮没有可合的 PR 时什么也不合，也就不再往下启动；若密钥过期或派发失败，工作流会输出警告并保留已合并 PR 的 Step Summary。
 
 它自己不检出、不运行 PR 里的代码，只调 GitHub 接口；运行的总是 `main` 上的那份工作流。合并前的测试由 `ci` 跑，它只有只读权限、没有密钥。
 
