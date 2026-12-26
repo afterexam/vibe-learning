@@ -301,12 +301,13 @@ export function checkTopic(dir) {
     const blocks = Array.isArray(qa.blocks) ? qa.blocks : [];
     if (!blocks.length) errors.push(`${at}：blocks 是空的`);
     if (!blocks.some((b) => b?.t === 'view') && !qa.lesson && !blocks.some((b) => b?.ask === true)) warnings.push(`${at}：没有可视化（view）`);
-    blocks.forEach((b, i) => checkBlock(b, `${at} 第 ${i + 1} 块`, warnings));
+    const card = qa.card === true;
+    blocks.forEach((b, i) => checkBlock(b, `${at} 第 ${i + 1} 块`, warnings, { card }));
   }
   return { errors, warnings, count: files.length };
 }
 
-function checkBlock(b, at, warnings) {
+function checkBlock(b, at, warnings, { card = false } = {}) {
   if (!b || !['text', 'view', 'saved', 'img', 'fold'].includes(b.t)) { warnings.push(`${at}：t 只能是 text / view / saved / img / fold`); return; }
   if (b.t === 'text' && !str(b.md)) warnings.push(`${at}：text 缺 md`);
   if (b.t === 'img' && !(Array.isArray(b.items) && b.items.length && b.items.every((it) => str(it?.src)))) warnings.push(`${at}：img 要有 items，每一项要有 src`);
@@ -314,8 +315,9 @@ function checkBlock(b, at, warnings) {
   if (b.t !== 'view') return;
   if (!VIEW_KINDS.includes(b.kind)) { warnings.push(`${at}：kind「${b.kind}」不认识，只能是 ${VIEW_KINDS.join(' / ')}`); return; }
   if (SVG_VIEW_KINDS.includes(b.kind)) {
-    const vr = validateViewBlock(b, { where: at });
+    const vr = validateViewBlock(b, { where: at, card });
     for (const err of vr.errors) warnings.push(err);
+    for (const warn of vr.warnings || []) warnings.push(warn);
   } else {
     const sr = validateStructuredView(b, { where: at });
     for (const err of sr.errors) warnings.push(err);

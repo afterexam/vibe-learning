@@ -2872,6 +2872,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
   let lastValidation = null;
   let repairAttempts = 0;
   let rep = null; // 定向修图的结果（answer-repair.mjs）
+  const isCard = !!(qa0 && qa0.card === true);
 
   // 先答一遍（照旧流给页面）。只有一个字都没答出来时才整段再问（页面上本来就没东西，不会「答案消失」）
   for (let attempt = 0; attempt <= MAX_REPAIR_ATTEMPTS; attempt++) {
@@ -2892,6 +2893,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
       tools: useTools ? 'learn' : 'none',
       mode,
       phase,
+      card: isCard,
       node: qa0 ? qa0.id : '',
       thread: th,
       attempt: attempt + 1,
@@ -2903,7 +2905,6 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
     activeRun = null;
     finalResult = r;
     if (cancelled || r.error) break;
-    const isCard = !!(qa0 && qa0.card === true);
     const validation = validateAnswer(r.text || '', { requireView: true, card: isCard, askBack });
     if (inRetell && !askBack && !askedAgain && attempt < MAX_REPAIR_ATTEMPTS && isAskBack(validation.objs)) { askedAgain = true; continue; }
     if (attempt === 0) initialValidation = validation;
@@ -2921,7 +2922,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
       text: finalResult.text,
       question: qa0 ? qa0.q : '',
       context: {
-        card: !!(qa0 && qa0.card === true),
+        card: isCard,
         anchor: (qa0 && qa0.anchor) || threadCtx.anchor || null,
         retell: (qa0 && qa0.retell) || threadCtx.retell || null,
         brief: typeof stored?.brief === 'string' ? stored.brief : '',
@@ -2939,6 +2940,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
           tools: 'none',
           mode,
           phase: 'repair',
+          card: isCard,
           node: qa0 ? qa0.id : '',
           thread: th,
           attempt: meta.attempt,
@@ -3460,17 +3462,18 @@ function appValidateMode(phase) {
   if (phase === 'repair') return 'repair';
   return 'json';
 }
-function startApp({ prompt, cwd, tools, phase, onDelta = () => {}, onStatus = () => {} }) {
+function startApp({ prompt, cwd, tools, phase, card = false, onDelta = () => {}, onStatus = () => {} }) {
   const validate = appValidateMode(phase);
+  const isCard = card === true;
   const rule = tools === 'none'
     ? '这次只用你已经知道的回答，不要读写文件、不要上网、不要运行命令。'
     : '这个学习项目的文件夹是 ' + cwd + '。材料里说的 files/ 就是 ' + path.join(cwd, 'files') + '，只能往那里写；别处只读不写，不要运行命令。';
   const full = SYSTEM + '\n' + rule + '\n\n' + prompt;
-  const key = cwd + '\0' + validate + '\0' + full;
+  const key = cwd + '\0' + validate + '\0' + (isCard ? '1' : '0') + '\0' + full;
   let job = [...APP_QUEUE.values()].find((j) => j.key === key);
   if (job) appLog('joined', job.id, job.picked ? '（已在答）' : '（还在排队）');
   else {
-    job = { id: randomToken().slice(0, 12), key, cwd, prompt: full, validate, picked: false, waiters: new Set(), t0: Date.now(), timer: null };
+    job = { id: randomToken().slice(0, 12), key, cwd, prompt: full, validate, card: isCard, picked: false, waiters: new Set(), t0: Date.now(), timer: null };
     job.timer = setTimeout(() => endJob(job, { error: 'app_not_open', message: 'Antigravity 里的 Vibe Learning 面板没有来取题', text: '' }), APP_PICKUP_MS);
     APP_QUEUE.set(job.id, job);
     appLog('queued', job.id, tools, full.length + ' 字');
@@ -3522,7 +3525,7 @@ async function appRoute(req, res) {
     appLog('picked', job.id);
     clearTimeout(job.timer);
     job.timer = setTimeout(() => endJob(job, { error: 'upstream_error', message: 'Antigravity 太久没交答案', text: '' }), APP_ANSWER_MS);
-    return json(res, 200, { request: { id: job.id, prompt: job.prompt, cwd: job.cwd, validate: job.validate || 'json' }, answering: answering + 1 });
+    return json(res, 200, { request: { id: job.id, prompt: job.prompt, cwd: job.cwd, validate: job.validate || 'json', card: job.card === true }, answering: answering + 1 });
   }
   if ((op === 'answer' || op === 'fail') && req.method === 'POST') {
     const body = await readBody(req, res);
