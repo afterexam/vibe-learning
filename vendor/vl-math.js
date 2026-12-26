@@ -24,9 +24,9 @@
     'bmod', 'bullet', 'bot', 'boxed', 'backslash', 'because', 'between', 'breve',
     // f*
     'frac', 'forall', 'flat', 'frown',
-    // n*
-    'nu', 'neq', 'ne', 'nabla', 'not', 'notin', 'newline', 'neg', 'nexists',
-    'nleq', 'ngeq', 'nless', 'ngtr', 'nmid', 'nparallel', 'nsim', 'ncong',
+    // n*（避免收录去掉 n 后为常见英文词的命令，如 nexists/nparallel/nless/nmid，防止正文/SQL/配置中的 \nexists 等换行被误改为字面 \n）
+    'nu', 'neq', 'ne', 'nabla', 'not', 'notin', 'newline', 'neg',
+    'nleq', 'ngeq', 'ngtr', 'nsim', 'ncong',
     'nsubseteq', 'nsupseteq', 'nleftarrow', 'nrightarrow', 'nleftrightarrow',
     'nLeftarrow', 'nRightarrow', 'nLeftrightarrow', 'nearrow', 'nwarrow',
     'nolimits', 'natural',
@@ -49,7 +49,7 @@
 
   // 模型常把 LaTeX 在 JSON 字符串里只写一个反斜杠：
   // - \alpha、\longrightarrow 等非法 JSON 转义会令 JSON.parse 失败；
-  // - \frac、\notin、\neg、\nexists、\begin、\rightarrow、\theta 等会被静默读成控制字符。
+  // - \frac、\notin、\neg、\begin、\rightarrow、\theta 等会被静默读成控制字符。
   // 逐字符处理反斜杠对，妥善保留合法双反斜杠（如 \\frac、矩阵换行 \\\\ 与 \\\\x），并补齐奇数反斜杠尾巴。
   function fixEscapes(s) {
     const src = String(s == null ? '' : s);

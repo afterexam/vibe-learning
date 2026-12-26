@@ -76,7 +76,7 @@ test('template.html and visual-validator.mjs share single-source vendor/vl-math.
 
   // All key b/f/n/r/t commands must be protected from JSON.parse control-char corruption
   const requiredCmds = [
-    'notin', 'newline', 'neg', 'nexists', 'begin', 'rightarrow',
+    'notin', 'newline', 'neg', 'begin', 'rightarrow',
     'textbf', 'textit', 'bmod', 'bullet', 'rfloor', 'rceil',
     'flat', 'frown', 'triangle', 'frac', 'beta', 'theta', 'tau',
     'times', 'text', 'tilde', 'to', 'top', 'nu', 'neq', 'ne',
@@ -105,6 +105,24 @@ test('template.html and visual-validator.mjs share single-source vendor/vl-math.
 
   const plainNewline = JSON.parse(fixEscapes('{"md":"第一行\\n第二行\\n- 列表"}'));
   assert.equal(plainNewline.md, '第一行\n第二行\n- 列表');
+
+  // \n followed by common English words (exists/parallel/less/mid) must remain real newlines,
+  // not literal \n (regression for SQL/config/code prose corruption)
+  const newlineWordCases = [
+    ['exists', '{"md":"where\\nexists (select 1)"}', 'where\nexists (select 1)'],
+    ['parallel', '{"md":"mode: fast\\nparallel: true"}', 'mode: fast\nparallel: true'],
+    ['less', '{"md":"use\\nless README.md"}', 'use\nless README.md'],
+    ['mid', '{"md":"const x =\\nmid + 1"}', 'const x =\nmid + 1'],
+  ];
+  for (const [word, rawJson, expected] of newlineWordCases) {
+    assert.ok(!LATEX_BFNRT_COMMANDS.includes('n' + word), `LATEX_BFNRT_COMMANDS must not include n${word}`);
+    const parsed = JSON.parse(fixEscapes(rawJson));
+    assert.equal(parsed.md, expected, `fixEscapes must preserve newline before "${word}"`);
+  }
+
+  // Properly JSON-escaped \\nexists / \\nparallel / \\nless / \\nmid still parse intact for KaTeX
+  const escapedNLaTeX = JSON.parse(fixEscapes('{"md":"$\\\\nexists x, \\\\nparallel, \\\\nless, \\\\nmid$"}'));
+  assert.equal(escapedNLaTeX.md, '$\\nexists x, \\nparallel, \\nless, \\nmid$');
 });
 
 test('texFix restores corrupted LaTeX control chars without corrupting tab indentation in multiline align', () => {
