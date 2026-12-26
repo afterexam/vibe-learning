@@ -17,6 +17,10 @@ on:
         description: "只看哪些会合，不真的合"
         type: boolean
         default: true
+      force_retest:
+        description: "忽略已有失败标记，强制在最新 main 上重测（仅 dry_run 为 false 时生效）"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -50,12 +54,17 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          FORCE_RETEST: ${{ github.event_name == 'workflow_dispatch' && inputs.force_retest }}
         with:
           script: |
             const STITCH_ID = 315546542; // google-labs-stitch[bot] 的账号编号，改名、冒名都骗不过
             const ACTIONS_APP = 'github-actions';
+            const ACTIONS_BOT = 'github-actions[bot]';
             const HOLD = 'hold'; // 贴了这个标签就不自动合
             const TEST_BRANCH = 'auto-merge-test'; // 合并前跑测试的临时分支，用完就删
+            const STATUS_MARKER = '<!-- stitch-auto-merge-status -->';
+            const STATUS_META_RE = /<!-- stitch-auto-merge head=([0-9a-f]{7,40}) main=([0-9a-f]{7,40}) -->/;
+            const LEGACY_META_RE = /<!-- stitch-auto-merge ([0-9a-f]{7,40}) ([0-9a-f]{7,40}) -->/;
             // 碰了这些就不自动合，留给人看
             const SENSITIVE = [
               /^\.git/, // .github/、.githooks/、.gitattributes、.gitignore
@@ -69,6 +78,7 @@ jobs:
             ];
             const OK = new Set(['success', 'skipped', 'neutral']);
             const dry = process.env.DRY_RUN === 'true';
+            const forceRetest = !dry && process.env.FORCE_RETEST === 'true';
             const repo = context.repo;
             const say = (s) => { core.info(s); core.summary.addRaw(`${s}\n\n`); };
 
@@ -105,16 +115,48 @@ jobs:
 
             const dropTestBranch = () => github.rest.git.deleteRef({ ...repo, ref: `heads/${TEST_BRANCH}` }).catch(() => {});
 
+            // 仅信任 github-actions[bot] 发布的评论，按 headSha 查找已有失败记录（向后兼容旧格式标记）
+            function findFailureRecord(comments, headSha) {
+              for (let i = comments.length - 1; i >= 0; i--) {
+                const c = comments[i];
+                if (c.user?.login !== ACTIONS_BOT || typeof c.body !== 'string') continue;
+                if (c.body.includes(STATUS_MARKER)) {
+                  const m = STATUS_META_RE.exec(c.body);
+                  if (m && m[1] === headSha) return { comment: c, headSha: m[1], mainSha: m[2] };
+                }
+                const legacy = LEGACY_META_RE.exec(c.body);
+                if (legacy && legacy[2] === headSha) return { comment: c, headSha: legacy[2], mainSha: legacy[1] };
+              }
+              return null;
+            }
+
+            // 查找本工作流维护的状态评论（优先带固定标记的最新评论，其次原地升级旧格式 Bot 评论）
+            function findStatusComment(comments) {
+              const botComments = comments.filter((c) => c.user?.login === ACTIONS_BOT && typeof c.body === 'string');
+              for (let i = botComments.length - 1; i >= 0; i--) {
+                if (botComments[i].body.includes(STATUS_MARKER)) return botComments[i];
+              }
+              for (let i = botComments.length - 1; i >= 0; i--) {
+                if (LEGACY_META_RE.test(botComments[i].body)) return botComments[i];
+              }
+              return null;
+            }
+
             // PR 自己的 test 可能是在旧的 main 上跑的：两个 PR 各自都绿，合到一起也会红。
             // 所以合之前把「最新的 main + 这个 PR」合到临时分支上，再跑一遍。返回 'green'，或者没过的原因。
             // 不用 PR 的 merge_commit_sha：main 往前走以后，它可能一直停在旧的 main 上
             async function testOnMain(number, mainSha, headSha) {
               const { data: cmp } = await github.rest.repos.compareCommitsWithBasehead({ ...repo, basehead: `${mainSha}...${headSha}` });
               if (cmp.behind_by === 0) return 'green'; // PR 已经带着最新的 main，它自己的 test 就算数
-              // 同样的 main 和 PR 已经测红过，就不再反复跑；两边有一个变了才再测
-              const mark = `<!-- stitch-auto-merge ${mainSha} ${headSha} -->`;
+              // 同一个 headSha 已经测红过就不再反复跑；等 PR 推送新提交、删除评论或手动 force_retest 再测
               const comments = await github.paginate(github.rest.issues.listComments, { ...repo, issue_number: number, per_page: 100 });
-              if (comments.some((c) => c.user?.login === 'github-actions[bot]' && c.body?.includes(mark))) return '在最新的 main 上 test 没过';
+              const failed = findFailureRecord(comments, headSha);
+              if (failed && !forceRetest) {
+                return `已因当前 headSha（${headSha.slice(0, 7)}）在 main（${failed.mainSha.slice(0, 7)}）上 test 没过跳过重测`;
+              }
+              if (failed && forceRetest) {
+                core.info(`#${number}：启用 force_retest，忽略 headSha（${headSha.slice(0, 7)}）在 main（${failed.mainSha.slice(0, 7)}）上的历史失败标记，重新执行 auto-merge-test`);
+              }
               await dropTestBranch(); // 上次中途断了可能留着
               let state = 'running';
               let url = '';
@@ -134,8 +176,26 @@ jobs:
               }
               if (state === 'green') return 'green';
               if (state === 'running') return '在最新的 main 上 test 没跑完';
-              await github.rest.issues.createComment({ ...repo, issue_number: number, body: `${mark}\n和最新的 main（${mainSha.slice(0, 7)}）合到一起后 \`test\` 没过，先不自动合。请把 main 合进这个分支再修。失败记录在 ${url} 的检查里。` });
-              return '在最新的 main 上 test 没过';
+              const body = [
+                STATUS_MARKER,
+                `<!-- stitch-auto-merge head=${headSha} main=${mainSha} -->`,
+                `和最新的 main（${mainSha.slice(0, 7)}）合到一起后 \`test\` 没过（提交 \`${headSha.slice(0, 7)}\`），先不自动合。请把 main 合进这个分支再修；推送新提交会自动重测，如需原样重测可删除本条评论或手动运行 \`stitch-auto-merge\`（关闭 \`dry_run\` 并勾选 \`force_retest\`）。失败记录在 ${url} 的检查里。`,
+              ].join('\n');
+              const existing = findStatusComment(comments);
+              if (existing) {
+                try {
+                  await github.rest.issues.updateComment({ ...repo, comment_id: existing.id, body });
+                } catch (e) {
+                  if (e.status === 404) {
+                    await github.rest.issues.createComment({ ...repo, issue_number: number, body });
+                  } else {
+                    throw e;
+                  }
+                }
+              } else {
+                await github.rest.issues.createComment({ ...repo, issue_number: number, body });
+              }
+              return `在最新的 main（${mainSha.slice(0, 7)}）上 test 没过`;
             }
 
             async function blocker(number) {
@@ -167,7 +227,21 @@ jobs:
             for (const { number } of open.filter((p) => p.user?.id === STITCH_ID)) {
               const { why, sha } = await blocker(number);
               if (why) { say(`#${number}：不合，${why}`); continue; }
-              if (dry) { say(`#${number}：会先在最新的 main 上跑 test，过了就合`); continue; }
+              if (dry) {
+                const { data: cmp } = await github.rest.repos.compareCommitsWithBasehead({ ...repo, basehead: `${main.commit.sha}...${sha}` });
+                if (cmp.behind_by === 0) {
+                  say(`#${number}：已包含最新 main，可直接合（无需执行 auto-merge-test）`);
+                } else {
+                  const comments = await github.paginate(github.rest.issues.listComments, { ...repo, issue_number: number, per_page: 100 });
+                  const failed = findFailureRecord(comments, sha);
+                  if (failed) {
+                    say(`#${number}：已因当前 headSha（${sha.slice(0, 7)}）在 main（${failed.mainSha.slice(0, 7)}）上失败跳过（如需强制重测可删除失败评论或关闭 dry_run 并启用 force_retest）`);
+                  } else {
+                    say(`#${number}：将执行 auto-merge-test，过了就合`);
+                  }
+                }
+                continue;
+              }
               const tested = await testOnMain(number, main.commit.sha, sha);
               if (tested !== 'green') { say(`#${number}：不合，${tested}`); continue; }
               // 等测试的几分钟里，main、PR、标签都可能变了，再看一遍
@@ -254,5 +328,5 @@ jobs:
               await say(`main 的 test 是 ${state}，不接着合`);
               return;
             }
-            await github.rest.actions.createWorkflowDispatch({ ...context.repo, workflow_id: 'stitch-auto-merge.yml', ref: 'main', inputs: { dry_run: 'false' } });
+            await github.rest.actions.createWorkflowDispatch({ ...context.repo, workflow_id: 'stitch-auto-merge.yml', ref: 'main', inputs: { dry_run: 'false', force_retest: 'false' } });
             await say('main 的 test 过了，已启动下一轮');
