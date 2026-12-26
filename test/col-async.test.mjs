@@ -176,9 +176,9 @@ test('listColAsync performs zero sync fs calls and matches legacy listCol semant
     'orderBy should sort using String(a.data[orderBy] ?? "").localeCompare(...)'
   );
 
-  // Also ensure serve.mjs route handler uses listColAsync rather than sync listCol
+  // Also ensure serve.mjs route handler uses async sendCol/listColAsync rather than sync listCol
   const serveSrc = fs.readFileSync(SERVE, 'utf8');
-  assert.match(serveSrc, /case 'GET col':[\s\S]{0,200}await listColAsync\(/);
+  assert.match(serveSrc, /case 'GET col':[\s\S]{0,200}(?:await listColAsync\(|return sendCol\()/);
 });
 
 test('listColAsync coalesces concurrent scans, reuses fingerprints on warm reads, and detects external edits', async (t) => {
