@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-for f in *.mjs eval/*.mjs mac/*.mjs test/*.mjs vendor/vl-*.js; do
+for f in *.mjs eval/*.mjs mac/*.mjs scripts/*.mjs test/*.mjs vendor/vl-*.js; do
   [ -f "$f" ] || continue
   echo "node --check $f"
   node --check "$f"

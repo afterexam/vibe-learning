@@ -365,6 +365,7 @@ test('install.ps1 has valid PowerShell syntax', (t) => {
 test('scripts/check-syntax.sh passes on the repository and covers first-party JS and JSON manifests', () => {
   const res = spawnSync('bash', [CHECK_SYNTAX_SH], { cwd: REPO, encoding: 'utf8' });
   assert.equal(res.status, 0, `stdout:\n${res.stdout}\nstderr:\n${res.stderr}`);
+  assert.match(res.stdout, /node --check scripts\/unique-test-ports\.mjs/);
   assert.match(res.stdout, /node --check vendor\/vl-a11y\.js/);
   assert.match(res.stdout, /node --check vendor\/vl-overlay\.js/);
   assert.match(res.stdout, /node --check vendor\/vl-custom-api\.js/);
@@ -412,6 +413,16 @@ test('scripts/check-syntax.sh rejects broken JS, JSON, and PowerShell syntax and
     env: { ...process.env, PATH: noPwshBin, CI: '' },
   });
   assert.notEqual(badJsRes.status, 0, 'broken vendor/vl-*.js must fail check-syntax.sh');
+
+  // 1b. Broken scripts/*.mjs
+  const badScriptMjsRepo = makeFixtureRepo('bad-script-mjs', {
+    'scripts/broken.mjs': 'export function broken( {\n',
+  });
+  const badScriptMjsRes = spawnSync('bash', [path.join(badScriptMjsRepo, 'scripts', 'check-syntax.sh')], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: noPwshBin, CI: '' },
+  });
+  assert.notEqual(badScriptMjsRes.status, 0, 'broken scripts/*.mjs must fail check-syntax.sh');
 
   // 2. Broken JSON manifest
   const badJsonRepo = makeFixtureRepo('bad-json', {
