@@ -11,13 +11,19 @@
 
 ## 离线 CI 做什么
 
-Ubuntu 24.04 + Node 22（`package.json` 的 engines 是 `>=18`，但测试和评测脚本用到全局 `WebSocket`，线上也是 22）：
+分成七份，各占一台 GitHub 的机器同时跑（job `part`）：测试五份（`tests 1/5` 到 `5/5`），`syntax and layout` 一份（下面第 2、5 步），`eval dry-run` 一份（第 4 步）。拆开以前一次要 7 到 9 分钟，现在两分钟左右。
+
+最后的 `test` 是总结果，七份都成功它才成功；有一份失败、超时，它就是失败；整次运行被取消时它也是取消。自动合并只认 `test` 这个名字，所以往 `ci.yml` 加新的 job 时，要把它写进 `test` 的 `needs`。
+
+测试怎么分：`node --test --test-shard=i/5` 按文件名排好，轮流发到五份里，每个文件恰好在一份里，新加的测试文件不用登记。同一个文件里的测试只能一个接一个跑，所以要开好几次 Chrome 的慢测试各自放一个文件（`test/visual-eval-e2e-*`、`test/visual-validator-*`），共用的函数在 `eval/harness.mjs`。
+
+每一份都是 Ubuntu 24.04 + Node 22（`package.json` 的 engines 是 `>=18`，但测试和评测脚本用到全局 `WebSocket`，线上也是 22）：
 
 1. 仓库根目录已提交 `package-lock.json`（只含可选依赖 `@sentry/node-core`），CI 在 `actions/setup-node` 中启用 `cache: 'npm'`，通过 `npm ci --no-audit --no-fund` 安装依赖；中文字体 `fonts-noto-cjk` 通过 `actions/cache` 缓存到 `~/.local/share/fonts/noto-cjk`，命中时跳过 `apt-get install`。
 2. 运行 `scripts/check-syntax.sh`（本机可用 `npm run lint`）：对所有顶层 `*.mjs`、`eval/*.mjs`、`mac/*.mjs`、`test/*.mjs` 及第一方 `vendor/vl-*.js` 逐一执行 `node --check`（跳过第三方压缩库），对 `install.sh`、`scripts/*.sh`、`.githooks/pre-commit` 执行 `bash -n`，用 `JSON.parse` 校验 `package.json`、`plugin.json`、`mcp_config.json`、`eval/questions.json`，并调用 `pwsh` 的 PowerShell AST 解析器校验 `install.ps1`（CI 下缺失 `pwsh` 直接失败，本机未安装时输出警告并跳过）。本机可运行 `npm run hooks:install` 启用 `.githooks/pre-commit`，提交前自动拦截语法错误。
-3. `npm test`（即 `node --test` 默认并发，由 `scripts/unique-test-ports.mjs` 保证同时跑的测试不会拿到同一个端口）：会跑 `test-home-index.mjs`、`test-incremental-sync.mjs`、`test/*.test.mjs`（含浏览器测试，用系统 Chrome：`CHROME=/usr/bin/google-chrome`）。所有测试的服务端口和 Chrome CDP 调试端口均由操作系统动态分配空闲端口（`port 0`），不再硬编码 `4291`/`9344` 等端口，CI 和本机直接跑 `npm test` 均可稳定并行通过；Chrome CDP 启动带就绪轮询与 `stderr` 诊断。
+3. `npm test`（即 `node --test` 默认并发，CI 里分成五份，合起来和本机跑一遍完全一样；由 `scripts/unique-test-ports.mjs` 保证同时跑的测试不会拿到同一个端口）：会跑 `test-home-index.mjs`、`test-incremental-sync.mjs`、`test/*.test.mjs`（含浏览器测试，用系统 Chrome：`CHROME=/usr/bin/google-chrome`）。所有测试的服务端口和 Chrome CDP 调试端口均由操作系统动态分配空闲端口（`port 0`），不再硬编码 `4291`/`9344` 等端口，CI 和本机直接跑 `npm test` 均可稳定并行通过；Chrome CDP 启动带就绪轮询与 `stderr` 诊断。
 4. `node eval/visual-eval.mjs --dry-run --limit 2`：用本机假模型把评测整条路走一遍（见下）。
-5. `node check.mjs test/fixtures/ci-sample`：仓库自带的排版与交互检查，覆盖宽屏、中等、大屏、手机四种窗口。作为正式阻塞门禁，任一视口失败都会阻止 PR 合并。
+5. `node check.mjs test/fixtures/ci-sample`（再带 `VL_CHECK_SKIP_SVG_AUTOFIT=1` 跑一遍，看没有自动修正的图有没有出界）：仓库自带的排版与交互检查，覆盖宽屏、中等、大屏、手机四种窗口。作为正式阻塞门禁，任一视口失败都会阻止 PR 合并。
 
 工作流只有 `contents: read` 权限，所有 action 都钉在提交 SHA 上。PR 推送新提交会自动取消同一 PR 上未完成的旧运行；合入 `main` 分支的提交不会互相取消，每次合入都会完整验证。同时支持 `workflow_call`，供 `.github/workflows/release.yml` 在发版前直接复用全量离线门禁。
 
@@ -130,7 +136,7 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 
 测试全绿、合了以后却出问题，就是少了测试：修的时候补一个能抓住它的，先确认它在有问题的版本上会红。
 
-合之前还要在**最新的 `main`** 上再测一遍：把「现在的 `main` + 这个 PR」合到临时分支 `auto-merge-test`，在上面跑 `ci`，过了才合，用完就删。PR 自己的 `test` 可能是在旧的 `main` 上跑的，两个 PR 各自都绿，合到一起也会红（#87 和 #90 就是这样）。每个 PR 因此多等一轮 `ci`，约 6 分钟；分支里已经带着最新 `main` 的 PR 不用再测。没过的不合，会在 PR 上留言，等 `main` 或 PR 有新提交再测；想原样重测，删掉那条留言。
+合之前还要在**最新的 `main`** 上再测一遍：把「现在的 `main` + 这个 PR」合到临时分支 `auto-merge-test`，在上面跑 `ci`，过了才合，用完就删。PR 自己的 `test` 可能是在旧的 `main` 上跑的，两个 PR 各自都绿，合到一起也会红（#87 和 #90 就是这样）。每个 PR 因此多等一轮 `ci`，两分钟左右；分支里已经带着最新 `main` 的 PR 不用再测。没过的不合，会在 PR 上留言，等 `main` 或 PR 有新提交再测；想原样重测，删掉那条留言。
 
 `workflow_run` 仅响应本仓库 `main` 分支上 `ci` 的成功运行，以及 `stitch/**` 分支上 `ci` 或 `eval-live-visual` 的成功运行（其他分支、fork 以及 `skipped` / `cancelled` / `failure` 结果都不会启动 runner）；若偶发使用非 `stitch/` 前缀分支的 Stitch PR，`cron`（`17,47 * * * *`，GitHub 会跳过很多次，实际隔几个小时才跑）兜底仍会按账号编号识别并合并。
 
