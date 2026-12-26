@@ -225,41 +225,7 @@ main[tabindex="-1"]:focus {
   margin-top: 0;
 }
 
-/* ---------- WCAG 2.2 SC 2.2.2 共享动效暂停/恢复切换按钮 ---------- */
-.vl-motion-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  min-width: 24px;
-  min-height: 24px;
-  padding: 4px 11px;
-  border: 1px solid var(--rule-ui, #C8D0DA);
-  border-radius: 999px;
-  background: var(--sheet, #FFFFFF);
-  color: var(--ink-2, #3A4754);
-  font: 13px/1.35 var(--f-body, system-ui, sans-serif);
-  cursor: pointer;
-  white-space: nowrap;
-  transition: border-color .15s, color .15s, background-color .15s;
-}
-.vl-motion-btn:hover {
-  color: var(--ink, #16202B);
-  border-color: var(--ink-3, #667586);
-}
-.vl-motion-btn[aria-pressed="true"],
-.vl-motion-btn.on {
-  color: var(--accent, #2E44C6);
-  border-color: var(--border-interactive-active, #3B51CC);
-  background: var(--accent-soft, rgba(46, 68, 198, .08));
-  font-weight: 600;
-}
-.vl-motion-btn:focus-visible {
-  outline: 2px solid var(--accent, #2E44C6);
-  outline-offset: 2px;
-}
-
-/* 页面内手动暂停动画时同步停掉脉冲、步骤与声明式 SVG 动效过渡 */
+/* 系统设了「减少动态效果」时同步停掉脉冲、步骤与声明式 SVG 动效过渡 */
 :root.vl-motion-paused .st-pulse-on,
 :root.vl-motion-paused .st-frame,
 :root.vl-motion-paused .st-pic [data-step],

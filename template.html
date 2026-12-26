@@ -2,6 +2,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="stylesheet" href="/_vendor/katex/katex.min.css">
+<script src="/_vendor/vl-theme.js"></script>
 <link rel="stylesheet" href="/_vendor/vl-theme.css">
 <link rel="stylesheet" href="/_vendor/vl-svg.css">
 <style>
@@ -30,7 +31,8 @@
 [data-tag="magenta"] { --tc: #FBECFC; --te: #AB4ABA; }
 [data-tag="gray"] { --tc: #F0F0F3; --te: #8B8D98; }
 [data-tag="slate"] { --tc: #E8EEF3; --te: #5E7184; }
-@media (prefers-color-scheme: dark) { [data-tag] { --tc: color-mix(in srgb, var(--te) 18%, var(--sheet)); } }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) [data-tag] { --tc: color-mix(in srgb, var(--te) 18%, var(--sheet)); } }
+:root[data-theme="dark"] [data-tag] { --tc: color-mix(in srgb, var(--te) 18%, var(--sheet)); }
 html { height: 100%; box-sizing: border-box; }
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -621,8 +623,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   .dw { overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
 }
 @media (max-width: 640px) {
-  .top { gap: 8px 10px; }
-  .crumbs { flex: 1 0 100%; order: 1; min-width: 0; gap: 6px; padding-top: 8px; border-top: 1px solid var(--rule); }
+  .top { position: relative; gap: 8px; padding-right: calc(max(16px, env(safe-area-inset-right, 0px)) + 44px); }
+  .top .btn:not(.home, .vl-theme-btn) { padding-left: 9px; padding-right: 9px; }
+  .top .vl-theme-btn { position: absolute; top: 10px; right: max(16px, env(safe-area-inset-right, 0px)); }
+  .crumbs { flex: 1 0 100%; order: 1; margin-right: -44px; min-width: 0; gap: 6px; padding-top: 8px; border-top: 1px solid var(--rule); }
   button.crumb { flex: 0 1 auto; min-width: 44px; min-height: 28px; padding: 2px 6px; line-height: 24px; text-align: left; }
   .crumb-up { max-width: 42%; }
   .mode-badge { margin-left: 0; }
@@ -643,8 +647,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     <button type="button" class="btn" id="btn-video" aria-pressed="false" hidden>视频</button>
     <button type="button" class="btn" id="btn-retells" data-go="~r" hidden>复述</button>
     <button type="button" class="btn" id="btn-map" aria-pressed="false" title="所有页和问题画成一张地图">地图</button>
-    <button type="button" class="btn vl-motion-btn" id="btn-motion" aria-pressed="false" title="暂停或恢复页面内的循环动画" hidden>暂停动画</button>
     <button type="button" class="btn" id="btn-tour">教程</button>
+    <button type="button" class="btn vl-theme-btn" data-theme-toggle title="切换明暗" aria-label="切换明暗"><svg class="to-dark" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4 8.2 8.2 0 1 0 20 14.2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><svg class="to-light" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
   </header>
 
   <section class="view" aria-label="问答">
@@ -4312,9 +4316,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const stTimers = new Map();
   const motionCtrl = window.VLA11y && window.VLA11y.initMotionControl
     ? window.VLA11y.initMotionControl({
-        button: $('btn-motion'),
         root: document,
-        autoHide: true,
         onChange(paused) {
           if (paused) {
             document.querySelectorAll('.st.playing').forEach(stopPlay);
@@ -4354,7 +4356,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!st) return;
     prepMotionBatch([st]);
   }
-  // 共享无障碍动效控制：由 VLA11y.initMotionControl 统一管理页面内暂停按钮与 prefers-reduced-motion 变更
+  // 共享无障碍动效控制：由 VLA11y.initMotionControl 统一跟随 prefers-reduced-motion
   function syncSmilMotion(svg) {
     if (motionCtrl) { motionCtrl.sync(svg); return; }
     if (!svg || !svg.querySelector('animate, animateTransform')) return;

@@ -1128,6 +1128,7 @@
 
     // 轻量流式预览模式仅保留准备阶段，跳过公式排版、文字避让、边界扩框与最小可读宽计算
     const fullEntries = entries.filter((e) => !e.streamingPreview);
+    if (fullEntries.length < entries.length && isDarkColorScheme()) adaptTones(entries.filter((e) => e.streamingPreview).map((e) => e.svg));
     if (!fullEntries.length) return entries.length;
 
     const allSvgs = fullEntries.map((e) => e.svg);
@@ -1220,6 +1221,8 @@
   }
 
   function isDarkColorScheme() {
+    const picked = document.documentElement.getAttribute('data-theme');
+    if (picked === 'dark' || picked === 'light') return picked === 'dark';
     return !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
   }
 
@@ -1228,13 +1231,23 @@
     for (const svg of svgs) {
       if (!svg || !svg.querySelectorAll) continue;
       svg.querySelectorAll('[data-vl-contrast-guard]').forEach((el) => {
-        const orig = el.getAttribute('data-vl-orig-fill');
-        const prio = el.getAttribute('data-vl-orig-fill-prio') || '';
-        if (orig) el.style.setProperty('fill', orig, prio);
-        else el.style.removeProperty('fill');
+        if (el.hasAttribute('data-vl-orig-color')) {
+          const origColor = el.getAttribute('data-vl-orig-color');
+          const colorPrio = el.getAttribute('data-vl-orig-color-prio') || '';
+          if (origColor) el.style.setProperty('color', origColor, colorPrio);
+          else el.style.removeProperty('color');
+          el.removeAttribute('data-vl-orig-color');
+          el.removeAttribute('data-vl-orig-color-prio');
+        }
+        if (el.hasAttribute('data-vl-orig-fill')) {
+          const origFill = el.getAttribute('data-vl-orig-fill');
+          const fillPrio = el.getAttribute('data-vl-orig-fill-prio') || '';
+          if (origFill) el.style.setProperty('fill', origFill, fillPrio);
+          else el.style.removeProperty('fill');
+          el.removeAttribute('data-vl-orig-fill');
+          el.removeAttribute('data-vl-orig-fill-prio');
+        }
         el.removeAttribute('data-vl-contrast-guard');
-        el.removeAttribute('data-vl-orig-fill');
-        el.removeAttribute('data-vl-orig-fill-prio');
         restored++;
       });
     }
@@ -1278,6 +1291,285 @@
     return op;
   }
 
+  // ---------- 暗色下改写写死的颜色 ----------
+  const TONE_CURVE = [[0, 0.95], [0.24, 0.93], [0.44, 0.76], [0.57, 0.75], [0.62, 0.66], [0.75, 0.5], [0.85, 0.36], [0.905, 0.305], [0.942, 0.292], [0.966, 0.24], [1, 0.224]];
+  const DEEP_TOKEN_RE = /var\(\s*--(?:accent|ink|ink-2|ink-3|marker-ink|ok|err|rule-ui|border-interactive-\w+|r-[a-z]+)\s*[,)]/i;
+  const TONE_SHAPES = 'rect, circle, ellipse, polygon, polyline, path, line';
+  const clamp01 = (v) => Math.min(1, Math.max(0, v));
+
+  function rgbToLch(c) {
+    const lin = (v) => { const s = clamp01(v / 255); return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+    const r = lin(c.r); const g = lin(c.g); const b = lin(c.b);
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    const A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+    const B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+    return { L: 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, C: Math.hypot(A, B), h: Math.atan2(B, A) };
+  }
+
+  function lchToRgb(L, C, h, a) {
+    const toLinear = (chroma) => {
+      const A = chroma * Math.cos(h); const B = chroma * Math.sin(h);
+      const l = Math.pow(L + 0.3963377774 * A + 0.2158037573 * B, 3);
+      const m = Math.pow(L - 0.1055613458 * A - 0.0638541728 * B, 3);
+      const s = Math.pow(L - 0.0894841775 * A - 1.291485548 * B, 3);
+      return [
+        4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+      ];
+    };
+    let rgb = toLinear(C);
+    for (let i = 0; i < 24 && rgb.some((v) => v < -0.0005 || v > 1.0005); i++) { C *= 0.88; rgb = toLinear(C); }
+    const enc = (v) => { const x = clamp01(v); return Math.round(255 * (x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055)); };
+    return { r: enc(rgb[0]), g: enc(rgb[1]), b: enc(rgb[2]), a };
+  }
+
+  const rgbCss = (c) => (c.a >= 1 ? 'rgb(' + c.r + ', ' + c.g + ', ' + c.b + ')' : 'rgba(' + c.r + ', ' + c.g + ', ' + c.b + ', ' + +c.a.toFixed(3) + ')');
+
+  function flipTone(c) {
+    const o = rgbToLch(c);
+    let L = 0.95;
+    for (let i = 1; i < TONE_CURVE.length; i++) {
+      const [x0, y0] = TONE_CURVE[i - 1]; const [x1, y1] = TONE_CURVE[i];
+      if (o.L <= x1 || i === TONE_CURVE.length - 1) { L = y0 + (y1 - y0) * clamp01((o.L - x0) / (x1 - x0)); break; }
+    }
+    if (o.C < 0.01) return lchToRgb(L, 0.017, 4.5, c.a);
+    const C = o.L > 0.85 && o.C < 0.07 ? Math.min(0.07, o.C * 2.2) : o.C;
+    return lchToRgb(L, C, o.h, c.a);
+  }
+
+  function withLightness(c, L) {
+    const o = rgbToLch(c);
+    return lchToRgb(L, o.C, o.h, c.a);
+  }
+
+  function isHardColor(value, rootStyle) {
+    let s = String(value || '').toLowerCase().replace(/url\([^)]*\)/g, ' ');
+    for (let i = 0; i < 6 && s.includes('var('); i++) {
+      s = s.replace(/var\(\s*(--[\w-]+)\s*(?:,((?:[^()]|\([^()]*\))*))?\)/g, (m, name, fallback) => (rootStyle.getPropertyValue(name).trim() ? ' ' : ' ' + (fallback || '') + ' '));
+    }
+    s = s.replace(/color-mix\(\s*in\s+[\w-]+|[\d.]+%|\b(?:transparent|none|currentcolor|inherit|initial|unset|context-fill|context-stroke)\b/g, ' ');
+    return /[a-z#]/.test(s);
+  }
+
+  function declaredColor(el, svg, prop) {
+    for (let cur = el; cur; cur = cur.parentElement) {
+      const inline = cur.style && cur.style.getPropertyValue(prop).trim();
+      const attr = cur === svg && prop !== 'stroke' ? '' : (cur.getAttribute(prop) || '').trim();
+      const v = inline || attr;
+      if (v && v.toLowerCase() !== 'inherit') return v.toLowerCase() === 'currentcolor' && prop !== 'color' ? declaredColor(cur, svg, 'color') : v;
+      if (cur === svg) break;
+    }
+    return '';
+  }
+
+  function declaredOpacity(el, svg) {
+    let op = 1;
+    for (let cur = el; cur && cur !== svg; cur = cur.parentElement) {
+      const v = parseFloat((cur.style && cur.style.getPropertyValue('opacity')) || cur.getAttribute('opacity'));
+      if (Number.isFinite(v)) op *= clamp01(v);
+    }
+    return op;
+  }
+
+  function setToned(el, name, value, isAttr) {
+    const store = el.dataset.vlTone ? JSON.parse(el.dataset.vlTone) : [];
+    if (!store.some((s) => s[0] === name)) {
+      store.push(isAttr ? [name, el.getAttribute(name)] : [name, el.style.getPropertyValue(name), el.style.getPropertyPriority(name) || 'style']);
+      el.dataset.vlTone = JSON.stringify(store);
+    }
+    if (isAttr) el.setAttribute(name, value);
+    else el.style.setProperty(name, value, el.style.getPropertyPriority(name));
+  }
+
+  function restoreTones(svgs) {
+    for (const svg of svgs) {
+      if (!svg.dataset.vlToned) continue;
+      delete svg.dataset.vlToned;
+      for (const el of [svg, ...svg.querySelectorAll('[data-vl-tone]')]) {
+        if (!el.dataset.vlTone) continue;
+        for (const [name, value, prio] of JSON.parse(el.dataset.vlTone)) {
+          if (prio === undefined) el.setAttribute(name, value);
+          else if (value) el.style.setProperty(name, value, prio === 'style' ? '' : prio);
+          else el.style.removeProperty(name);
+        }
+        delete el.dataset.vlTone;
+      }
+    }
+  }
+
+  function usesHardColors(svg, isHard) {
+    for (const el of [svg, ...svg.querySelectorAll('[style], [fill], [stroke], [stop-color], [color], animate')]) {
+      if (el.tagName.toLowerCase() === 'animate') {
+        if (/^(?:fill|stroke)$/i.test(el.getAttribute('attributeName') || '')) return true;
+        continue;
+      }
+      if (el.closest('.vlm')) continue;
+      for (const p of ['fill', 'stroke', 'stop-color', 'color']) {
+        if (isHard(el.style.getPropertyValue(p)) || isHard(el.getAttribute(p))) return true;
+      }
+      if (el === svg && isHard(el.style.getPropertyValue('background-color') || el.style.getPropertyValue('background'))) return true;
+    }
+    return false;
+  }
+
+  function planTones(svg, isHard, sheet) {
+    const hard = (el, prop) => isHard(declaredColor(el, svg, prop));
+    const writes = [];
+    const box = svg.getBoundingClientRect();
+    const area = box.width * box.height;
+    const stops = new Map();
+    svg.querySelectorAll('stop').forEach((st) => {
+      if (!hard(st, 'stop-color')) return;
+      const c = parseCssRgba(getComputedStyle(st).stopColor);
+      if (!c) return;
+      const next = rgbToLch(c).L > 0.72 ? flipTone(c) : c;
+      stops.set(st, { from: c, to: next });
+      if (next !== c) writes.push([st, 'stop-color', rgbCss(next)]);
+    });
+
+    const items = [];
+    svg.querySelectorAll(TONE_SHAPES + ', text, tspan, .vlm-box').forEach((el) => {
+      if (el.closest('clipPath, mask') || (el.closest('foreignObject') && !el.classList.contains('vlm-box'))) return;
+      const r = el.getBoundingClientRect();
+      const tag = el.tagName.toLowerCase();
+      items.push({
+        el, tag, r, x: r.left + r.width / 2, y: r.top + r.height / 2,
+        text: tag === 'text' || tag === 'tspan' || tag === 'div',
+        placed: !el.closest('defs, marker, pattern, symbol') && (r.width > 0 || r.height > 0),
+      });
+    });
+
+    const inside = (it, sh) => {
+      const { r } = sh;
+      if (it.x < r.left || it.x > r.right || it.y < r.top || it.y > r.bottom) return false;
+      if (sh.tag !== 'circle' && sh.tag !== 'ellipse') return true;
+      const nx = (it.x - sh.x) / (r.width / 2); const ny = (it.y - sh.y) / (r.height / 2);
+      return nx * nx + ny * ny <= 1.05;
+    };
+
+    let canvas = { flipped: true, rgb: sheet };
+    const bgCss = getComputedStyle(svg).backgroundColor;
+    const bg = parseCssRgba(bgCss);
+    if (bg && bg.a > 0) {
+      const bgDeclared = svg.style.getPropertyValue('background-color') || svg.style.getPropertyValue('background');
+      const lit = rgbToLch(bg).L > 0.72;
+      if (isHard(bgDeclared)) {
+        const next = lit ? flipTone(bg) : bg;
+        if (lit) writes.push([svg, 'background-color', rgbCss(next)]);
+        if (bg.a >= 0.5) canvas = { flipped: lit, rgb: compositeRgbaOver(next, next.a, sheet) };
+      } else canvas = { flipped: !DEEP_TOKEN_RE.test(bgDeclared), rgb: compositeRgbaOver(bg, bg.a, sheet) };
+    }
+
+    const painted = [];
+    const surfaceUnder = (it) => {
+      let s = canvas;
+      if (it.placed) for (const p of painted) if (inside(it, p.it)) s = { flipped: p.alpha >= 0.5 ? p.flipped : s.flipped, rgb: compositeRgbaOver(p.rgb, p.alpha, s.rgb) };
+      return s;
+    };
+
+    items.forEach((it, i) => {
+      const cs = getComputedStyle(it.el);
+      const under = surfaceUnder(it);
+      if (it.text) {
+        const prop = it.tag === 'div' ? 'color' : 'fill';
+        if (it.tag === 'tspan' && !it.el.style.getPropertyValue('fill') && !it.el.getAttribute('fill')) return;
+        if (it.tag === 'div' ? !isHard(it.el.style.getPropertyValue('color')) : !hard(it.el, prop)) return;
+        const c = parseCssRgba(cs[prop]);
+        if (!c || c.a <= 0) return;
+        const ratio = (x) => wcagContrast(compositeRgbaOver(x, x.a, under.rgb), under.rgb);
+        let flipped = flipTone(c);
+        if (relLum(under.rgb) < 0.18) {
+          for (let L = rgbToLch(flipped).L; ratio(flipped) < 4.6 && L < 0.95; L += 0.03) flipped = withLightness(flipped, L);
+        }
+        const [first, second] = under.flipped ? [flipped, c] : [c, flipped];
+        const pick = ratio(first) >= 4.5 || ratio(first) >= ratio(second) ? first : second;
+        if (pick !== c) writes.push([it.el, prop, rgbCss(pick)]);
+        return;
+      }
+
+      const fillOpacity = parseFloat(cs.fillOpacity);
+      const fillAlpha = declaredOpacity(it.el, svg) * (Number.isFinite(fillOpacity) ? clamp01(fillOpacity) : 1);
+      const share = area > 0 ? (it.r.width * it.r.height) / area : 0;
+      let fill = it.tag === 'line' ? null : parseCssRgba(cs.fill);
+      const grad = /url\(\s*['"]?#([^'")\s]+)/i.exec(cs.fill || '');
+      if (it.tag !== 'line' && grad) {
+        const g = svg.querySelector('#' + CSS.escape(grad[1]));
+        const list = g ? [...g.querySelectorAll('stop')].map((st) => stops.get(st)).filter(Boolean) : [];
+        if (list.length) {
+          const avg = (key) => ['r', 'g', 'b', 'a'].reduce((o, k) => { o[k] = list.reduce((n, s) => n + s[key][k], 0) / list.length; return o; }, {});
+          const to = avg('to');
+          painted.push({ it, rgb: to, alpha: fillAlpha * to.a, flipped: rgbToLch(avg('from')).L > 0.72 });
+        }
+        fill = null;
+      }
+      if (fill && fill.a > 0) {
+        const alpha = fillAlpha * fill.a;
+        let flipped = !DEEP_TOKEN_RE.test(declaredColor(it.el, svg, 'fill') || 'var(--ink)');
+        let next = fill;
+        if (hard(it.el, 'fill')) {
+          const { L, C } = rgbToLch(fill);
+          const surface = it.placed && (share >= 0.08 || items.some((o, k) => k > i && o.placed && inside(o, it)));
+          flipped = false;
+          if (alpha < 0.5 && L < 0.45 && C < 0.05) next = fill;
+          else if (!surface) next = under.flipped ? flipTone(fill) : fill;
+          else if (L > 0.72 && C < 0.1) {
+            flipped = true;
+            next = flipTone(fill);
+            if (!under.flipped && rgbToLch(next).L < 0.34) next = withLightness(next, 0.34);
+          } else if (L > 0.78) next = withLightness(fill, 0.78);
+          else if (L < 0.32 && under.flipped && share < 0.7) next = withLightness(fill, 0.32);
+          if (next !== fill) writes.push([it.el, 'fill', rgbCss(next)]);
+        }
+        if (it.placed) painted.push({ it, rgb: next, alpha: fillAlpha * next.a, flipped });
+      }
+      if (cs.stroke && cs.stroke !== 'none' && under.flipped && hard(it.el, 'stroke')) {
+        const c = parseCssRgba(cs.stroke);
+        if (c && c.a > 0) writes.push([it.el, 'stroke', rgbCss(flipTone(c))]);
+      }
+    });
+
+    svg.querySelectorAll('animate').forEach((el) => {
+      if (!/^(?:fill|stroke)$/i.test(el.getAttribute('attributeName') || '')) return;
+      for (const name of ['from', 'to', 'values']) {
+        const raw = el.getAttribute(name);
+        if (!isHard(raw)) continue;
+        const next = raw.split(';').map((v) => {
+          const named = { white: '#ffffff', black: '#000000' }[v.trim().toLowerCase()];
+          const c = parseCssRgba(named || v);
+          return c && c.a > 0 ? rgbCss(flipTone(c)) : v;
+        }).join(';');
+        if (next !== raw) writes.push([el, name, next, true]);
+      }
+    });
+    return writes;
+  }
+
+  function adaptTones(svgs) {
+    const rootStyle = getComputedStyle(document.documentElement);
+    const sheet = parseCssRgba(rootStyle.getPropertyValue('--sheet')) || { r: 22, g: 28, b: 36, a: 1 };
+    const cache = new Map();
+    const isHard = (v) => {
+      if (!v) return false;
+      if (!cache.has(v)) cache.set(v, isHardColor(v, rootStyle));
+      return cache.get(v);
+    };
+    const visible = (svg) => { const r = svg.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const rough = svgs.filter((svg) => svg.dataset.vlToned === 'rough' && visible(svg));
+    if (rough.length) restoreTones(rough);
+    const plans = [];
+    for (const svg of svgs) {
+      if (!svg.isConnected || svg.dataset.vlToned || !usesHardColors(svg, isHard)) continue;
+      plans.push([svg, visible(svg) ? 'full' : 'rough', planTones(svg, isHard, sheet)]);
+    }
+    for (const [svg, state, writes] of plans) {
+      svg.dataset.vlToned = state;
+      for (const [el, name, value, isAttr] of writes) setToned(el, name, value, isAttr);
+    }
+  }
+
   function guardDarkContrastBatch(items, opts) {
     if (!items || !items.length) return 0;
     const svgs = [];
@@ -1289,12 +1581,14 @@
 
     if (!isDarkColorScheme()) {
       restoreContrastGuards(svgs);
+      restoreTones(svgs);
       return 0;
     }
 
     if (opts && opts.recheck) {
       restoreContrastGuards(svgs);
     }
+    adaptTones(svgs);
 
     // 1. 纯读阶段：跨所有 SVG 读取主题令牌、可见图形与文本边界框和计算样式
     const rootStyle = getComputedStyle(document.documentElement);
@@ -1310,7 +1604,7 @@
 
       const shapes = [];
       svg.querySelectorAll('rect, circle, ellipse, polygon, path').forEach((sh) => {
-        if (sh.closest('defs, marker, clipPath, mask, .st-off')) return;
+        if (sh.closest('defs, marker, clipPath, mask, foreignObject, .st-off')) return;
         const cs = getComputedStyle(sh);
         if (cs.display === 'none' || cs.visibility === 'hidden') return;
         const rawFill = cs.fill;
@@ -1333,11 +1627,9 @@
         shapes.push({ el: sh, tag: sh.tagName.toLowerCase(), rect, colors, effAlpha });
       });
 
-      if (!shapes.length) continue;
-
       const textTargets = [];
       svg.querySelectorAll('text, tspan').forEach((el) => {
-        if (el.closest('defs, marker, clipPath, mask, title, desc, .st-off')) return;
+        if (el.closest('defs, marker, clipPath, mask, title, desc, foreignObject, .st-off')) return;
         if (!el.textContent || !el.textContent.trim()) return;
         const tag = el.tagName.toLowerCase();
         if (tag === 'text' && el.querySelector('tspan')) {
@@ -1349,18 +1641,37 @@
         }
         const cs = getComputedStyle(el);
         if (cs.display === 'none' || cs.visibility === 'hidden' || cs.fill === 'none') return;
+        const effOp = effectiveElementOpacity(el, svg);
+        const fillOp = parseFloat(cs.fillOpacity);
+        const effAlpha = effOp * (Number.isFinite(fillOp) ? Math.min(1, Math.max(0, fillOp)) : 1);
+        if (effAlpha <= 0) return;
         const rect = el.getBoundingClientRect();
         if (rect.width <= 0 || rect.height <= 0) return;
         const fg = parseCssRgba(cs.fill);
         if (!fg || fg.a <= 0) return;
-        textTargets.push({ el, rect, fg });
+        textTargets.push({ el, rect, fg, effAlpha, prop: 'fill' });
+      });
+
+      svg.querySelectorAll('foreignObject.vlm-fo .vlm-box').forEach((el) => {
+        if (el.closest('defs, marker, clipPath, mask, title, desc, .st-off')) return;
+        if (!el.textContent || !el.textContent.trim()) return;
+        const cs = getComputedStyle(el);
+        if (cs.display === 'none' || cs.visibility === 'hidden') return;
+        const effOp = effectiveElementOpacity(el, svg);
+        if (effOp <= 0) return;
+        const vlm = el.querySelector('.vlm');
+        let rect = vlm ? vlm.getBoundingClientRect() : el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) rect = el.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const fg = parseCssRgba(cs.color);
+        if (!fg || fg.a <= 0) return;
+        textTargets.push({ el, rect, fg, effAlpha: effOp, prop: 'color' });
       });
 
       for (const t of textTargets) {
         const cx = t.rect.left + t.rect.width / 2;
         const cy = t.rect.top + t.rect.height / 2;
         let bgCandidates = [sheetRgb];
-        let hitCount = 0;
 
         for (let i = 0; i < shapes.length; i++) {
           const sh = shapes[i];
@@ -1374,7 +1685,6 @@
             const ny = (cy - (r.top + ry)) / ry;
             if (nx * nx + ny * ny > 1.05) continue;
           }
-          hitCount++;
           const next = [];
           for (const bg of bgCandidates) {
             for (const c of sh.colors) {
@@ -1385,40 +1695,48 @@
           bgCandidates = next.length > 8 ? [next[0], next[next.length - 1]] : next;
         }
 
-        if (!hitCount) continue;
-
-        const worstCr = (fgColor) => {
+        const worstCr = (fgColor, alphaMult) => {
           let m = Infinity;
           for (const bg of bgCandidates) {
-            const effFg = fgColor.a < 1 ? compositeRgbaOver(fgColor, fgColor.a, bg) : fgColor;
+            const a = Math.min(1, Math.max(0, fgColor.a * alphaMult));
+            const effFg = a < 1 ? compositeRgbaOver(fgColor, a, bg) : fgColor;
             const cr = wcagContrast(effFg, bg);
             if (cr < m) m = cr;
           }
           return m;
         };
 
-        const curCr = worstCr(t.fg);
+        const curCr = worstCr(t.fg, t.effAlpha);
         if (curCr >= 4.5) continue;
 
-        const markerCr = worstCr(markerInkRgb);
-        const inkCr = worstCr(inkRgb);
+        const markerCr = worstCr(markerInkRgb, t.effAlpha);
+        const inkCr = worstCr(inkRgb, t.effAlpha);
         const chosenToken = markerCr >= inkCr ? 'var(--marker-ink)' : 'var(--ink)';
         const bestCr = Math.max(markerCr, inkCr);
         if (bestCr > curCr + 0.1) {
-          writes.push({ el: t.el, token: chosenToken });
+          writes.push({ el: t.el, prop: t.prop, token: chosenToken });
         }
       }
     }
 
-    // 2. 纯写阶段：记录原始 inline fill 并应用高对比度令牌
+    // 2. 纯写阶段：记录原始 inline fill / color 并应用高对比度令牌
     for (let i = 0; i < writes.length; i++) {
-      const { el, token } = writes[i];
-      if (!el.hasAttribute('data-vl-contrast-guard')) {
-        el.setAttribute('data-vl-orig-fill', el.style.getPropertyValue('fill') || '');
-        el.setAttribute('data-vl-orig-fill-prio', el.style.getPropertyPriority('fill') || '');
+      const { el, prop, token } = writes[i];
+      if (prop === 'color') {
+        if (!el.hasAttribute('data-vl-contrast-guard')) {
+          el.setAttribute('data-vl-orig-color', el.style.getPropertyValue('color') || '');
+          el.setAttribute('data-vl-orig-color-prio', el.style.getPropertyPriority('color') || '');
+        }
+        el.setAttribute('data-vl-contrast-guard', token);
+        el.style.setProperty('color', token);
+      } else {
+        if (!el.hasAttribute('data-vl-contrast-guard')) {
+          el.setAttribute('data-vl-orig-fill', el.style.getPropertyValue('fill') || '');
+          el.setAttribute('data-vl-orig-fill-prio', el.style.getPropertyPriority('fill') || '');
+        }
+        el.setAttribute('data-vl-contrast-guard', token);
+        el.style.setProperty('fill', token);
       }
-      el.setAttribute('data-vl-contrast-guard', token);
-      el.style.setProperty('fill', token);
     }
     return writes.length;
   }
@@ -1730,6 +2048,7 @@
       };
       if (typeof darkMql.addEventListener === 'function') darkMql.addEventListener('change', onSchemeChange);
       else if (typeof darkMql.addListener === 'function') darkMql.addListener(onSchemeChange);
+      window.addEventListener('vl-theme-change', onSchemeChange);
     } catch { /* 忽略不支持的环境 */ }
   }
 
