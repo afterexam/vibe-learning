@@ -647,7 +647,6 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     <button type="button" class="btn" id="btn-video" aria-pressed="false" hidden>视频</button>
     <button type="button" class="btn" id="btn-retells" data-go="~r" hidden>复述</button>
     <button type="button" class="btn" id="btn-map" aria-pressed="false" title="所有页和问题画成一张地图">地图</button>
-    <button type="button" class="btn vl-motion-btn" id="btn-motion" aria-pressed="false" title="暂停或恢复页面内的循环动画" hidden>暂停动画</button>
     <button type="button" class="btn" id="btn-tour">教程</button>
     <button type="button" class="btn vl-theme-btn" data-theme-toggle title="切换明暗" aria-label="切换明暗"><svg class="to-dark" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4 8.2 8.2 0 1 0 20 14.2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><svg class="to-light" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
   </header>
@@ -4309,9 +4308,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const stTimers = new Map();
   const motionCtrl = window.VLA11y && window.VLA11y.initMotionControl
     ? window.VLA11y.initMotionControl({
-        button: $('btn-motion'),
         root: document,
-        autoHide: true,
         onChange(paused) {
           if (paused) {
             document.querySelectorAll('.st.playing').forEach(stopPlay);
@@ -4351,7 +4348,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!st) return;
     prepMotionBatch([st]);
   }
-  // 共享无障碍动效控制：由 VLA11y.initMotionControl 统一管理页面内暂停按钮与 prefers-reduced-motion 变更
+  // 共享无障碍动效控制：由 VLA11y.initMotionControl 统一跟随 prefers-reduced-motion
   function syncSmilMotion(svg) {
     if (motionCtrl) { motionCtrl.sync(svg); return; }
     if (!svg || !svg.querySelector('animate, animateTransform')) return;

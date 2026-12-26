@@ -197,9 +197,8 @@ test('static HTML semantics are preserved across home.html, template.html, and a
   assert.match(app, /id="bar" role="status" aria-live="polite" aria-atomic="true"/);
 
   // SC 2.2.2 & SC 1.4.13 static contracts
-  assert.match(home, /id="btn-motion"/);
+  assert.doesNotMatch(home + tmpl, /btn-motion|暂停动画/);
   assert.match(home, /initMotionControl/);
-  assert.match(tmpl, /id="btn-motion"/);
   assert.match(tmpl, /initMotionControl/);
   assert.match(tmpl, /bindTooltips/);
   assert.doesNotMatch(tmpl, /\[data-tip\]:hover::after/, 'pseudo-element [data-tip] tooltip should be replaced by DOM tooltip');
@@ -219,7 +218,7 @@ test('static HTML semantics are preserved across home.html, template.html, and a
   assert.match(a11yCss, /\.toc-chap\s*\{[^}]*min-height:\s*24px/);
 });
 
-test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + persistence + live reduced-motion) and SC 1.4.13 tooltips (hoverable, Escape, zoom, mobile, offsets)', { skip: !CHROME }, async () => {
+test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + live reduced-motion) and SC 1.4.13 tooltips (hoverable, Escape, zoom, mobile, offsets)', { skip: !CHROME }, async () => {
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-a11y-e2e-'));
   const slug = 'smil-a11y-demo';
   const topicDir = path.join(tmpHome, slug);
@@ -309,84 +308,28 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + p
 
     // Suppress guided tour popups
     await cdp.navigate(`http://127.0.0.1:${port}/`);
-    await cdp.evalJs('localStorage.setItem("vl-tour-home","1"); localStorage.setItem("vl-tour-learn","1"); localStorage.removeItem("vl-motion-paused");');
+    await cdp.evalJs('localStorage.setItem("vl-tour-home","1"); localStorage.setItem("vl-tour-learn","1"); localStorage.setItem("vl-motion-paused","1");');
 
-    // 1. Learning page: SMIL motion toggle + persistence
+    // 1. 以前点过「暂停动画」留下的记录不再生效，动画照常播，记录清掉
     await cdp.navigate(`http://127.0.0.1:${port}/${slug}/`);
-    const learnInit = await cdp.evalJs(`(() => {
-      const btn = document.getElementById('btn-motion');
-      const svg = document.querySelector('.dw svg');
-      const pulse = document.querySelector('[data-anim="pulse"]');
-      return {
-        btnText: btn && btn.textContent,
-        pressed: btn && btn.getAttribute('aria-pressed'),
-        paused: svg ? svg.animationsPaused() : null,
-        pulseOn: pulse ? pulse.classList.contains('st-pulse-on') : null,
-      };
-    })()`);
-    assert.equal(learnInit.btnText, '暂停动画');
-    assert.equal(learnInit.pressed, 'false');
-    assert.equal(learnInit.paused, false);
-    assert.equal(learnInit.pulseOn, true);
-
-    // Click #btn-motion to pause
-    await cdp.evalJs('document.getElementById("btn-motion").click()');
-    await new Promise((r) => setTimeout(r, 100));
-    const learnPaused = await cdp.evalJs(`(() => {
-      const btn = document.getElementById('btn-motion');
-      const svg = document.querySelector('.dw svg');
-      const pulse = document.querySelector('[data-anim="pulse"]');
-      return {
-        btnText: btn.textContent,
-        pressed: btn.getAttribute('aria-pressed'),
-        paused: svg.animationsPaused(),
-        pulseOn: pulse.classList.contains('st-pulse-on'),
-        stored: localStorage.getItem('vl-motion-paused'),
-      };
-    })()`);
-    assert.equal(learnPaused.btnText, '恢复动画');
-    assert.equal(learnPaused.pressed, 'true');
-    assert.equal(learnPaused.paused, true);
-    assert.equal(learnPaused.pulseOn, false);
-    assert.equal(learnPaused.stored, '1');
-
-    // 2. Navigate to home page: persisted paused state applies to #models SMIL SVG
-    await cdp.navigate(`http://127.0.0.1:${port}/`);
-    const homePersisted = await cdp.evalJs(`(() => {
-      const btn = document.getElementById('btn-motion');
-      const svg = document.querySelector('#mlist .dw svg');
-      return {
-        hidden: btn ? btn.hidden : true,
-        btnText: btn && btn.textContent,
-        pressed: btn && btn.getAttribute('aria-pressed'),
-        paused: svg ? svg.animationsPaused() : null,
-      };
-    })()`);
-    assert.equal(homePersisted.hidden, false, 'home #btn-motion should be visible when SMIL model exists');
-    assert.equal(homePersisted.btnText, '恢复动画');
-    assert.equal(homePersisted.pressed, 'true');
-    assert.equal(homePersisted.paused, true);
-
-    // Resume on home page
-    await cdp.evalJs('document.getElementById("btn-motion").click()');
-    await new Promise((r) => setTimeout(r, 100));
-    const homeResumed = await cdp.evalJs(`(() => ({
-      pressed: document.getElementById('btn-motion').getAttribute('aria-pressed'),
-      paused: document.querySelector('#mlist .dw svg').animationsPaused(),
+    const learnInit = await cdp.evalJs(`(() => ({
+      paused: document.querySelector('.dw svg').animationsPaused(),
+      pulseOn: document.querySelector('[data-anim="pulse"]').classList.contains('st-pulse-on'),
       stored: localStorage.getItem('vl-motion-paused'),
+      button: Boolean(document.getElementById('btn-motion')),
     }))()`);
-    assert.equal(homeResumed.pressed, 'false');
-    assert.equal(homeResumed.paused, false);
-    assert.equal(homeResumed.stored, null, 'resuming when system reduced-motion is off must clear vl-motion-paused');
+    assert.deepEqual(learnInit, { paused: false, pulseOn: true, stored: null, button: false });
 
-    // Verify Pause -> Resume followed by OS prefers-reduced-motion: reduce on fresh page load respects OS preference
+    // 2. Navigate to home page: SMIL model plays
+    await cdp.navigate(`http://127.0.0.1:${port}/`);
+    assert.equal(await cdp.evalJs("document.querySelector('#mlist .dw svg').animationsPaused()"), false);
+
+    // OS prefers-reduced-motion: reduce on fresh page load
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     await cdp.navigate(`http://127.0.0.1:${port}/${slug}/`);
     const reloadReduced = await cdp.evalJs(`(() => ({
-      pressed: document.getElementById('btn-motion').getAttribute('aria-pressed'),
       paused: document.querySelector('.dw svg').animationsPaused(),
     }))()`);
-    assert.equal(reloadReduced.pressed, 'true', 'fresh page load under prefers-reduced-motion: reduce must stay paused after earlier Pause->Resume');
     assert.equal(reloadReduced.paused, true);
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
     await cdp.navigate(`http://127.0.0.1:${port}/`);
@@ -395,19 +338,15 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + p
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     await new Promise((r) => setTimeout(r, 150));
     const homeRmReduce = await cdp.evalJs(`(() => ({
-      pressed: document.getElementById('btn-motion').getAttribute('aria-pressed'),
       paused: document.querySelector('#mlist .dw svg').animationsPaused(),
     }))()`);
-    assert.equal(homeRmReduce.pressed, 'true');
     assert.equal(homeRmReduce.paused, true);
 
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
     await new Promise((r) => setTimeout(r, 150));
     const homeRmOff = await cdp.evalJs(`(() => ({
-      pressed: document.getElementById('btn-motion').getAttribute('aria-pressed'),
       paused: document.querySelector('#mlist .dw svg').animationsPaused(),
     }))()`);
-    assert.equal(homeRmOff.pressed, 'false');
     assert.equal(homeRmOff.paused, false);
 
     // 3b. SC 1.4.10 Reflow at 320x640 CSS px on home page with rendered mental model cards
@@ -465,22 +404,16 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + p
     await new Promise((r) => setTimeout(r, 150));
     assert.equal(await cdp.evalJs('document.querySelector(".dw svg").animationsPaused()'), false);
 
-    // Verify stepper pulse scoping on Pause -> Resume: only current step (step 2) pulses, not earlier step 1
-    const pulseResume = await cdp.evalJs(`(() => {
-      const st = document.querySelector('#qa-qa1 .st.layer');
-      const p1 = st.querySelector('[data-step="1"][data-anim="pulse"]');
-      const p2 = st.querySelector('[data-step="2"][data-anim="pulse"]');
-      st.querySelector('[data-stgo="1"]').click();
-      const beforePause = { p1: p1.classList.contains('st-pulse-on'), p2: p2.classList.contains('st-pulse-on') };
-      document.getElementById('btn-motion').click();
-      const whilePaused = { p1: p1.classList.contains('st-pulse-on'), p2: p2.classList.contains('st-pulse-on') };
-      document.getElementById('btn-motion').click();
-      const afterResume = { p1: p1.classList.contains('st-pulse-on'), p2: p2.classList.contains('st-pulse-on') };
-      return { beforePause, whilePaused, afterResume };
-    })()`);
-    assert.deepEqual(pulseResume.beforePause, { p1: false, p2: true });
-    assert.deepEqual(pulseResume.whilePaused, { p1: false, p2: false });
-    assert.deepEqual(pulseResume.afterResume, { p1: false, p2: true }, 'resuming motion must only pulse the active step');
+    // Verify stepper pulse scoping when reduced motion turns on and off: only current step (step 2) pulses, not earlier step 1
+    const pulses = `(() => { const st = document.querySelector('#qa-qa1 .st.layer'); return ['1', '2'].map((n) => st.querySelector('[data-step="' + n + '"][data-anim="pulse"]').classList.contains('st-pulse-on')); })()`;
+    await cdp.evalJs(`document.querySelector('#qa-qa1 .st.layer [data-stgo="1"]').click()`);
+    assert.deepEqual(await cdp.evalJs(pulses), [false, true]);
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(await cdp.evalJs(pulses), [false, false]);
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(await cdp.evalJs(pulses), [false, true], 'turning reduced motion off must only pulse the active step');
 
     // Record .a textContent before tooltip interaction (offset integrity check)
     const textBefore = await cdp.evalJs('document.querySelector("#qa-qa1 .a").textContent');
@@ -620,23 +553,6 @@ test('headless Chrome verifies SC 2.2.2 SMIL motion control (learning + home + p
     })()`);
     assert.equal(mobileTip.hidden, false);
     assert.equal(mobileTip.inViewport, true, 'tooltip must not clip on 390px mobile viewport');
-
-    // 6. Auto-hide #btn-motion on pages without animations, show on data-anim-only and .st-only pages
-    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    await cdp.navigate(`http://127.0.0.1:${port}/${slug}/#t=t-none`);
-    assert.equal(await cdp.evalJs('document.getElementById("btn-motion").hidden'), true, 'text-only page without animations must hide #btn-motion');
-
-    await cdp.evalJs('document.querySelector(".toc-i[data-go=\\"t-anim\\"]").click()');
-    await new Promise((r) => setTimeout(r, 150));
-    assert.equal(await cdp.evalJs('document.getElementById("btn-motion").hidden'), false, 'page with data-anim/data-motion must show #btn-motion');
-
-    await cdp.evalJs('document.querySelector(".toc-i[data-go=\\"t-none\\"]").click()');
-    await new Promise((r) => setTimeout(r, 150));
-    assert.equal(await cdp.evalJs('document.getElementById("btn-motion").hidden'), true, 'navigating from animated page to text-only page must hide #btn-motion');
-
-    await cdp.evalJs('document.querySelector(".toc-i[data-go=\\"t-step\\"]").click()');
-    await new Promise((r) => setTimeout(r, 150));
-    assert.equal(await cdp.evalJs('document.getElementById("btn-motion").hidden'), false, 'page with .st stepper must show #btn-motion');
   } finally {
     if (cdp) await cdp.close();
     server.kill('SIGTERM');

@@ -119,7 +119,7 @@ async function withCdpPage(url, { initScript = '' } = {}, fn) {
     await send('Page.enable');
     await send('Runtime.enable');
     await send('Performance.enable');
-    const bootScript = `try { localStorage.setItem('vl-tour-home', '1'); localStorage.setItem('vl-tour-learn', '1'); localStorage.removeItem('vl-motion-paused'); } catch {}\n${initScript}`;
+    const bootScript = `try { localStorage.setItem('vl-tour-home', '1'); localStorage.setItem('vl-tour-learn', '1'); } catch {}\n${initScript}`;
     await send('Page.addScriptToEvaluateOnNewDocument', { source: bootScript });
     await send('Page.navigate', { url });
     await sleep(900);
