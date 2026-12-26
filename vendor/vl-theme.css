@@ -34,8 +34,11 @@
   --f-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --r: 10px;
 }
+.vl-theme-btn.vl-theme-btn { display: grid; flex: none; place-items: center; width: 34px; height: 32px; padding: 0; color: var(--ink-2); }
+.vl-theme-btn:hover { color: var(--ink); }
+.vl-theme-btn .to-light { display: none; }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --paper: #0F141A;
     --sheet: #161C24;
     --ink: #E3E8EE;
@@ -65,4 +68,41 @@
     --r-example: #9AA4B0;
     --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 28px rgba(0, 0, 0, .35);
   }
+  :root:not([data-theme="light"]) .vl-theme-btn .to-light { display: block; }
+  :root:not([data-theme="light"]) .vl-theme-btn .to-dark { display: none; }
 }
+/* 手动选了暗色：令牌和上面那份必须一样，test/theme-toggle.test.mjs 守着 */
+:root[data-theme="dark"] {
+  --paper: #0F141A;
+  --sheet: #161C24;
+  --ink: #E3E8EE;
+  --ink-2: #A8B2BE;
+  --ink-3: #95A0AD;
+  --rule: #27303B;
+  --rule-ui: #687584;
+  --border-interactive-hover: #7586EB;
+  --border-interactive-active: #8D9CFF;
+  --swatch-edge-mix: 100%;
+  --accent: #8D9CFF;
+  --accent-ink: #0F141A;
+  --accent-soft: #222A4D;
+  --marker: #D8B43F;
+  --marker-ink: #171200;
+  --sel: rgba(141, 156, 255, .32);
+  --ok: #5BC693;
+  --ok-soft: #163126;
+  --err: #F2867C;
+  --code-bg: #1C242E;
+  --r-contains: #8D9CFF;
+  --r-isa: #B9A4F5;
+  --r-needs: #5CC3D1;
+  --r-causes: #F0A35E;
+  --r-contrast: #F2867C;
+  --r-extends: #5BC693;
+  --r-example: #9AA4B0;
+  --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 28px rgba(0, 0, 0, .35);
+}
+:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] .vl-theme-btn .to-light { display: block; }
+:root[data-theme="dark"] .vl-theme-btn .to-dark { display: none; }

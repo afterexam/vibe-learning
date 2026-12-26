@@ -22,7 +22,7 @@ test('stripSvgProlog leaves non-SVG content non-matching', () => {
 });
 
 test('checkAnswer recovers unescaped quotes in SVG attributes and marks repaired', () => {
-  const payload = '{"t":"view","kind":"draw","title":"图","svg":"<svg viewBox="0 0 300 100"><rect x="10" y="10" width="80" height="40"/><text x="50" y="35">Hello</text></svg>"}';
+  const payload = '{"t":"view","kind":"draw","title":"图","svg":"<svg viewBox="0 0 300 100"><rect x="10" y="10" width="80" height="40" style="fill:var(--paper);stroke:var(--rule)"/><text x="50" y="35">Hello</text></svg>"}';
   const r = checkAnswer(payload);
   assert.equal(r.error, undefined);
   assert.equal(r.repaired, true);

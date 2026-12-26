@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/_vendor/katex/katex.min.css">
+<script src="/_vendor/vl-theme.js"></script>
 <link rel="stylesheet" href="/_vendor/vl-theme.css">
 <link rel="stylesheet" href="/_vendor/vl-svg.css">
 <style>
@@ -111,6 +112,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 <main class="home" id="home" tabindex="-1">
   <header class="course-head" id="course-head" hidden></header>
   <button type="button" class="vt-fab" id="btn-tour">教程</button>
+  <button type="button" class="vt-fab vl-theme-btn" data-theme-toggle title="切换明暗" aria-label="切换明暗"><svg class="to-dark" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M20 14.2A8.2 8.2 0 0 1 9.8 4 8.2 8.2 0 1 0 20 14.2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><svg class="to-light" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
   <h1 id="home-title">Vibe Learning</h1>
   <div class="ask-imgs" id="imgs" hidden></div>
   <form class="ask-row" id="new">
@@ -527,6 +529,7 @@ h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); 
 .vt-row button { border: 1px solid var(--rule-ui); background: var(--sheet); color: var(--ink-2); padding: 6px 13px; border-radius: 8px; font: inherit; font-size: 13.5px; cursor: pointer; }
 .vt-row button.vt-next { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .vt-show { opacity: 1 !important; }
+#btn-tour.vt-fab { right: calc(max(14px, env(safe-area-inset-right, 0px)) + 42px); }
 .vt-fab { position: fixed; top: max(12px, env(safe-area-inset-top, 0px)); right: max(14px, env(safe-area-inset-right, 0px)); z-index: 30; border: 1px solid var(--rule-ui); background: var(--sheet); color: var(--ink-2); padding: 6px 13px; border-radius: 8px; font: 13.5px/1.35 var(--f-body); cursor: pointer; }
 </style>
 <script>

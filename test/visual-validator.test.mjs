@@ -581,8 +581,8 @@ test('Gate 8 calibration: a CJK paragraph dumped into one data-say page fails on
   const svg =
     "<svg viewBox='0 0 600 320'>" +
     "<defs><marker id='m' viewBox='0 0 10 10' refX='8' refY='5' markerWidth='6' markerHeight='6' orient='auto'><path d='M0 1L8 5L0 9z'/></marker></defs>" +
-    "<rect x='20' y='20' width='120' height='50' rx='8'/><text x='80' y='50' text-anchor='middle'>客户端</text>" +
-    "<rect x='440' y='20' width='120' height='50' rx='8'/><text x='500' y='50' text-anchor='middle'>服务器</text>" +
+    "<rect x='20' y='20' width='120' height='50' rx='8' style='fill:var(--paper);stroke:var(--rule)'/><text x='80' y='50' text-anchor='middle'>客户端</text>" +
+    "<rect x='440' y='20' width='120' height='50' rx='8' style='fill:var(--paper);stroke:var(--rule)'/><text x='500' y='50' text-anchor='middle'>服务器</text>" +
     "<line x1='140' y1='45' x2='436' y2='45' marker-end='url(#m)'/>" +
     "<g data-say='1'><text x='20' y='110'>客户端发 SYN，请求建立连接。</text></g>" +
     "<g data-step='2'><line x1='440' y1='60' x2='144' y2='60' marker-end='url(#m)'/></g>" +
@@ -975,16 +975,16 @@ test('validateSvgMarkup skips highlight contrast check for semi-transparent shap
     '<text x="230" y="85" text-anchor="middle" style="fill:var(--ink)">乙</text>' +
     '<g opacity="0.3">' +
     '<rect x="310" y="40" width="100" height="80" style="fill:var(--marker)"/>' +
-    '<text x="360" y="85" text-anchor="middle" style="fill:var(--ink)">丙</text>' +
     '</g>' +
+    '<text x="360" y="85" text-anchor="middle" style="fill:var(--ink)">丙</text>' +
     '<g style="opacity:0.7"><g fill-opacity="0.6">' +
     '<ellipse cx="480" cy="80" rx="50" ry="30" style="fill:var(--accent)"/>' +
-    '<text x="480" y="85" text-anchor="middle" style="fill:var(--ink)">丁</text>' +
     '</g></g>' +
+    '<text x="480" y="85" text-anchor="middle" style="fill:var(--ink)">丁</text>' +
     '<g opacity="0.2">' +
     '<circle cx="100" cy="180" r="35" opacity="1" style="fill:var(--marker)"/>' +
-    '<text x="100" y="185" text-anchor="middle" style="fill:var(--ink)">戊</text>' +
     '</g>' +
+    '<text x="100" y="185" text-anchor="middle" style="fill:var(--ink)">戊</text>' +
     '<polygon points="240,145 290,180 240,215 190,180" style="fill:var(--marker);fill-opacity:40%"/>' +
     '<text x="240" y="185" text-anchor="middle" style="fill:var(--ink)">己</text>' +
     '</svg>';

@@ -81,7 +81,7 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 
 至少要有一组：`VL_EVAL_WAJO_KEY`；或 `VL_EVAL_OPENAI_BASE` + `VL_EVAL_OPENAI_MODEL`；或 `VL_EVAL_FAST_KEY`。都没有时评测不跑，Summary 和评论里写明缺什么。
 
-**强烈建议用专门给 CI 的、额度很低的测试 key**，不要用线上服务（vl.aibqh.tech）正在用的 key：一次完整评测 5 道题，每题一次回答，加上页面起标题的小请求；Stitch Loop 的 PR 命中视觉或评测路径时（或带 `live-eval` 标签时）会自动触发真实评测，无需人工审批。纯 CI、文档、脚本或测试类非视觉 PR 会在无密钥前置 `gate` 作业被跳过，不消耗额度。key 泄露或用超了，删掉这一个就行，不影响线上。
+**强烈建议用专门给 CI 的、额度很低的测试 key**，不要用线上服务正在用的 key：一次完整评测 5 道题，每题一次回答，加上页面起标题的小请求；Stitch Loop 的 PR 命中视觉或评测路径时（或带 `live-eval` 标签时）会自动触发真实评测，无需人工审批。纯 CI、文档、脚本或测试类非视觉 PR 会在无密钥前置 `gate` 作业被跳过，不消耗额度。key 泄露或用超了，删掉这一个就行，不影响线上。
 
 ## 建 environment `live-eval`
 
