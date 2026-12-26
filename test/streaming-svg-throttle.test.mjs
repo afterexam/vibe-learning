@@ -206,7 +206,7 @@ async function withMockServerAndChrome(mockAgentScript, fn) {
       const ready = await ev(`(() => {
         const inp = document.getElementById('ask-input');
         const btn = document.getElementById('btn-send');
-        return !!(inp && btn && !btn.disabled && window.DOMPurify && window.VLSvg);
+        return !!(document.readyState === 'complete' && inp && btn && !btn.disabled && window.DOMPurify && window.VLSvg);
       })()`);
       if (ready) break;
     }
