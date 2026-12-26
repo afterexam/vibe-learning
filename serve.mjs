@@ -204,7 +204,7 @@ async function handle(req, res) {
     return html(res, await profilePage());
   }
   if (parts[0] === 'api') {
-    if (req.method === 'GET' && parts[1] === 'profile') return json(res, 200, await profileView());
+    if (req.method === 'GET' && parts[1] === 'profile') return sendProfile(req, res);
     if (req.method === 'POST' && parts[1] === 'profile') return editProfile(req, res);
     if (req.method === 'GET' && parts[1] === 'home') return sendHome(req, res);
     if (req.method === 'POST' && parts[1] === 'new') return newTopic(req, res);
@@ -516,6 +516,7 @@ function markTopicDirty(slug, { skipColCache = false } = {}) {
   DREAM_CACHE.delete(dir);
   homeSnapExpiresAt = 0;
   homeMutationGen++;
+  markProfileTopicDirty(slug, { clearQa: !skipColCache });
   invalidateRevCache(dir);
   if (!skipColCache) invalidateTopicColCaches(dir);
 }
@@ -523,11 +524,20 @@ function markTopicDirtyForPath(filePath) {
   const rel = path.relative(ROOT, filePath);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return;
   const segs = rel.split(path.sep);
+  if (segs.length === 1 && (segs[0] === 'learner-profile.json' || segs[0] === 'learner-edits.json')) {
+    markProfileMetaDirty();
+    return;
+  }
   if (!SLUG.test(segs[0])) return;
   if (segs[1] === 'topic.json') {
     markTopicDirty(segs[0], { skipColCache: true });
   } else if (segs[1] === 'data' && COLS.includes(segs[2])) {
     invalidateColCache(path.join(ROOT, segs[0], 'data', segs[2]), segs.length === 4 ? segs[3] : undefined);
+    if (segs[2] === 'qa') {
+      const qaId = segs.length === 4 && segs[3].endsWith('.json') ? segs[3].slice(0, -5) : undefined;
+      if (qaId) PROFILE_QA_CACHE.get(segs[0])?.delete(qaId);
+      else PROFILE_QA_CACHE.delete(segs[0]);
+    }
     markTopicDirty(segs[0], { skipColCache: true });
   } else if (segs[1] === 'files') {
     invalidateRevCache(path.join(ROOT, segs[0]));
@@ -759,6 +769,8 @@ function deleteTopic(res, slug) {
   unwatchTopic(slug);
   fs.mkdirSync(path.dirname(to), { recursive: true });
   fs.renameSync(dir, to);
+  PROFILE_CACHE.delete(slug);
+  PROFILE_QA_CACHE.delete(slug);
   markTopicDirty(slug);
   console.log(new Date().toISOString(), '删了项目', slug, '→', path.relative(ROOT, to));
   return json(res, 200, { ok: true });
@@ -1949,36 +1961,306 @@ async function servedTopicAsync(topic, dir = null) {
 }
 
 // ---------- 画像页：/_profile/ ----------
+// 画像快照缓存：按项目缓存知识点与轻量问答线程元数据，变动时精确标脏，并发合并重建，支持 ETag / 304
+const PROFILE_CACHE = new Map(); // slug -> { slug, title, subject, points, topicStat, qaFp }
+const PROFILE_QA_CACHE = new Map(); // slug -> Map<qaId, { mtimeMs, size, exists, thread }>
+const PROFILE_DIRTY = new Set();
+const PROFILE_REVALIDATE_MS = (() => {
+  const n = Number(process.env.VIBE_LEARNING_PROFILE_REVALIDATE_MS);
+  return Number.isFinite(n) && n >= 0 ? n : 2000;
+})();
+let profileMetaDirty = true;
+let profileFileCache = null; // { stat, value }
+let editsFileCache = null; // { stat, value }
+let profileMutationGen = 0;
+let profileInflight = null;
+let profileSnap = null;
+let profileLastFullCheckAt = 0;
+
+function markProfileTopicDirty(slug, { clearQa = false } = {}) {
+  if (!slug || !SLUG.test(slug)) return;
+  PROFILE_DIRTY.add(slug);
+  if (clearQa) PROFILE_QA_CACHE.delete(slug);
+  profileMutationGen++;
+}
+function markProfileMetaDirty() {
+  profileMetaDirty = true;
+  profileMutationGen++;
+}
+async function statFileMetaAsync(filePath) {
+  try {
+    const st = await fsp.stat(filePath);
+    return st.isFile() ? { mtimeMs: st.mtimeMs, size: st.size } : null;
+  } catch {
+    return null;
+  }
+}
+function sameFileStat(a, b) {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a.mtimeMs === b.mtimeMs && a.size === b.size;
+}
+async function readQaThreadMetaAsync(slug, qaId) {
+  const qaFile = path.join(ROOT, slug, 'data', 'qa', qaId + '.json');
+  const st = await statFileMetaAsync(qaFile);
+  if (!st) {
+    PROFILE_QA_CACHE.get(slug)?.delete(qaId);
+    return { exists: false, thread: '', stat: null };
+  }
+  let slugMap = PROFILE_QA_CACHE.get(slug);
+  const cached = slugMap?.get(qaId);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+    return { exists: cached.exists, thread: cached.thread, stat: st };
+  }
+  const colKey = path.resolve(ROOT, slug, 'data', 'qa');
+  const colEntry = COL_CACHE.get(colKey)?.get(qaId + '.json');
+  if (colEntry && colEntry.mtimeMs === st.mtimeMs && colEntry.size === st.size) {
+    const exists = !!colEntry.data;
+    const thread = colEntry.data && typeof colEntry.data.thread === 'string' ? colEntry.data.thread : '';
+    let map = PROFILE_QA_CACHE.get(slug);
+    if (!map) { map = new Map(); PROFILE_QA_CACHE.set(slug, map); }
+    map.set(qaId, { mtimeMs: st.mtimeMs, size: st.size, exists, thread });
+    return { exists, thread, stat: st };
+  }
+  const q = await readJsonAsync(qaFile);
+  const exists = !!q;
+  const thread = q && typeof q.thread === 'string' ? q.thread : '';
+  let map = PROFILE_QA_CACHE.get(slug);
+  if (!map) { map = new Map(); PROFILE_QA_CACHE.set(slug, map); }
+  map.set(qaId, { mtimeMs: st.mtimeMs, size: st.size, exists, thread });
+  return { exists, thread, stat: st };
+}
+async function loadProfileTopicAsync(slug) {
+  const metaRes = await readTopicMetaAsync(path.join(ROOT, slug));
+  if (!metaRes?.topicMeta) {
+    PROFILE_QA_CACHE.delete(slug);
+    return null;
+  }
+  const m = metaRes.topicMeta;
+  const topicStat = metaRes.entry.topicStat;
+  const live = livePoints(m.dream?.points);
+  if (!live.length) {
+    PROFILE_QA_CACHE.delete(slug);
+    return { slug: m.slug, title: m.title, subject: '', points: [], topicStat, qaFp: [] };
+  }
+  const pointQaIds = live.map((x) => (Array.isArray(x.qa) ? x.qa : []).filter((id) => ID.test(String(id))).at(-1) || '');
+  const uniqueQaIds = [...new Set(pointQaIds.filter(Boolean))];
+  const qaEntries = await homeMapLimit(uniqueQaIds, DREAM_FILE_CONCURRENCY, async (qaId) => [qaId, await readQaThreadMetaAsync(m.slug, qaId)]);
+  const qaMap = new Map(qaEntries);
+  const slugMap = PROFILE_QA_CACHE.get(m.slug);
+  if (slugMap) {
+    for (const k of [...slugMap.keys()]) {
+      if (!qaMap.has(k)) slugMap.delete(k);
+    }
+    if (!slugMap.size) PROFILE_QA_CACHE.delete(m.slug);
+  }
+  const qaFp = qaEntries.map(([id, info]) => ({ id, exists: info.exists, stat: info.stat }));
+  const points = live.map((x, idx) => {
+    const qaId = pointQaIds[idx];
+    const info = qaId ? qaMap.get(qaId) : null;
+    return {
+      slug: m.slug,
+      project: m.title,
+      id: x.id,
+      name: x.name,
+      level: x.level,
+      why: x.why || '',
+      stuck: x.stuck || '',
+      myth: x.myth || '',
+      retell: x.retell || '',
+      mine: !!x.mine,
+      at: x.at || '',
+      qa: info?.exists ? qaId : '',
+      thread: info?.exists ? info.thread : '',
+    };
+  });
+  return {
+    slug: m.slug,
+    title: m.title,
+    subject: cut(m.dream.digest?.subject, 20) || '其他',
+    points,
+    topicStat,
+    qaFp,
+  };
+}
+async function isProfileTopicFreshAsync(slug, cached) {
+  const topicStat = await statFileMetaAsync(path.join(ROOT, slug, 'topic.json'));
+  if (!topicStat) return { exists: false, fresh: false };
+  if (!sameFileStat(cached.topicStat, topicStat)) return { exists: true, fresh: false };
+  if (!cached.qaFp.length) return { exists: true, fresh: true };
+  let fresh = true;
+  await homeMapLimit(cached.qaFp, DREAM_FILE_CONCURRENCY, async (item) => {
+    if (!fresh) return;
+    const st = await statFileMetaAsync(path.join(ROOT, slug, 'data', 'qa', item.id + '.json'));
+    if (!sameFileStat(item.stat, st)) fresh = false;
+  });
+  return { exists: true, fresh };
+}
+async function refreshProfileSnapshot() {
+  const gen = profileMutationGen;
+  const now = Date.now();
+  const needFullCheck = !profileSnap || !profileLastFullCheckAt || (now - profileLastFullCheckAt >= PROFILE_REVALIDATE_MS);
+  const dirty = new Set(PROFILE_DIRTY);
+  PROFILE_DIRTY.clear();
+  const metaDirty = profileMetaDirty;
+  profileMetaDirty = false;
+  let changed = !profileSnap;
+
+  const [profStat, editsStat, rawSlugs] = await Promise.all([
+    metaDirty || needFullCheck || !profileFileCache ? statFileMetaAsync(PROFILE_FILE) : Promise.resolve(profileFileCache.stat),
+    metaDirty || needFullCheck || !editsFileCache ? statFileMetaAsync(EDITS_FILE) : Promise.resolve(editsFileCache.stat),
+    listTopicSlugsAsync(ROOT),
+  ]);
+  let p;
+  if (!metaDirty && profileFileCache && sameFileStat(profileFileCache.stat, profStat)) {
+    p = profileFileCache.value;
+  } else {
+    p = await readProfileAsync();
+    if (!profileMetaDirty) profileFileCache = { stat: profStat, value: p };
+    changed = true;
+  }
+  let edits;
+  if (!metaDirty && editsFileCache && sameFileStat(editsFileCache.stat, editsStat)) {
+    edits = editsFileCache.value;
+  } else {
+    edits = await readEditsAsync();
+    if (!profileMetaDirty) editsFileCache = { stat: editsStat, value: edits };
+    changed = true;
+  }
+
+  const candidates = rawSlugs.filter((d) => !d.startsWith('_'));
+  const present = new Set(candidates);
+  for (const slug of [...PROFILE_CACHE.keys()]) {
+    if (!present.has(slug)) {
+      PROFILE_CACHE.delete(slug);
+      PROFILE_QA_CACHE.delete(slug);
+      changed = true;
+    }
+  }
+  const ordered = new Array(candidates.length);
+  await homeMapLimit(candidates, DREAM_TOPIC_CONCURRENCY, async (slug, idx) => {
+    const cached = PROFILE_CACHE.get(slug);
+    if (!cached || dirty.has(slug)) {
+      const entry = await loadProfileTopicAsync(slug);
+      if (entry) {
+        if (!PROFILE_DIRTY.has(slug)) PROFILE_CACHE.set(slug, entry);
+        ordered[idx] = entry;
+        changed = true;
+      } else {
+        if (!PROFILE_DIRTY.has(slug)) PROFILE_CACHE.delete(slug);
+        if (cached) changed = true;
+      }
+      return;
+    }
+    if (!needFullCheck) {
+      ordered[idx] = cached;
+      return;
+    }
+    const status = await isProfileTopicFreshAsync(slug, cached);
+    if (!status.exists) {
+      if (!PROFILE_DIRTY.has(slug)) {
+        PROFILE_CACHE.delete(slug);
+        PROFILE_QA_CACHE.delete(slug);
+      }
+      changed = true;
+      return;
+    }
+    if (!status.fresh) {
+      const entry = await loadProfileTopicAsync(slug);
+      if (entry) {
+        if (!PROFILE_DIRTY.has(slug)) PROFILE_CACHE.set(slug, entry);
+        ordered[idx] = entry;
+      } else if (!PROFILE_DIRTY.has(slug)) {
+        PROFILE_CACHE.delete(slug);
+      }
+      changed = true;
+      return;
+    }
+    ordered[idx] = cached;
+  });
+
+  if (needFullCheck && profileMutationGen === gen) profileLastFullCheckAt = Date.now();
+  const valid = ordered.filter(Boolean);
+  const slugsKey = valid.map((e) => e.slug).join(',');
+  if (!changed && profileSnap && profileSnap.slugsKey === slugsKey) {
+    if (profileMutationGen === gen) profileSnap.gen = gen;
+    return profileMutationGen === gen ? profileSnap : { ...profileSnap, gen };
+  }
+
+  const all = composeProfile(p, edits);
+  const subjects = all.subjects.map((x) => ({ ...x, points: [] }));
+  for (const entry of valid) {
+    if (!entry.points.length) continue;
+    const name = matchSubject(subjects.map((x) => x.name), entry.subject);
+    let s = subjects.find((x) => name && x.name === name);
+    if (!s) { s = { name: entry.subject, text: '', mine: false, more: '', points: [] }; subjects.push(s); }
+    s.points.push(...entry.points);
+  }
+  for (const s of subjects) s.points.sort((a, b) => LEVELS.indexOf(b.level) - LEVELS.indexOf(a.level) || String(b.at).localeCompare(String(a.at)));
+  const data = {
+    at: p?.at || '', old: !!p && !(p.v >= 2), levels: LEVELS,
+    general: all.general, subjects: subjects.filter((x) => !all.off.subjects.includes(x.name) || x.points.length), off: all.off,
+    projects: Object.fromEntries(valid.map((e) => [e.slug, e.title])),
+  };
+  const body = JSON.stringify(data);
+  const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
+  const nextSnap = { data, body, etag, slugsKey, gen };
+  if (profileMutationGen === gen) profileSnap = nextSnap;
+  return nextSnap;
+}
+async function getProfileSnapshot() {
+  const wantGen = profileMutationGen;
+  if (
+    profileSnap &&
+    profileSnap.gen === wantGen &&
+    !profileInflight &&
+    PROFILE_REVALIDATE_MS > 0 &&
+    Date.now() - profileLastFullCheckAt < PROFILE_REVALIDATE_MS
+  ) {
+    return profileSnap;
+  }
+  if (!profileInflight) {
+    profileInflight = refreshProfileSnapshot().finally(() => { profileInflight = null; });
+  }
+  let snap = await profileInflight;
+  if (snap.gen < wantGen) {
+    if (!profileInflight) {
+      profileInflight = refreshProfileSnapshot().finally(() => { profileInflight = null; });
+    }
+    snap = await profileInflight;
+  }
+  return snap;
+}
+async function sendProfile(req, res) {
+  const snap = await getProfileSnapshot();
+  if (etagMatches(req.headers['if-none-match'], snap.etag)) {
+    res.writeHead(304, { ETag: snap.etag, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
+    return res.end();
+  }
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    ETag: snap.etag,
+    'X-Content-Type-Options': 'nosniff',
+  });
+  return res.end(snap.body);
+}
+function sendProfileSnapNoStore(res, snap) {
+  res.writeHead(200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ETag: snap.etag,
+    'X-Content-Type-Options': 'nosniff',
+  });
+  return res.end(snap.body);
+}
 async function profilePage() {
-  const [tpl, view] = await Promise.all([fsp.readFile(path.join(HERE, 'profile.html'), 'utf8'), profileView()]);
-  return tpl.replace('__PROFILE_JSON__', () => embed(view));
+  const [tpl, snap] = await Promise.all([fsp.readFile(path.join(HERE, 'profile.html'), 'utf8'), getProfileSnapshot()]);
+  return tpl.replace('__PROFILE_JSON__', () => embed(snap.data));
 }
 // 页面要的：学习习惯、每一科写了什么、这一科各个项目里的点分到哪一档、依据是哪个回答
 async function profileView() {
-  const [p, edits, slugs] = await Promise.all([readProfileAsync(), readEditsAsync(), dreamSlugs()]);
-  const all = composeProfile(p, edits);
-  const metas = (await homeMapLimit(slugs, DREAM_TOPIC_CONCURRENCY, async (slug) => (await readTopicMetaAsync(path.join(ROOT, slug)))?.topicMeta)).filter(Boolean);
-  const subjects = all.subjects.map((x) => ({ ...x, points: [] }));
-  for (const m of metas) {
-    const points = livePoints(m.dream?.points);
-    if (!points.length) continue;
-    const subject = cut(m.dream.digest?.subject, 20) || '其他';
-    const name = matchSubject(subjects.map((x) => x.name), subject);
-    let s = subjects.find((x) => name && x.name === name);
-    if (!s) { s = { name: subject, text: '', mine: false, more: '', points: [] }; subjects.push(s); }
-    s.points.push(...await homeMapLimit(points, DREAM_FILE_CONCURRENCY, async (x) => {
-      // 依据：最近那个回答，点了跳过去
-      const qa = (Array.isArray(x.qa) ? x.qa : []).filter((id) => ID.test(String(id))).at(-1);
-      const q = qa ? await readJsonAsync(path.join(ROOT, m.slug, 'data', 'qa', qa + '.json')) : null;
-      return { slug: m.slug, project: m.title, id: x.id, name: x.name, level: x.level, why: x.why || '', stuck: x.stuck || '', myth: x.myth || '', retell: x.retell || '', mine: !!x.mine, at: x.at || '', qa: q ? qa : '', thread: q && typeof q.thread === 'string' ? q.thread : '' };
-    }));
-  }
-  for (const s of subjects) s.points.sort((a, b) => LEVELS.indexOf(b.level) - LEVELS.indexOf(a.level) || String(b.at).localeCompare(String(a.at)));
-  return {
-    at: p?.at || '', old: !!p && !(p.v >= 2), levels: LEVELS,
-    general: all.general, subjects: subjects.filter((x) => !all.off.subjects.includes(x.name) || x.points.length), off: all.off,
-    projects: Object.fromEntries(metas.map((m) => [m.slug, m.title])),
-  };
+  return (await getProfileSnapshot()).data;
 }
 // 删掉的画像和删项目一样不真删，挪进 _deleted/画像/
 function keepDeleted(what) {
@@ -1999,7 +2281,7 @@ async function editProfile(req, res) {
     if (b.op === 'drop') keepDeleted({ slug: b.slug, point: was });
     topic.dream.points = editPoint(topic.dream.points, b.id, b.op === 'drop' ? { gone: true } : { level: b.level }, at);
     writeJson(f, topic);
-    return json(res, 200, await profileView());
+    return sendProfileSnapNoStore(res, await getProfileSnapshot());
   }
   const general = b.key === 'general';
   const name = general ? '' : cut(b.name, 20);
@@ -2021,7 +2303,7 @@ async function editProfile(req, res) {
     if (!text) return bad('empty');
     if (text.length > TEXT_MAX[general ? 'general' : 'subject']) return bad('too_long');
     // 他打开页面以后又整理过一次：先让他看到新的，别把没看过的盖掉
-    if (String(b.at ?? '') !== (p?.at || '')) return json(res, 409, { error: 'changed', view: await profileView() });
+    if (String(b.at ?? '') !== (p?.at || '')) return json(res, 409, { error: 'changed', view: (await getProfileSnapshot()).data });
     setEdit({ text, at });
     clearDreamed(false);
   } else if (b.op === 'del') {
@@ -2035,7 +2317,7 @@ async function editProfile(req, res) {
     if (!(general ? edits.general : edits.subjects[name])?.off) return bad('not_found', 404);
     setEdit(null);
   } else return bad('op');
-  return json(res, 200, await profileView());
+  return sendProfileSnapNoStore(res, await getProfileSnapshot());
 }
 
 // ---------- 存储：data/<集合>/<id>.json ----------
