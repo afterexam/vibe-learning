@@ -171,6 +171,11 @@ main[tabindex="-1"]:focus {
   padding: 2px 8px;
   line-height: 1.3;
 }
+.toc-chap {
+  min-height: 24px;
+  padding: 3px 0;
+  box-sizing: border-box;
+}
 
 /* 行内链接样式按钮、备注删除、备注选色、首页项目删除 */
 .linkish {
