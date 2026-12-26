@@ -41,6 +41,7 @@
 - 字号：标签 15 到 16，小注 14，标题性的大字 18，最小不要低于 13（桌面端图宽受容器 100% 限幅以保证零横向溢出，必须守住 ≥13px 下限才能在缩放后保持 ≥11px 可读；手机等窄屏上页面会按最小字号保证缩放后不低于 11px，图太宽时在图框内横向滚动）。中文一个字宽约等于字号，提前算好位置：字不压字、不压线、不出边界，框要比里面的字宽。
 - SVG 不会自动换行，换行用几个 `<text>` 或 `<tspan>`。
 - 图里公式也写 `$…$`；带公式的 `<text>` 只放一行、多留位置，不要把单个公式拆分在多个 `<tspan>` 中；SVG 数学式里的小于号 `<` 必须转义为 `&lt;`（例如 `$0 &lt; p &lt; 1$`）。
+- 页面自己有底色，明暗会切换：不要给整张图铺底（白底矩形、`<svg>` 上的 `background` 都不要）。
 - 颜色用页面的语义色变量写在 `style` 里（如 `style="fill:var(--accent-soft);stroke:var(--accent)"`），所有带文字图形**严禁**硬编码色值（hex/`rgb()`/`rgba()`）、`color-mix(...)` 或渐变（`url(#...)`）填充。推荐文字框底色：`--paper`/`--sheet`/`--code-bg`/`--accent-soft`/`--ok-soft` 配 `--ink`（不写颜色的字默认 `--ink`）；`fill:var(--marker)` 必须显式设 `fill:var(--marker-ink)`；`fill:var(--accent)` 必须显式设 `fill:var(--accent-ink)`。`--r-causes`（橙）、`--ok`（绿）、`--r-contrast`（红）仅限描边、箭头或文字本身，不可作实心文字框底色。
 - 箭头用 `<marker>`，id 随便起，页面会自动改名，不会和别的图冲突。
 - 严禁 `<script>`、`<style>`、`<image>`、`<foreignObject>`、`<a>`、`<iframe>`、`<use>`、`<set>`、`<discard>`、`<mpath>`、外部链接、内联事件属性（`on*`），会被拦截或清除。

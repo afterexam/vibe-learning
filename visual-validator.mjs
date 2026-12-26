@@ -1077,9 +1077,10 @@ function parsePathGeometry(attrs, offset, applyOwnTransform = true) {
   let lastCmd = '';
   let cmdCount = 0;
 
-  const pushPoint = (px, py) => {
+  const pushPoint = (px, py, isVertex = false) => {
     if (!Number.isFinite(px) || !Number.isFinite(py)) return;
-    if (totalPoints >= MAX_PATH_POINTS) return;
+    if (!isVertex && totalPoints >= MAX_PATH_POINTS) return;
+    if (totalPoints >= MAX_PATH_COMMANDS) return;
     const tx = px + dx;
     const ty = py + dy;
     const prev = curPts[curPts.length - 1];
@@ -1174,7 +1175,7 @@ function parsePathGeometry(attrs, offset, applyOwnTransform = true) {
       startY = curY;
       inSubpath = true;
       curPts = [];
-      pushPoint(curX, curY);
+      pushPoint(curX, curY, true);
       lastCmd = activeCmd;
       activeCmd = rel ? 'l' : 'L';
       continue;
@@ -1188,19 +1189,19 @@ function parsePathGeometry(attrs, offset, applyOwnTransform = true) {
       if (x == null || y == null) break;
       curX = rel ? curX + x : x;
       curY = rel ? curY + y : y;
-      pushPoint(curX, curY);
+      pushPoint(curX, curY, true);
       lastCmd = activeCmd;
     } else if (upper === 'H') {
       const x = readNumber();
       if (x == null) break;
       curX = rel ? curX + x : x;
-      pushPoint(curX, curY);
+      pushPoint(curX, curY, true);
       lastCmd = activeCmd;
     } else if (upper === 'V') {
       const y = readNumber();
       if (y == null) break;
       curY = rel ? curY + y : y;
-      pushPoint(curX, curY);
+      pushPoint(curX, curY, true);
       lastCmd = activeCmd;
     } else if (upper === 'C') {
       const x1 = readNumber();
@@ -1843,7 +1844,8 @@ function isPointInTransformedShape(gx, gy, shape) {
   return isPointInShape(local.x, local.y, shape);
 }
 
-function computeDualThemeContrast(visibleStack, textToken) {
+function computeDualThemeContrast(visibleStack, textToken, textAlpha = 1) {
+  const alpha = Math.min(1, Math.max(0, Number.isFinite(textAlpha) ? textAlpha : 1));
   const out = {};
   for (const mode of ['light', 'dark']) {
     const palette = PARSED_THEME_COLORS[mode];
@@ -1855,7 +1857,8 @@ function computeDualThemeContrast(visibleStack, textToken) {
     }
     const fgRgba = palette[textToken];
     if (!fgRgba) return null;
-    const fg = fgRgba[3] < 1 ? compositeSrgbOver(fgRgba, bg, 1) : fgRgba;
+    const effectiveAlpha = fgRgba[3] * alpha;
+    const fg = effectiveAlpha < 1 ? compositeSrgbOver(fgRgba, bg, alpha) : fgRgba;
     out[mode] = wcagContrastRatio(fg, bg);
   }
   return out;
@@ -2116,6 +2119,7 @@ export function validateSvgMarkup(svg, opts = {}) {
       x: gPt.x,
       y: gPt.y,
       fill: spanFrame ? spanFrame.fill : activeText.fill,
+      fillAlpha: spanFrame ? spanFrame.fillAlpha : activeText.fillAlpha,
       fontSize: spanFrame ? spanFrame.fontSize : activeText.fontSize,
       isBold: spanFrame ? spanFrame.isBold : activeText.isBold,
       unparseableTransform: activeText.unparseableTransform,
@@ -2230,7 +2234,11 @@ export function validateSvgMarkup(svg, opts = {}) {
         smilViolations.push(`<${tok.tag}> 缺少合法的 attributeName 属性`);
       }
       if (curDefsDepth === 0) {
-        const isVisibleFill = effectiveFill != null && effectiveFill !== 'none' && effectiveFillAlpha > 0;
+        // 对齐 vendor/vl-svg.css 中 .dw > svg 的默认 fill: var(--ink) 继承行为：
+        // 未显式声明 fill（且未继承 fill="none"）的图形在浏览器中默认以 var(--ink) 实心填充
+        const resolvedShapeFill = effectiveFill ?? '--ink';
+        const shapeFillImplicit = effectiveFill == null;
+        const isVisibleFill = resolvedShapeFill !== 'none' && effectiveFillAlpha > 0;
         const zeroOffset = { dx: 0, dy: 0 };
         if (CONNECTOR_PRIMITIVE_TAGS.has(tok.lower)) {
           metrics.connectorCount++;
@@ -2241,7 +2249,8 @@ export function validateSvgMarkup(svg, opts = {}) {
               solidShapes.push({
                 type: 'path',
                 ...geom,
-                fill: effectiveFill,
+                fill: resolvedShapeFill,
+                fillImplicit: shapeFillImplicit,
                 fillAlpha: effectiveFillAlpha,
                 fillRule: effectiveFillRule,
                 matrix: effectiveMatrix,
@@ -2264,7 +2273,8 @@ export function validateSvgMarkup(svg, opts = {}) {
             solidShapes.push({
               type: tok.lower,
               ...geom,
-              fill: effectiveFill,
+              fill: resolvedShapeFill,
+              fillImplicit: shapeFillImplicit,
               fillAlpha: effectiveFillAlpha,
               fillRule: effectiveFillRule,
               matrix: effectiveMatrix,
@@ -2283,7 +2293,7 @@ export function validateSvgMarkup(svg, opts = {}) {
             const rectOrder = ++paintOrder;
             const rectRec = {
               ...geom,
-              fill: effectiveFill,
+              fill: resolvedShapeFill,
               order: rectOrder,
               stepStart: effectiveStepStart,
               stepEnd: effectiveStepEnd,
@@ -2295,7 +2305,8 @@ export function validateSvgMarkup(svg, opts = {}) {
                 solidShapes.push({
                   type: 'rect',
                   ...localGeom,
-                  fill: effectiveFill,
+                  fill: resolvedShapeFill,
+                  fillImplicit: shapeFillImplicit,
                   fillAlpha: effectiveFillAlpha,
                   matrix: effectiveMatrix,
                   invMatrix: invertMatrix(effectiveMatrix),
@@ -2370,6 +2381,7 @@ export function validateSvgMarkup(svg, opts = {}) {
             matrix: effectiveMatrix,
             unparseableTransform: effectiveUnparseableTransform,
             fill: effectiveFill,
+            fillAlpha: effectiveFillAlpha,
             fontSize: textFontSize,
             isBold: effectiveFontWeightBold,
             order: ++paintOrder,
@@ -2379,6 +2391,7 @@ export function validateSvgMarkup(svg, opts = {}) {
             textPathDepth: 0,
             spanStack: [{
               fill: effectiveFill,
+              fillAlpha: effectiveFillAlpha,
               stepStart: effectiveStepStart,
               stepEnd: effectiveStepEnd,
               fontSize: textFontSize,
@@ -2404,6 +2417,7 @@ export function validateSvgMarkup(svg, opts = {}) {
             if (activeText.y == null && activeText.curY != null) activeText.y = activeText.curY;
             activeText.spanStack.push({
               fill: effectiveFill,
+              fillAlpha: effectiveFillAlpha,
               stepStart: effectiveStepStart,
               stepEnd: effectiveStepEnd,
               fontSize: spanFontSize,
@@ -2428,6 +2442,7 @@ export function validateSvgMarkup(svg, opts = {}) {
           x: rootPt.x,
           y: rootPt.y,
           fill: activeText.fill,
+          fillAlpha: activeText.fillAlpha,
           fontSize: activeText.fontSize,
           isBold: activeText.isBold,
           unparseableTransform: activeText.unparseableTransform,
@@ -2671,7 +2686,7 @@ export function validateSvgMarkup(svg, opts = {}) {
 
   // Gate: svg_highlight_contrast
   // 严格语义色令牌白名单与浅色/暗色双主题 WCAG 2.2 SC 1.4.3 对比度校验
-  if (gates.svg_root_and_viewbox && solidShapes.length > 0 && textEntries.length > 0) {
+  if (gates.svg_root_and_viewbox && textEntries.length > 0) {
     const highlightViolations = [];
     // 若填充图形使用了无法静态求值的复杂 transform 变换，直接拒绝以防止变换绕过
     for (const shape of solidShapes) {
@@ -2691,6 +2706,7 @@ export function validateSvgMarkup(svg, opts = {}) {
             x: entry.x,
             y: entry.y,
             fill: entry.fill,
+            fillAlpha: entry.fillAlpha ?? 1,
             fontSize: entry.fontSize ?? 14,
             isBold: !!entry.isBold,
             unparseableTransform: !!entry.unparseableTransform,
@@ -2719,9 +2735,8 @@ export function validateSvgMarkup(svg, opts = {}) {
           if (!isPointInTransformedShape(seg.x, seg.y, shape)) continue;
           covering.push(shape);
         }
-        if (!covering.length) continue;
 
-        // 按步序切片：确保同一子区间内可见图形集合恒定
+        // 按步序切片：确保同一子区间内可见图形集合恒定（无覆盖图形时以 --sheet 画布作为唯一底色）
         const cuts = new Set([seg.stepStart]);
         if (Number.isFinite(seg.stepEnd)) cuts.add(seg.stepEnd + 1);
         for (const sh of covering) {
@@ -2741,39 +2756,49 @@ export function validateSvgMarkup(svg, opts = {}) {
           : seg.fill.startsWith('--')
             ? `var(${seg.fill})`
             : seg.fill;
+        const segFillAlpha = Number.isFinite(seg.fillAlpha) ? Math.min(1, Math.max(0, seg.fillAlpha)) : 1;
+        const textAlphaNote = segFillAlpha < 1
+          ? `，有效透明度 ${Number(segFillAlpha.toFixed(2))}`
+          : '';
         const requiredRatio = isWcagLargeText(seg.fontSize, seg.isBold)
           ? WCAG_LARGE_TEXT_RATIO
           : WCAG_NORMAL_TEXT_RATIO;
 
         for (const [subStart, subEnd] of subIntervals) {
           const active = covering.filter((sh) => sh.stepStart <= subEnd && subStart <= sh.stepEnd);
-          if (!active.length) continue;
-          // 从最顶层完全不透明图形起算（其下方已被完全遮挡）
-          let baseIdx = 0;
-          for (let ai = active.length - 1; ai >= 0; ai--) {
-            if (isShapeOpaqueInBothThemes(active[ai])) {
-              baseIdx = ai;
+          let visibleStack = [];
+          let topShape = null;
+          let topShapeLabel = '';
+          if (active.length) {
+            // 从最顶层完全不透明图形起算（其下方已被完全遮挡）
+            let baseIdx = 0;
+            for (let ai = active.length - 1; ai >= 0; ai--) {
+              if (isShapeOpaqueInBothThemes(active[ai])) {
+                baseIdx = ai;
+                break;
+              }
+            }
+            visibleStack = active.slice(baseIdx);
+            topShape = visibleStack[visibleStack.length - 1];
+            topShapeLabel = SHAPE_TYPE_LABELS[topShape.type] || '图形';
+          }
+
+          // 1. 拒绝容器使用非语义色令牌（硬编码 hex/rgb/rgba、color-mix、渐变 url(#...) 或未知令牌）
+          if (visibleStack.length) {
+            const forbiddenShape = visibleStack.find((sh) => classifyForbiddenFill(sh.fill) !== null);
+            if (forbiddenShape) {
+              metrics.highlightInkMismatches++;
+              const reason = classifyForbiddenFill(forbiddenShape.fill);
+              const shLabel = SHAPE_TYPE_LABELS[forbiddenShape.type] || '图形';
+              highlightViolations.push(
+                `${prefix}文字容器底色不合规：文字「${preview}」落在含${reason}的${shLabel}内，暗色模式下易失真或对比度不足；${WHITELIST_CONTAINER_GUIDANCE}`,
+              );
               break;
             }
           }
-          const visibleStack = active.slice(baseIdx);
-          const topShape = visibleStack[visibleStack.length - 1];
-          const topShapeLabel = SHAPE_TYPE_LABELS[topShape.type] || '图形';
-
-          // 1. 拒绝容器使用非语义色令牌（硬编码 hex/rgb/rgba、color-mix、渐变 url(#...) 或未知令牌）
-          const forbiddenShape = visibleStack.find((sh) => classifyForbiddenFill(sh.fill) !== null);
-          if (forbiddenShape) {
-            metrics.highlightInkMismatches++;
-            const reason = classifyForbiddenFill(forbiddenShape.fill);
-            const shLabel = SHAPE_TYPE_LABELS[forbiddenShape.type] || '图形';
-            highlightViolations.push(
-              `${prefix}文字容器底色不合规：文字「${preview}」落在含${reason}的${shLabel}内，暗色模式下易失真或对比度不足；${WHITELIST_CONTAINER_GUIDANCE}`,
-            );
-            break;
-          }
 
           // 2. 高亮实心容器（--marker / --accent）严格强制配对 --marker-ink / --accent-ink
-          const topExpectedInk = topShape.fillAlpha >= MIN_SOLID_FILL_OPACITY
+          const topExpectedInk = topShape && topShape.fillAlpha >= MIN_SOLID_FILL_OPACITY
             ? HIGHLIGHT_BG_TO_INK[topShape.fill]
             : null;
           if (topExpectedInk && seg.fill !== topExpectedInk) {
@@ -2789,41 +2814,65 @@ export function validateSvgMarkup(svg, opts = {}) {
             const forbiddenText = classifyForbiddenFill(seg.fill);
             if (forbiddenText) {
               metrics.highlightInkMismatches++;
-              highlightViolations.push(
-                `${prefix}文字颜色不合规：文字「${preview}」落在 fill:var(${topShape.fill}) ${topShapeLabel}内，但文字使用了${forbiddenText}，请改用语义令牌（如 style="fill:var(--ink)"，高亮底色请配 var(--marker-ink)/var(--accent-ink)）`,
-              );
+              if (topShape) {
+                highlightViolations.push(
+                  `${prefix}文字颜色不合规：文字「${preview}」落在 fill:var(${topShape.fill}) ${topShapeLabel}内，但文字使用了${forbiddenText}，请改用语义令牌（如 style="fill:var(--ink)"，高亮底色请配 var(--marker-ink)/var(--accent-ink)）`,
+                );
+              } else {
+                highlightViolations.push(
+                  `${prefix}文字颜色不合规：画布文字「${preview}」直接绘制在 var(--sheet) 画布上，但文字使用了${forbiddenText}，请改用语义令牌（如 style="fill:var(--ink)" 或 var(--ink-2)）`,
+                );
+              }
               break;
             }
           }
 
-          // 4. 拒绝非白名单亮色/语义令牌作为实心文字框底色（如 --r-causes/--ok/--r-contrast/--err）
-          if (topShape.fillAlpha >= MIN_SOLID_FILL_OPACITY && !ALLOWED_TEXT_CONTAINER_FILL_TOKENS.has(topShape.fill)) {
+          // 4. 拒绝非白名单亮色/语义令牌作为实心文字框底色（含省略 fill 默认继承 var(--ink) 的图形）
+          if (topShape && topShape.fillAlpha >= MIN_SOLID_FILL_OPACITY && !ALLOWED_TEXT_CONTAINER_FILL_TOKENS.has(topShape.fill)) {
             metrics.highlightInkMismatches++;
             const resolvedTextToken = seg.fill || '--ink';
-            const ratios = computeDualThemeContrast(visibleStack, resolvedTextToken);
+            const ratios = computeDualThemeContrast(visibleStack, resolvedTextToken, segFillAlpha);
             const ratioNote = ratios
               ? `（浅色 ${ratios.light.toFixed(2)}:1、暗色 ${ratios.dark.toFixed(2)}:1）`
               : '';
-            highlightViolations.push(
-              `${prefix}文字容器底色不在白名单：文字「${preview}」落在实心 fill:var(${topShape.fill}) ${topShapeLabel}内${ratioNote}，var(${topShape.fill}) 仅限用于描边、箭头或文字本身，不可作实心文字框底色；${WHITELIST_CONTAINER_GUIDANCE}`,
-            );
+            if (topShape.fillImplicit) {
+              highlightViolations.push(
+                `${prefix}图形省略 fill 属性导致文字不可见：文字「${preview}」落在未声明 fill 的${topShapeLabel}内（默认继承 var(--ink) 实心填充${ratioNote}）；若仅需描边请显式声明 fill="none"，若作文字容器${WHITELIST_CONTAINER_GUIDANCE}`,
+              );
+            } else {
+              highlightViolations.push(
+                `${prefix}文字容器底色不在白名单：文字「${preview}」落在实心 fill:var(${topShape.fill}) ${topShapeLabel}内${ratioNote}，var(${topShape.fill}) 仅限用于描边、箭头或文字本身，不可作实心文字框底色；${WHITELIST_CONTAINER_GUIDANCE}`,
+              );
+            }
             break;
           }
 
-          // 5. 对所有语义令牌容器与文字组合（含半透明/叠色）执行浅色与暗色双主题 WCAG 对比度检验
+          // 5. 对所有语义令牌容器/裸画布与文字组合（含半透明/叠色与文字透明度）执行浅色与暗色双主题 WCAG 对比度检验
           const resolvedTextToken = seg.fill || '--ink';
-          const ratios = computeDualThemeContrast(visibleStack, resolvedTextToken);
+          const ratios = computeDualThemeContrast(visibleStack, resolvedTextToken, segFillAlpha);
           if (!ratios || ratios.light < requiredRatio || ratios.dark < requiredRatio) {
             metrics.highlightInkMismatches++;
             const ratioNote = ratios
               ? `浅色 ${ratios.light.toFixed(2)}:1、暗色 ${ratios.dark.toFixed(2)}:1，均需 ≥ ${requiredRatio.toFixed(1)}:1`
               : '无法解析双主题对比度';
-            const alphaNote = topShape.fillAlpha < 1
-              ? `（透明度 ${Number(topShape.fillAlpha.toFixed(2))} 叠色于 var(--sheet)）`
-              : '';
-            highlightViolations.push(
-              `${prefix}双主题对比度不足：文字「${preview}」（${actualDesc}）落在 fill:var(${topShape.fill})${alphaNote} ${topShapeLabel}内，${ratioNote}；${WHITELIST_CONTAINER_GUIDANCE}`,
-            );
+            if (topShape) {
+              const alphaNote = topShape.fillAlpha < 1
+                ? `（透明度 ${Number(topShape.fillAlpha.toFixed(2))} 叠色于 var(--sheet)）`
+                : '';
+              const shapeDesc = topShape.fillImplicit
+                ? `未声明 fill（默认继承 var(--ink)）${alphaNote}`
+                : `fill:var(${topShape.fill})${alphaNote}`;
+              const fixHint = topShape.fillImplicit
+                ? `若仅需描边请显式声明 fill="none"，若作文字容器${WHITELIST_CONTAINER_GUIDANCE}`
+                : WHITELIST_CONTAINER_GUIDANCE;
+              highlightViolations.push(
+                `${prefix}双主题对比度不足：文字「${preview}」（${actualDesc}${textAlphaNote}）落在 ${shapeDesc} ${topShapeLabel}内，${ratioNote}；${fixHint}`,
+              );
+            } else {
+              highlightViolations.push(
+                `${prefix}双主题对比度不足：画布文字「${preview}」（${actualDesc}${textAlphaNote}）直接绘制在 var(--sheet) 画布上，${ratioNote}；请改用高对比度语义令牌（如 style="fill:var(--ink)" 或 var(--ink-2)）并避免过低透明度`,
+              );
+            }
             break;
           }
         }

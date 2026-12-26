@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import http from 'node:http';
+import vm from 'node:vm';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -580,8 +581,8 @@ test('Gate 8 calibration: a CJK paragraph dumped into one data-say page fails on
   const svg =
     "<svg viewBox='0 0 600 320'>" +
     "<defs><marker id='m' viewBox='0 0 10 10' refX='8' refY='5' markerWidth='6' markerHeight='6' orient='auto'><path d='M0 1L8 5L0 9z'/></marker></defs>" +
-    "<rect x='20' y='20' width='120' height='50' rx='8'/><text x='80' y='50' text-anchor='middle'>客户端</text>" +
-    "<rect x='440' y='20' width='120' height='50' rx='8'/><text x='500' y='50' text-anchor='middle'>服务器</text>" +
+    "<rect x='20' y='20' width='120' height='50' rx='8' style='fill:var(--paper);stroke:var(--rule)'/><text x='80' y='50' text-anchor='middle'>客户端</text>" +
+    "<rect x='440' y='20' width='120' height='50' rx='8' style='fill:var(--paper);stroke:var(--rule)'/><text x='500' y='50' text-anchor='middle'>服务器</text>" +
     "<line x1='140' y1='45' x2='436' y2='45' marker-end='url(#m)'/>" +
     "<g data-say='1'><text x='20' y='110'>客户端发 SYN，请求建立连接。</text></g>" +
     "<g data-step='2'><line x1='440' y1='60' x2='144' y2='60' marker-end='url(#m)'/></g>" +
@@ -974,16 +975,16 @@ test('validateSvgMarkup skips highlight contrast check for semi-transparent shap
     '<text x="230" y="85" text-anchor="middle" style="fill:var(--ink)">乙</text>' +
     '<g opacity="0.3">' +
     '<rect x="310" y="40" width="100" height="80" style="fill:var(--marker)"/>' +
-    '<text x="360" y="85" text-anchor="middle" style="fill:var(--ink)">丙</text>' +
     '</g>' +
+    '<text x="360" y="85" text-anchor="middle" style="fill:var(--ink)">丙</text>' +
     '<g style="opacity:0.7"><g fill-opacity="0.6">' +
     '<ellipse cx="480" cy="80" rx="50" ry="30" style="fill:var(--accent)"/>' +
-    '<text x="480" y="85" text-anchor="middle" style="fill:var(--ink)">丁</text>' +
     '</g></g>' +
+    '<text x="480" y="85" text-anchor="middle" style="fill:var(--ink)">丁</text>' +
     '<g opacity="0.2">' +
     '<circle cx="100" cy="180" r="35" opacity="1" style="fill:var(--marker)"/>' +
-    '<text x="100" y="185" text-anchor="middle" style="fill:var(--ink)">戊</text>' +
     '</g>' +
+    '<text x="100" y="185" text-anchor="middle" style="fill:var(--ink)">戊</text>' +
     '<polygon points="240,145 290,180 240,215 190,180" style="fill:var(--marker);fill-opacity:40%"/>' +
     '<text x="240" y="185" text-anchor="middle" style="fill:var(--ink)">己</text>' +
     '</svg>';
@@ -1913,6 +1914,290 @@ test('customSubmit rejects invalid answers with 422 + actionable errors and acce
   assert.equal(tel.total, 3);
   assert.equal(tel.passed, 1);
   assert.equal(tel.failed, 2);
+});
+
+function loadTemplateParserContext() {
+  const html = fs.readFileSync(path.join(REPO, 'template.html'), 'utf8');
+  const mathJs = fs.readFileSync(path.join(REPO, 'vendor', 'vl-math.js'), 'utf8');
+  const sIdx = html.indexOf('const fixEscapes =');
+  const eIdx = html.indexOf('function toBlocks(objs, raw)');
+  assert.ok(sIdx >= 0 && eIdx > sIdx, 'Parser functions not found in template.html');
+  let brace = 0;
+  let endPos = -1;
+  for (let i = html.indexOf('{', eIdx); i < html.length; i++) {
+    if (html[i] === '{') brace++;
+    else if (html[i] === '}') {
+      brace--;
+      if (brace === 0) { endPos = i + 1; break; }
+    }
+  }
+  assert.ok(endPos > eIdx, 'Could not find end of toBlocks in template.html');
+  const ctx = vm.createContext({
+    window: {},
+    JSON,
+    console: { warn() {} },
+    str: (x) => typeof x === 'string' && x.trim().length > 0,
+    RENDER: { draw: () => '', steps: () => '', formula: () => '' },
+  });
+  ctx.globalThis = ctx.window;
+  vm.runInContext(mathJs, ctx);
+  vm.runInContext(html.slice(sIdx, endPos), ctx);
+  return ctx;
+}
+
+function extractBraceBlock(src, marker) {
+  const start = src.indexOf(marker);
+  assert.ok(start >= 0, `Could not find ${marker} in template.html`);
+  const open = src.indexOf('{', start);
+  assert.ok(open >= 0, `Could not find opening brace for ${marker}`);
+  let depth = 0;
+  let inStr = false;
+  let strCh = '';
+  let escp = false;
+  for (let i = open; i < src.length; i++) {
+    const ch = src[i];
+    if (inStr) {
+      if (escp) escp = false;
+      else if (ch === '\\') escp = true;
+      else if (ch === strCh) inStr = false;
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') { inStr = true; strCh = ch; continue; }
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) return src.slice(start, i + 1);
+    }
+  }
+  assert.fail(`Unclosed brace block for ${marker}`);
+}
+
+test('customSubmit normalizes multi-line JSON and bare-newline SVG in HTTP 200 response and on disk', async (t) => {
+  const stub = `process.stdin.resume();`;
+  const h = await startServerHarness(t, stub);
+
+  const textObj = { t: 'text', md: '浏览器把请求发给服务器。' };
+  const viewObj = { t: 'view', kind: 'draw', title: '请求流向', alt: '两个框和一条连线', svg: VALID_SVG };
+
+  // 1. Multi-line pretty-printed JSON (not repaired, still must be normalized to single-line JSONL)
+  const prettyPayload = JSON.stringify(textObj, null, 2) + '\n\n' + JSON.stringify(viewObj, null, 2);
+  const rPretty = await fetch(`${h.base}/test-topic/api/submit`, {
+    method: 'POST',
+    headers: { Origin: h.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      qa: { id: 'qa-custom-multiline', q: '多行 JSON', at: '2026-01-01T00:00:00Z' },
+      text: prettyPayload,
+    }),
+  });
+  assert.equal(rPretty.status, 200);
+  const jPretty = await rPretty.json();
+  assert.equal(jPretty.ok, true);
+  assert.equal(jPretty.id, 'qa-custom-multiline');
+  assert.equal(jPretty.objects, 2);
+  assert.equal(jPretty.repaired, false);
+  assert.equal(jPretty.gates.view_required, true);
+  assert.equal(typeof jPretty.text, 'string');
+  assert.equal(jPretty.text, jPretty.raw);
+  assert.equal(jPretty.text.split('\n').length, 2, 'Normalized text must be single-line JSONL (2 lines)');
+  assert.ok(Array.isArray(jPretty.blocks) && jPretty.blocks.length === 2);
+  assert.equal(jPretty.blocks[0].t, 'text');
+  assert.equal(jPretty.blocks[1].t, 'view');
+
+  const diskPretty = JSON.parse(fs.readFileSync(path.join(h.topicDir, 'data', 'qa', 'qa-custom-multiline.json'), 'utf8'));
+  assert.equal(diskPretty.raw, jPretty.text, 'Disk raw must match single-line normalized JSONL');
+  assert.equal(diskPretty.raw.split('\n').length, 2);
+  assert.deepEqual(diskPretty.raw.split('\n').map((l) => JSON.parse(l)), [textObj, viewObj]);
+
+  // 2. Bare newline inside SVG string (repaired by checkAnswer/repairJson)
+  const svgWithBareNl = VALID_SVG.replace('><rect ', '>\n<rect ').replace('</svg>', '\n</svg>');
+  const bareNlViewLine =
+    '{"t":"view","kind":"draw","title":"请求流向","alt":"两个框和一条连线","svg":"' +
+    svgWithBareNl.replace(/\\/g, '\\\\').replace(/"/g, '\\"') +
+    '"}';
+  const bareNlPayload = JSON.stringify(textObj) + '\n' + bareNlViewLine;
+  const rBare = await fetch(`${h.base}/test-topic/api/submit`, {
+    method: 'POST',
+    headers: { Origin: h.base, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      qa: { id: 'qa-custom-bare-nl', q: '裸换行 SVG', at: '2026-01-01T00:01:00Z' },
+      text: bareNlPayload,
+    }),
+  });
+  assert.equal(rBare.status, 200);
+  const jBare = await rBare.json();
+  assert.equal(jBare.ok, true);
+  assert.equal(jBare.id, 'qa-custom-bare-nl');
+  assert.equal(jBare.objects, 2);
+  assert.equal(jBare.repaired, true);
+  assert.equal(jBare.gates.view_required, true);
+  assert.equal(jBare.text, jBare.raw);
+  assert.equal(jBare.text.split('\n').length, 2, 'Repaired text must be single-line JSONL (2 lines)');
+  assert.ok(Array.isArray(jBare.blocks) && jBare.blocks.length === 2);
+  assert.equal(jBare.blocks[1].t, 'view');
+  assert.ok(jBare.blocks[1].svg.includes('<svg'), 'Repaired view block must preserve SVG');
+
+  const diskBare = JSON.parse(fs.readFileSync(path.join(h.topicDir, 'data', 'qa', 'qa-custom-bare-nl.json'), 'utf8'));
+  assert.equal(diskBare.raw, jBare.text, 'Disk raw must match repaired single-line JSONL');
+  assert.equal(diskBare.raw.split('\n').length, 2);
+  assert.equal(JSON.parse(diskBare.raw.split('\n')[1]).t, 'view');
+});
+
+test('template.html parseObjects handles multi-line JSON and bare-newline SVG while isolating broken lines', () => {
+  const ctx = loadTemplateParserContext();
+  const textObj = { t: 'text', md: '浏览器把请求发给服务器。' };
+  const viewObj = { t: 'view', kind: 'draw', title: '请求流向', alt: '两个框和一条连线', svg: VALID_SVG };
+
+  // 1. Multi-line pretty-printed JSON
+  const pretty = JSON.stringify(textObj, null, 2) + '\n\n' + JSON.stringify(viewObj, null, 2);
+  const prettyObjs = JSON.parse(JSON.stringify(ctx.parseObjects(pretty)));
+  assert.equal(prettyObjs.length, 2);
+  assert.deepEqual(prettyObjs, [textObj, viewObj]);
+  assert.equal(ctx.toBlocks(prettyObjs, '').length, 2);
+
+  // 2. Bare newlines inside SVG string
+  const svgWithBareNl = VALID_SVG.replace('><rect ', '>\n<rect ').replace('</svg>', '\n</svg>');
+  const bareNlPayload =
+    JSON.stringify(textObj) + '\n' +
+    '{"t":"view","kind":"draw","title":"请求流向","alt":"两个框和一条连线","svg":"' +
+    svgWithBareNl.replace(/\\/g, '\\\\').replace(/"/g, '\\"') +
+    '"}';
+  const bareObjs = JSON.parse(JSON.stringify(ctx.parseObjects(bareNlPayload)));
+  assert.equal(bareObjs.length, 2);
+  assert.equal(bareObjs[0].t, 'text');
+  assert.equal(bareObjs[1].t, 'view');
+  assert.ok(bareObjs[1].svg.includes('<svg'));
+
+  // 3. Unrepairable broken single-line JSON (balanced braces) must not swallow subsequent valid objects
+  const brokenBalanced = [
+    JSON.stringify(textObj),
+    '{"t":"text","md": NOT_VALID_JSON }',
+    JSON.stringify(viewObj),
+  ].join('\n');
+  const balancedObjs = JSON.parse(JSON.stringify(ctx.parseObjects(brokenBalanced)));
+  assert.equal(balancedObjs.length, 2);
+  assert.deepEqual(balancedObjs, [textObj, viewObj]);
+
+  // 4. Unrepairable broken single-line JSON (unclosed quote) must not swallow subsequent single-line or multi-line objects
+  const brokenUnclosed = [
+    JSON.stringify(textObj),
+    '{"t":"text","md":"坏掉的一行，引号没有闭合',
+    JSON.stringify(viewObj),
+    JSON.stringify({ t: 'text', md: '收尾说明' }, null, 2),
+  ].join('\n');
+  const unclosedObjs = JSON.parse(JSON.stringify(ctx.parseObjects(brokenUnclosed)));
+  assert.equal(unclosedObjs.length, 3);
+  assert.equal(unclosedObjs[0].t, 'text');
+  assert.equal(unclosedObjs[1].t, 'view');
+  assert.equal(unclosedObjs[2].md, '收尾说明');
+});
+
+test('template.html customSample consumes server normalized response and settle blocks degraded disk overwrites', async (t) => {
+  const stub = `process.stdin.resume();`;
+  const h = await startServerHarness(t, stub);
+
+  const html = fs.readFileSync(path.join(REPO, 'template.html'), 'utf8');
+  const customSampleSrc = extractBraceBlock(html, 'async function customSample(turns, opts)');
+  const settleSrc = extractBraceBlock(html, 'async function settle(p, blocks, interrupted, dropped, meta)');
+
+  const textObj = { t: 'text', md: '浏览器把请求发给服务器。' };
+  const svgWithBareNl = VALID_SVG.replace('><rect ', '>\n<rect ').replace('</svg>', '\n</svg>');
+  const rawBareNl =
+    JSON.stringify(textObj) + '\n' +
+    '{"t":"view","kind":"draw","title":"请求流向","alt":"两个框和一条连线","svg":"' +
+    svgWithBareNl.replace(/\\/g, '\\\\').replace(/"/g, '\\"') +
+    '"}';
+
+  // Run real customSample against live test server's api/submit
+  const sampleCtx = vm.createContext({
+    VLC: {
+      get: () => ({ base: 'http://fake', key: 'k', model: 'm' }),
+      complete: async () => ({ text: rawBareNl }),
+    },
+    call: async (url) => {
+      if (url === 'api/prompt') return { messages: [{ role: 'user', content: 'hi' }], images: 0 };
+      throw new Error('Unexpected call: ' + url);
+    },
+    body: (method, data) => ({
+      method,
+      headers: { Origin: h.base, 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    }),
+    fetch: (url, init) => fetch(`${h.base}/test-topic/${url}`, init),
+    fail: (code, extra) => Object.assign(new Error(code), { code }, extra),
+    ERR: { upstream_error: 'err' },
+    now: () => '2026-01-01T00:02:00Z',
+    localStorage: { setItem() {} },
+    Object,
+    Array,
+    Number,
+  });
+  vm.runInContext(customSampleSrc, sampleCtx);
+
+  const sampleRes = await sampleCtx.customSample([{ role: 'user', content: 'hi' }], {
+    qa: { id: 'qa-e2e-custom', q: '问', at: '2026-01-01T00:02:00Z' },
+  });
+  assert.equal(sampleRes.repaired, true);
+  assert.equal(sampleRes.serverSaved, true);
+  assert.equal(sampleRes.objects, 2);
+  assert.equal(sampleRes.text.split('\n').length, 2, 'customSample must return normalized single-line JSONL');
+  assert.notEqual(sampleRes.text, rawBareNl, 'customSample must not return raw unrepaired out.text');
+  assert.ok(Array.isArray(sampleRes.blocks) && sampleRes.blocks.length === 2);
+
+  // Verify settle() saves when full authoritative blocks are present, and blocks saveQA when degraded
+  const saveCalls = [];
+  const settleCtx = vm.createContext({
+    clearPendingPreview() {},
+    cancelAnimationFrame() {},
+    S: { pends: new Map(), stepAt: {}, qas: [], draft: null },
+    newId: () => 'gen-id',
+    now: () => '2026-01-01T00:02:00Z',
+    pickInvite: () => null,
+    invalidateQAIndex() {},
+    settlePendingInPlace: () => false,
+    renderStream() {},
+    window: {},
+    saveQA: async (qa) => { saveCalls.push(qa); return true; },
+    autoTitle() {},
+    Object,
+    Number,
+  });
+  vm.runInContext(settleSrc, settleCtx);
+
+  // Degraded case 1: parsedCount (1) < serverObjects (2) -> must NOT call saveQA
+  await settleCtx.settle(
+    { qid: 'qa-e2e-custom', at: '2026-01-01T00:02:00Z', q: '问', t: '' },
+    [{ t: 'text', md: '仅剩文字' }],
+    false,
+    0,
+    { serverSaved: true, serverObjects: 2, parsedCount: 1 }
+  );
+  assert.equal(saveCalls.length, 0, 'settle must skip saveQA when parsedCount < serverObjects');
+
+  // Degraded case 2: parsedCount === 0 (raw-text fallback block) -> must NOT call saveQA
+  await settleCtx.settle(
+    { qid: 'qa-e2e-custom', at: '2026-01-01T00:02:00Z', q: '问', t: '' },
+    [{ t: 'text', md: rawBareNl }],
+    false,
+    0,
+    { serverSaved: true, serverObjects: 2, parsedCount: 0 }
+  );
+  assert.equal(saveCalls.length, 0, 'settle must skip saveQA when parsedCount === 0');
+
+  // Disk file written by api/submit must remain untouched with normalized single-line JSONL
+  const diskAfterDegraded = JSON.parse(fs.readFileSync(path.join(h.topicDir, 'data', 'qa', 'qa-e2e-custom.json'), 'utf8'));
+  assert.equal(diskAfterDegraded.raw, sampleRes.text);
+  assert.equal(diskAfterDegraded.blocks, undefined);
+
+  // Healthy case: full authoritative blocks (parsedCount === 2 === serverObjects) -> saveQA proceeds
+  await settleCtx.settle(
+    { qid: 'qa-e2e-custom', at: '2026-01-01T00:02:00Z', q: '问', t: '' },
+    sampleRes.blocks,
+    false,
+    0,
+    { serverSaved: true, serverObjects: sampleRes.objects, parsedCount: sampleRes.blocks.length }
+  );
+  assert.equal(saveCalls.length, 1, 'settle should call saveQA when all server objects are preserved');
+  assert.equal(saveCalls[0].blocks.length, 2);
 });
 
 test('ask triggers repair and records telemetry when initial output is a flat 4-card pure-text SVG', async (t) => {

@@ -271,7 +271,14 @@ test('SVG KaTeX formulas track dynamic prefers-color-scheme changes and maintain
         assert.equal(snap.gOk.katexColor, snap.refOk, `${label}: ancestor <g style="fill:var(--ok)"> formula matches --ok`);
         assert.equal(snap.current.katexColor, snap.refAccent, `${label}: fill="currentColor" formula matches --accent`);
         assert.equal(snap.ruleAccent.katexColor, snap.refAccent, `${label}: CSS class rule fill:var(--accent) formula matches --accent`);
-        assert.equal(snap.staticColor.katexColor, 'rgb(179, 38, 30)', `${label}: explicit static color stays #b3261e`);
+        if (label === 'dark') {
+          const staticRgb = parseRgb(snap.staticColor.katexColor);
+          assert.ok(staticRgb[0] > staticRgb[1] + 60 && staticRgb[0] > staticRgb[2] + 60, `${label}: static #b3261e formula stays red, only lighter, got ${snap.staticColor.katexColor}`);
+          const staticCr = contrastRatio(staticRgb, bgRgb);
+          assert.ok(staticCr >= 4.5, `${label}.staticColor: guarded contrast ratio ${staticCr.toFixed(2)}:1 should be >= 4.5:1`);
+        } else {
+          assert.equal(snap.staticColor.katexColor, 'rgb(179, 38, 30)', `${label}: explicit static color stays #b3261e`);
+        }
 
         for (const key of ['inherit', 'varInk', 'varAccent', 'gOk', 'current', 'ruleAccent']) {
           const fgRgb = parseRgb(snap[key].katexColor);
