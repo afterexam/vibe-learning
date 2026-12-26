@@ -207,7 +207,8 @@ async function handle(req, res) {
       res.writeHead(302, { Location: '/' + slug + '/' + url.search });
       return res.end();
     }
-    // 上次停的那一页跟着页面一起给，打开就直接画那一页，不先闪一下开头页
+    // 上次停的那一页与首屏 QA 快照跟着页面一起给，打开就直接画，不先闪一下开头页也不多等 api/col
+    const initDataPromise = loadColSnapshot(path.join(dir, 'data', 'qa')).then(getInlineHydrateData);
     return html(res, await renderTopicAsync(dir, async (t) => {
       if (!t) return null;
       const [o, at] = await Promise.all([
@@ -215,7 +216,7 @@ async function handle(req, res) {
         readJsonAsync(path.join(dir, 'last.json')),
       ]);
       return o && at && typeof at.t === 'string' ? Object.assign({}, o, { lastPage: at.t }) : o;
-    }));
+    }, initDataPromise));
   }
   // 课程项目：截图在项目的 media/ 里；视频是 topic.json 里 course.video 写的那一个文件，字幕走同目录或显式配置的 .vtt
   if (req.method === 'GET' && parts[1] === 'media' && parts.length === 3) return sendMedia(req, res, dir, parts[2]);
@@ -290,7 +291,7 @@ async function handle(req, res) {
     case 'GET col': {
       const col = p.get('col');
       if (!COLS.includes(col)) return json(res, 400, { error: 'col' });
-      return json(res, 200, { docs: await listColAsync(data, col, p.get('orderBy')) });
+      return sendCol(req, res, data, col, p.get('orderBy'));
     }
     case 'POST add': {
       const col = p.get('col');
@@ -2031,7 +2032,7 @@ async function readQaThreadMetaAsync(slug, qaId) {
     return { exists: cached.exists, thread: cached.thread, stat: st };
   }
   const colKey = path.resolve(ROOT, slug, 'data', 'qa');
-  const colEntry = COL_CACHE.get(colKey)?.get(qaId + '.json');
+  const colEntry = COL_CACHE.get(colKey)?.entries?.get(qaId + '.json');
   if (colEntry && colEntry.mtimeMs === st.mtimeMs && colEntry.size === st.size) {
     const exists = !!colEntry.data;
     const thread = colEntry.data && typeof colEntry.data.thread === 'string' ? colEntry.data.thread : '';
@@ -2371,22 +2372,84 @@ function writeJsonAsync(f, v) {
   });
 }
 
-// 按集合目录缓存已解析文档（mtimeMs + size 文件指纹），合并并发扫描，代际号防旧快照回填
+// 按集合目录缓存完整快照（已解析文档、mtimeMs 映射、目录 mtimeMs、按 orderBy 预序列化响应体及 ETag），
+// 合并并发扫描，代际号防旧快照回填；目录 watcher + 短 TTL 兼顾 0 次重扫与外部写入及时同步
 const COL_CACHE_MAX_DIRS = 32;
-const COL_CACHE = new Map(); // resolved colDir -> Map<filename, { mtimeMs, size, id, data }>
-const COL_INFLIGHT = new Map(); // resolved colDir -> Promise<{ docs, gen }>
+const COL_TTL_MS = (() => {
+  const raw = process.env.VIBE_LEARNING_COL_TTL_MS;
+  if (raw == null || raw === '') return 2000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 2000;
+})();
+const INLINE_HYDRATE_MAX_BYTES = (() => {
+  const raw = process.env.VIBE_LEARNING_INLINE_MAX_BYTES;
+  if (raw == null || raw === '') return 2 * 1024 * 1024;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 2 * 1024 * 1024;
+})();
+const COL_CACHE = new Map(); // resolved colDir -> snapshot object
+const COL_INFLIGHT = new Map(); // resolved colDir -> Promise<snapshot>
 const COL_GEN = new Map(); // resolved colDir -> number
+const COL_WATCHERS = new Map(); // resolved colDir -> FSWatcher
 
-function invalidateColCache(colDir, fileName) {
+function closeColWatcher(key) {
+  const w = COL_WATCHERS.get(key);
+  if (!w) return;
+  COL_WATCHERS.delete(key);
+  closeWatcher(w);
+}
+
+function attachColWatcher(key) {
+  if (COL_WATCHERS.has(key)) return true;
+  if (HOME_WATCH_OFF) return false;
+  try {
+    const w = fs.watch(key, { persistent: false }, (_ev, fn) => {
+      if (!fn) {
+        invalidateColCache(key, undefined, { keepEntries: true });
+      } else if (String(fn).endsWith('.json')) {
+        invalidateColCache(key, String(fn));
+      }
+    });
+    w.on('error', () => {
+      if (COL_WATCHERS.get(key) === w) COL_WATCHERS.delete(key);
+      closeWatcher(w);
+      const snap = COL_CACHE.get(key);
+      if (snap) {
+        snap.dirty = true;
+        snap.serialized.clear();
+        snap.inlineCache = undefined;
+      }
+    });
+    w.on('close', () => {
+      if (COL_WATCHERS.get(key) === w) COL_WATCHERS.delete(key);
+    });
+    COL_WATCHERS.set(key, w);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function invalidateColCache(colDir, fileName, { keepEntries = false } = {}) {
   if (!colDir) return;
   const key = path.resolve(colDir);
   if (COL_CACHE.has(key) || COL_INFLIGHT.has(key)) {
     COL_GEN.set(key, (COL_GEN.get(key) || 0) + 1);
   }
+  const snap = COL_CACHE.get(key);
+  if (!snap) return;
   if (fileName) {
-    COL_CACHE.get(key)?.delete(fileName);
+    snap.entries?.delete(fileName);
+    snap.dirty = true;
+    snap.serialized.clear();
+    snap.inlineCache = undefined;
+  } else if (keepEntries) {
+    snap.dirty = true;
+    snap.serialized.clear();
+    snap.inlineCache = undefined;
   } else {
     COL_CACHE.delete(key);
+    closeColWatcher(key);
   }
 }
 
@@ -2396,11 +2459,17 @@ function invalidateTopicColCaches(dir) {
 }
 
 async function scanColDirAsync(colDir, prevEntries) {
+  let dirSt;
+  try {
+    dirSt = await fsp.stat(colDir);
+  } catch {
+    return { exists: false, dirMtimeMs: null, entries: new Map(), docs: [] };
+  }
   let names;
   try {
     names = await fsp.readdir(colDir);
   } catch {
-    return { exists: false, entries: null, docs: [] };
+    return { exists: false, dirMtimeMs: null, entries: new Map(), docs: [] };
   }
   const jsonNames = names.filter((n) => n.endsWith('.json'));
   const items = await homeMapLimit(jsonNames, REV_STAT_CONCURRENCY, async (n) => {
@@ -2436,24 +2505,71 @@ async function scanColDirAsync(colDir, prevEntries) {
       docs.push({ id: item.entry.id, data: item.entry.data });
     }
   }
-  return { exists: true, entries: nextEntries, docs };
+  return { exists: true, dirMtimeMs: dirSt.mtimeMs, entries: nextEntries, docs };
+}
+
+async function isColSnapshotFreshAsync(key, cached, wantGen) {
+  if (
+    !cached ||
+    cached.dirty ||
+    cached.gen !== wantGen ||
+    cached.dirMtimeMs === null ||
+    !COL_WATCHERS.has(key) ||
+    COL_TTL_MS <= 0 ||
+    (Date.now() - cached.scannedAt) >= COL_TTL_MS
+  ) {
+    return false;
+  }
+  let st;
+  try {
+    st = await fsp.stat(key);
+  } catch {
+    return false;
+  }
+  // 让出到 check 阶段，确保在 stat 前已入队的 inotify/FSEvents 回调先完成失效
+  await new Promise((r) => setImmediate(r));
+  return (
+    st.mtimeMs === cached.dirMtimeMs &&
+    !cached.dirty &&
+    (COL_GEN.get(key) || 0) === wantGen &&
+    COL_CACHE.get(key) === cached
+  );
 }
 
 async function loadColSnapshot(colDir) {
   const key = path.resolve(colDir);
   const wantGen = COL_GEN.get(key) || 0;
+  const cached = COL_CACHE.get(key);
+  if (await isColSnapshotFreshAsync(key, cached, wantGen)) {
+    COL_CACHE.delete(key);
+    COL_CACHE.set(key, cached);
+    return cached;
+  }
   const startScan = () => {
     const startGen = COL_GEN.get(key) || 0;
-    const prevEntries = COL_CACHE.get(key);
+    const prevEntries = COL_CACHE.get(key)?.entries;
     const p = scanColDirAsync(key, prevEntries)
-      .then(({ exists, entries, docs }) => {
+      .then(({ exists, dirMtimeMs, entries, docs }) => {
+        const snap = {
+          exists,
+          dirMtimeMs,
+          entries,
+          docs,
+          gen: startGen,
+          scannedAt: Date.now(),
+          dirty: false,
+          serialized: new Map(),
+          inlineCache: undefined,
+        };
         if ((COL_GEN.get(key) || 0) === startGen) {
           if (exists) {
             COL_CACHE.delete(key);
-            COL_CACHE.set(key, entries);
+            COL_CACHE.set(key, snap);
+            attachColWatcher(key);
             while (COL_CACHE.size > COL_CACHE_MAX_DIRS) {
               const oldestKey = COL_CACHE.keys().next().value;
               COL_CACHE.delete(oldestKey);
+              closeColWatcher(oldestKey);
             }
             if (COL_GEN.size > COL_CACHE_MAX_DIRS * 4) {
               for (const k of COL_GEN.keys()) {
@@ -2462,9 +2578,10 @@ async function loadColSnapshot(colDir) {
             }
           } else {
             COL_CACHE.delete(key);
+            closeColWatcher(key);
           }
         }
-        return { docs, gen: startGen };
+        return snap;
       })
       .finally(() => {
         if (COL_INFLIGHT.get(key) === p) COL_INFLIGHT.delete(key);
@@ -2476,11 +2593,49 @@ async function loadColSnapshot(colDir) {
   if (res.gen < wantGen) {
     res = await (COL_INFLIGHT.get(key) || startScan());
   }
-  return res.docs;
+  return res;
+}
+
+function getColSerialized(snap, orderBy) {
+  const orderKey = orderBy || '';
+  const hit = snap.serialized.get(orderKey);
+  if (hit) return hit;
+  const docs = snap.docs.map((d) => ({ id: d.id, data: d.data }));
+  if (orderKey) docs.sort((a, b) => String(a.data[orderKey] ?? '').localeCompare(String(b.data[orderKey] ?? '')));
+  const body = JSON.stringify({ docs });
+  const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
+  const out = { body, etag };
+  snap.serialized.set(orderKey, out);
+  return out;
+}
+
+async function sendCol(req, res, data, col, orderBy) {
+  const snap = await loadColSnapshot(path.join(data, col));
+  return sendJsonSnapshot(req, res, getColSerialized(snap, orderBy), 'no-cache');
+}
+
+function getInlineHydrateData(snap) {
+  if (!snap) return null;
+  if (snap.inlineCache !== undefined) return snap.inlineCache;
+  const qa = [];
+  const revs = {};
+  for (const entry of snap.entries.values()) {
+    if (entry.data && typeof entry.data === 'object' && entry.data.id === entry.id) {
+      qa.push(entry.data);
+      revs['qa/' + entry.id] = entry.mtimeMs;
+    }
+  }
+  qa.sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')));
+  const payload = { qa, revs };
+  const bytes = Buffer.byteLength(embed(payload), 'utf8');
+  const result = bytes <= INLINE_HYDRATE_MAX_BYTES ? payload : null;
+  snap.inlineCache = result;
+  return result;
 }
 
 async function listColAsync(data, col, orderBy) {
-  const docs = (await loadColSnapshot(path.join(data, col))).map((d) => ({ id: d.id, data: d.data }));
+  const snap = await loadColSnapshot(path.join(data, col));
+  const docs = snap.docs.map((d) => ({ id: d.id, data: d.data }));
   if (orderBy) docs.sort((a, b) => String(a.data[orderBy] ?? '').localeCompare(String(b.data[orderBy] ?? '')));
   return docs;
 }
@@ -2862,14 +3017,32 @@ async function scanColDocsAsync(dir) {
   const docs = {};
   for (const col of COLS) {
     const colDir = path.join(dir, 'data', col);
+    const key = path.resolve(colDir);
+    const cached = COL_CACHE.get(key);
+    const wantGen = COL_GEN.get(key) || 0;
+    if (await isColSnapshotFreshAsync(key, cached, wantGen)) {
+      for (const [fn, entry] of cached.entries) {
+        docs[col + '/' + fn.slice(0, -5)] = entry.mtimeMs;
+      }
+      continue;
+    }
     let names = [];
     try { names = await fsp.readdir(colDir); } catch { continue; }
     const jsonNames = names.filter((n) => n.endsWith('.json'));
     const mtimes = await homeMapLimit(jsonNames, REV_STAT_CONCURRENCY, async (n) => {
       try { return (await fsp.stat(path.join(colDir, n))).mtimeMs; } catch { return 0; }
     });
+    let colDiff = !!(cached && !cached.dirty && cached.entries && cached.entries.size !== jsonNames.length);
     for (let i = 0; i < jsonNames.length; i++) {
-      docs[col + '/' + jsonNames[i].slice(0, -5)] = mtimes[i];
+      const fn = jsonNames[i];
+      docs[col + '/' + fn.slice(0, -5)] = mtimes[i];
+      if (!colDiff && cached && !cached.dirty && cached.entries) {
+        const prev = cached.entries.get(fn);
+        if (!prev || prev.mtimeMs !== mtimes[i]) colDiff = true;
+      }
+    }
+    if (colDiff) {
+      invalidateColCache(colDir, undefined, { keepEntries: true });
     }
   }
   return docs;

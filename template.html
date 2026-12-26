@@ -701,12 +701,20 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 <script type="application/json" id="topic-data">__TOPIC_JSON__</script>
 <script type="application/json" id="spec-data">__SPEC_JSON__</script>
 <script type="application/json" id="svg-policy-data">__SVG_POLICY_JSON__</script>
+<script type="application/json" id="init-data">__INIT_DATA_JSON__</script>
 <script>
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
   // 项目本身。刚开的项目，后台起好标题和底稿后会换成新的（见 topicChanged）
   let TOPIC = JSON.parse($('topic-data').textContent);
+  // 服务端首屏内联的初始问答快照（与测试注入的 window.__VL_DATA 分离，避免生产环境误触发测试开关）
+  let INIT_DATA = null;
+  try {
+    const el = $('init-data');
+    if (el && el.textContent) INIT_DATA = JSON.parse(el.textContent);
+  } catch { INIT_DATA = null; }
+  const HYDRATE_DATA = window.__VL_DATA || INIT_DATA;
   // 这次提问用的模式：打开话题时用话题存的模式（老话题默认深度思考）；在提问框上切了就记下来
   // 自定义 API（custom）：这个浏览器里存了配置才能选，回答由页面自己直连（见 vendor/vl-custom-api.js）
   const VLC = window.VLCustom || null;
@@ -5420,9 +5428,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   S.trail = trailOf(here());
   if (here().y != null) scrollMemo[S.page] = here().y;
   renderComposer();
-  if (window.__VL_DATA) {
-    S.qas = arr(window.__VL_DATA.qa).slice().sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  if (HYDRATE_DATA && Array.isArray(HYDRATE_DATA.qa)) {
+    S.qas = arr(HYDRATE_DATA.qa).slice().sort((a, b) => String(a.at).localeCompare(String(b.at)));
     invalidateQAIndex();
+  }
+  if (window.__VL_DATA) {
     window.__VL_TEST = {
       setLive(L) { S.lives = L ? [L] : []; S.liveAt = Date.now(); liveChanged(); },
       scan,
@@ -5547,12 +5557,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (s.order) list.sort((a, b) => String((a.data && a.data[s.order]) ?? '').localeCompare(String((b.data && b.data[s.order]) ?? '')));
       s.cb({ docs: list.map((d) => ({ id: d.id, data: () => d.data })), changes });
     };
+    const hydrateData = () => window.__VL_DATA || (typeof INIT_DATA !== 'undefined' ? INIT_DATA : null);
     const canHydrate = (s, target) => {
-      if (!window.__VL_DATA || !Array.isArray(window.__VL_DATA[s.key]) || !window.__VL_DATA.revs) return false;
+      const hd = hydrateData();
+      if (!hd || !Array.isArray(hd[s.key]) || !hd.revs) return false;
       const pre = s.key + '/';
       const tKeys = Object.keys(target);
-      const dRevs = window.__VL_DATA.revs;
-      if (tKeys.length !== window.__VL_DATA[s.key].length) return false;
+      const dRevs = hd.revs;
+      if (tKeys.length !== hd[s.key].length) return false;
       return tKeys.every((k) => k.startsWith(pre) && dRevs[k] === target[k]);
     };
     async function fire(s) {
@@ -5564,8 +5576,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       try {
         if (!s.loaded) {
           if (canHydrate(s, target)) {
+            const hd = hydrateData();
             s.cache.clear();
-            for (const d of window.__VL_DATA[s.key]) if (d && d.id) s.cache.set(pre + d.id, { id: d.id, data: d, rev: target[pre + d.id] });
+            for (const d of hd[s.key]) if (d && d.id) s.cache.set(pre + d.id, { id: d.id, data: d, rev: target[pre + d.id] });
             s.loaded = true;
             if (n === s.seq) emitSnap(s, { full: true, changed: [], deleted: [] });
             return;
