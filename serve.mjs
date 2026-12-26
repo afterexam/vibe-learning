@@ -2611,18 +2611,7 @@ function getColSerialized(snap, orderBy) {
 
 async function sendCol(req, res, data, col, orderBy) {
   const snap = await loadColSnapshot(path.join(data, col));
-  const { body, etag } = getColSerialized(snap, orderBy);
-  if (etagMatches(req.headers['if-none-match'], etag)) {
-    res.writeHead(304, { ETag: etag, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
-    return res.end();
-  }
-  res.writeHead(200, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-cache',
-    ETag: etag,
-    'X-Content-Type-Options': 'nosniff',
-  });
-  return res.end(body);
+  return sendJsonSnapshot(req, res, getColSerialized(snap, orderBy), 'no-cache');
 }
 
 function getInlineHydrateData(snap) {
