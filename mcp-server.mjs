@@ -38,7 +38,7 @@ const log = (...a) => {
 
 // ---------- 学习页服务 ----------
 // 和 serve.mjs 里的 CODE 一样：服务自己的代码最后改动的时间。插件更新后，旧版服务要换掉
-const CODE = String(Math.max(...['serve.mjs', 'render.mjs'].map((f) => fs.statSync(path.join(HERE, f)).mtimeMs)));
+const CODE = String(Math.max(...['serve.mjs', 'render.mjs', 'access.mjs', 'permissions.mjs'].map((f) => fs.statSync(path.join(HERE, f)).mtimeMs)));
 async function serverInfo() {
   try {
     const r = await fetch(BASE + '/__vl', { signal: AbortSignal.timeout(800) });

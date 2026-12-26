@@ -117,8 +117,18 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 
 - 是 Stitch 的应用账号开的（认账号编号，不认标题和分支名），分支在本仓库，要合进 `main`，不是草稿。
 - `test` 和 `eval` 都通过，别的检查也没有失败或没跑完的，和 `main` 没有冲突。`eval` 分数低也算通过，它只拦跑不起来的情况。
-- 没碰工作流、依赖、安装脚本、第三方库、给 AI 的说明，也没碰 `serve.mjs`、`mcp-server.mjs`（登录、文件权限都在里面）。完整名单在工作流的 `SENSITIVE` 里。
+- 没碰下面三类文件。完整名单在工作流的 `SENSITIVE` 里：
+  - 管合并的规则：`.github/` 等 `.git*`、`AGENTS.md` 这类给 AI 的说明。
+  - 外来的东西：依赖、第三方库、安装脚本、`scripts/`。
+  - 登录和权限：`access.mjs`、`permissions.mjs`，和守着它们的测试。
 - 没有 `hold` 标签。
+
+别的服务端代码（`serve.mjs`、`mcp-server.mjs` 等）测试绿了就合，没有人先看。登录和权限不会跟着放开：
+
+- 开端口、验登录都在 `access.mjs`，请求过了那里才到 `serve.mjs`；起 AI、给工具、给目录都在 `permissions.mjs`。
+- `test/access-guard.test.mjs` 把服务真的开起来，逐个试 `serve.mjs` 里的每个接口，没登录的、别的网站来的都要被挡住；还查别的文件有没有自己开端口、起程序、多给 AI 工具。改服务端时绕过了上面两个文件，`test` 会红。
+
+测试全绿、合了以后却出问题，就是少了测试：修的时候补一个能抓住它的，先确认它在有问题的版本上会红。
 
 合之前还要在**最新的 `main`** 上再测一遍：把「现在的 `main` + 这个 PR」合到临时分支 `auto-merge-test`，在上面跑 `ci`，过了才合，用完就删。PR 自己的 `test` 可能是在旧的 `main` 上跑的，两个 PR 各自都绿，合到一起也会红（#87 和 #90 就是这样）。每个 PR 因此多等一轮 `ci`，约 6 分钟；分支里已经带着最新 `main` 的 PR 不用再测。没过的不合，会在 PR 上留言，等 `main` 或 PR 有新提交再测；想原样重测，删掉那条留言。
 

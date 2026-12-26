@@ -43,9 +43,34 @@
 
   const LATEX_BFNRT_RE = new RegExp('^(?:' + LATEX_BFNRT_COMMANDS.join('|') + ')(?![a-zA-Z])');
 
+  // 这几个去掉 n 就是普通英文词：JSON 里的 \n 后面跟着 exists、less、mid、parallel、sim 时，多半真是换行（SQL、配置、代码块里常见），
+  // 只有写在公式里才当 LaTeX 命令
+  const NEWLINE_WORD_RE = /^(?:nexists|nless|nmid|nparallel|nsim)(?![a-zA-Z])/;
+
   // 必须在 KaTeX displayMode: true 下渲染的环境
   const DISPLAY_ENV_RE = /\\begin\{(?:align\*?|alignat\*?|equation\*?|gather\*?|CD)\}/;
   const BARE_DISPLAY_ENV_RE = /^\\begin\{(align\*?|alignat\*?|equation\*?|gather\*?|CD)\}/;
+
+  // JSON 源文本里 pos 处（在 start 开头的那个字符串里）是不是公式：tex / sym 字段整段都是；别的字段看是不是夹在一对 $ 中间
+  function inMathSource(src, start, pos) {
+    if (/"(?:tex|sym)"\s*:\s*"$/.test(src.slice(Math.max(0, start - 40), start))) return true;
+    let open = -1; // 还没配上对的那个 $ 后面的位置
+    let wide = false; // 是 $$
+    for (let k = start; k < pos; k++) {
+      if (src[k] === '\\') { k++; continue; }
+      if (src[k] !== '$') continue;
+      const two = src[k + 1] === '$';
+      if (open < 0) { open = two ? k + 2 : k + 1; wide = two; if (two) k++; } else { open = -1; if (wide && two) k++; }
+    }
+    if (open < 0) return false;
+    // 价格、shell 变量里单个的 $ 不算：$…$ 里不会有中文和换行
+    if (!wide && /[\u3400-\u9fff\uff00-\uffef]|\\n(?![a-zA-Z])/.test(src.slice(open, pos))) return false;
+    for (let k = pos + 1; k < src.length && src[k] !== '"'; k++) {
+      if (src[k] === '$') return true;
+      if (src[k] === '\\' && src[k + 1] !== 'n') k++;
+    }
+    return false;
+  }
 
   // 模型常把 LaTeX 在 JSON 字符串里只写一个反斜杠：
   // - \alpha、\longrightarrow 等非法 JSON 转义会令 JSON.parse 失败；
@@ -56,10 +81,11 @@
     if (src.indexOf('\\') < 0) return src;
     let o = '';
     let inStr = false;
+    let start = 0; // 现在这个字符串从哪开始
     for (let i = 0; i < src.length; i++) {
       const c = src[i];
       if (!inStr) {
-        if (c === '"') inStr = true;
+        if (c === '"') { inStr = true; start = i + 1; }
         o += c;
         continue;
       }
@@ -82,7 +108,8 @@
         o += c;
         continue;
       }
-      if (n && 'bfnrt'.includes(n) && !LATEX_BFNRT_RE.test(src.slice(i + 1))) {
+      const rest = src.slice(i + 1, i + 40);
+      if (n && 'bfnrt'.includes(n) && (!LATEX_BFNRT_RE.test(rest) || (NEWLINE_WORD_RE.test(rest) && !inMathSource(src, start, i)))) {
         o += c;
         continue;
       }

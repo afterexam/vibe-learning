@@ -63,7 +63,9 @@ jobs:
               /^scripts\//, /^install\.(sh|ps1)$/, /^setup\.mjs$/, /^mac\//,
               /^(plugin|mcp_config)\.json$/, /^(AGENTS|CLAUDE|SKILL)\.md$/,
               /^vendor\/(?!vl-)/, // 第三方库；vl- 开头的是自己写的
-              /^(serve|mcp-server)\.mjs$/, // 登录、文件权限、AI 能用哪些工具
+              // 登录、AI 能用哪些工具、能动哪些文件。serve.mjs 等别的服务端代码不拦：绕不过这两个文件，下面几个测试守着
+              /^(access|permissions)\.mjs$/,
+              /^test\/(access-guard|login-async-scrypt|logout-csrf|source-dirs|files-realpath)\.test\.mjs$/,
             ];
             const OK = new Set(['success', 'skipped', 'neutral']);
             const dry = process.env.DRY_RUN === 'true';
