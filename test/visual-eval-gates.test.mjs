@@ -1188,3 +1188,96 @@ setTimeout(() => {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('MEASURE_DARK_CONTRAST headless Chrome CDP: catches dark-mode white SVG root background and large white canvas rect', { skip: !CHROME }, async (t) => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-dark-canvas-'));
+  const profDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-dark-canvas-prof-'));
+  const port = await new Promise((res, rej) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => { const { port: p } = s.address(); s.close(() => res(p)); });
+    s.on('error', rej);
+  });
+  const html = `<!doctype html>
+<html data-theme="dark">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --paper: #0F141A; --sheet: #161C24; --ink: #E3E8EE; }
+  body { margin: 0; background: var(--paper); color: var(--ink); }
+  #main { width: 720px; background: var(--sheet); padding: 16px; }
+</style>
+</head>
+<body>
+  <div id="main">
+    <svg viewBox="0 0 600 180" width="600" height="180" style="background:white">
+      <rect x="40" y="40" width="220" height="80" fill="#161C24"/>
+      <text x="150" y="86" text-anchor="middle" font-size="16" fill="#E3E8EE">根白底</text>
+    </svg>
+    <svg viewBox="0 0 600 180" width="600" height="180">
+      <rect width="100%" height="100%" fill="#ffffff"/>
+      <rect x="40" y="40" width="220" height="80" fill="#161C24"/>
+      <text x="150" y="86" text-anchor="middle" font-size="16" fill="#E3E8EE">全画布白底</text>
+    </svg>
+    <svg viewBox="0 0 600 180" width="600" height="180">
+      <rect x="40" y="40" width="220" height="80" fill="#161C24"/>
+      <text x="150" y="86" text-anchor="middle" font-size="16" fill="#E3E8EE">合规暗底</text>
+    </svg>
+  </div>
+</body>
+</html>`;
+  const file = path.join(tmpRoot, 'dark-canvas.html');
+  fs.writeFileSync(file, html);
+
+  const chrome = spawn(CHROME, [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${profDir}`,
+    '--window-size=1280,820',
+    'about:blank',
+  ], { stdio: 'ignore' });
+  let ws = null;
+  t.after(async () => {
+    try { ws?.close(); } catch { /* ignore */ }
+    if (chrome.exitCode === null && chrome.signalCode === null) {
+      try { chrome.kill('SIGTERM'); } catch { /* ignore */ }
+      await new Promise((r) => { const tm = setTimeout(() => { try { chrome.kill('SIGKILL'); } catch { /* ignore */ } r(); }, 2000); chrome.once('exit', () => { clearTimeout(tm); r(); }); });
+    }
+    try { fs.rmSync(profDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch { /* ignore */ }
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 }); } catch { /* ignore */ }
+  });
+
+  const httpBase = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 60; i++) {
+    try { if ((await fetch(`${httpBase}/json/version`)).ok) break; } catch { /* retry */ }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const target = await (await fetch(`${httpBase}/json/new?about:blank`, { method: 'PUT' })).json();
+  ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((r, j) => { ws.addEventListener('open', r, { once: true }); ws.addEventListener('error', j, { once: true }); });
+  let seq = 0;
+  const pend = new Map();
+  ws.addEventListener('message', (ev) => {
+    const o = JSON.parse(ev.data);
+    if (o.id && pend.has(o.id)) { pend.get(o.id)(o.result); pend.delete(o.id); }
+  });
+  const send = (method, params = {}) => new Promise((r) => { const id = ++seq; pend.set(id, r); ws.send(JSON.stringify({ id, method, params })); });
+  const evalJs = async (expression) => (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }))?.result?.value;
+
+  await send('Page.enable');
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+  await send('Page.navigate', { url: pathToFileURL(file).href });
+  for (let i = 0; i < 40; i++) {
+    if (await evalJs(`document.querySelectorAll('#main svg').length === 3`)) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  await new Promise((r) => setTimeout(r, 150));
+
+  const res = JSON.parse(await evalJs(MEASURE_DARK_CONTRAST));
+  assert.equal(res.isDark, true);
+  assert.equal(res.violations, 2);
+  assert.ok(res.issues.some((x) => x.kind === 'svg-root-bg'), JSON.stringify(res.issues));
+  assert.ok(res.issues.some((x) => x.kind === 'svg-canvas-bg'), JSON.stringify(res.issues));
+});
+

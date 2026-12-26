@@ -17,10 +17,12 @@
   const current = () => valid(root.getAttribute('data-theme')) || system();
 
   function label() {
-    const text = current() === 'dark' ? '切换到浅色' : '切换到暗色';
+    const dark = current() === 'dark';
+    const text = dark ? '切换到浅色' : '切换到暗色';
     document.querySelectorAll('[data-theme-toggle]').forEach((b) => {
       b.title = text;
       b.setAttribute('aria-label', text);
+      b.setAttribute('aria-pressed', String(dark));
     });
   }
 
