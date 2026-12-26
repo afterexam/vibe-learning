@@ -220,22 +220,38 @@ export function listModels(root) {
 export async function listTopicSlugsAsync(root) {
   try { return (await fsp.readdir(root)).filter((d) => SLUG.test(d)); } catch { return []; }
 }
+export async function statTopicLightFingerprint(root, slug) {
+  const [topicStat, qaDirStat] = await Promise.all([
+    fsp.stat(path.join(root, slug, 'topic.json')).catch(() => null),
+    fsp.stat(path.join(root, slug, 'data', 'qa')).catch(() => null),
+  ]);
+  if (!topicStat || !topicStat.isFile()) return null;
+  return {
+    topic: { mtimeMs: topicStat.mtimeMs, size: topicStat.size },
+    qaDirMtimeMs: qaDirStat && qaDirStat.isDirectory() ? qaDirStat.mtimeMs : null,
+  };
+}
+export function sameLightFingerprint(a, b) {
+  if (!a || !b) return false;
+  return a.topic.mtimeMs === b.topic.mtimeMs
+    && a.topic.size === b.topic.size
+    && (a.qaDirMtimeMs ?? null) === (b.qaDirMtimeMs ?? null);
+}
 export async function statTopicFingerprint(root, slug, fileConcurrency = 4) {
-  let topicStat;
-  try {
-    topicStat = await fsp.stat(path.join(root, slug, 'topic.json'));
-    if (!topicStat.isFile()) return null;
-  } catch { return null; }
+  const light = await statTopicLightFingerprint(root, slug);
+  if (!light) return null;
   const qaDir = path.join(root, slug, 'data', 'qa');
   let qaNames = [];
-  try { qaNames = (await fsp.readdir(qaDir)).filter((n) => n.endsWith('.json')).sort(); } catch { /* 还没有问答 */ }
+  if (light.qaDirMtimeMs !== null) {
+    try { qaNames = (await fsp.readdir(qaDir)).filter((n) => n.endsWith('.json')).sort(); } catch { /* 还没有问答 */ }
+  }
   const qaStats = (await mapLimit(qaNames, fileConcurrency, async (name) => {
     try {
       const st = await fsp.stat(path.join(qaDir, name));
       return st.isFile() ? { name, mtimeMs: st.mtimeMs, size: st.size } : null;
     } catch { return null; }
   })).filter(Boolean);
-  return { topic: { mtimeMs: topicStat.mtimeMs, size: topicStat.size }, qas: qaStats };
+  return { topic: light.topic, qaDirMtimeMs: light.qaDirMtimeMs, qas: qaStats };
 }
 export function sameFingerprint(a, b) {
   if (!a || !b) return false;
