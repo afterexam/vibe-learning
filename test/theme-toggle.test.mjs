@@ -65,10 +65,12 @@ test('没选过跟系统走，点一下记住，再点回系统那种就恢复�
   assert.equal(p.attrs['data-theme'], undefined);
   assert.equal(p.theme.current(), 'dark');
   assert.equal(p.button.attrs['aria-label'], '切换到浅色');
+  assert.equal(p.button.attrs['aria-pressed'], 'true');
   p.click();
   assert.equal(p.attrs['data-theme'], 'light');
   assert.equal(p.stored['vl-theme'], 'light');
   assert.equal(p.button.attrs['aria-label'], '切换到暗色');
+  assert.equal(p.button.attrs['aria-pressed'], 'false');
   assert.deepEqual(p.events, ['vl-theme-change']);
   assert.equal(loadTheme({ dark: true, stored: { 'vl-theme': 'light' } }).attrs['data-theme'], 'light');
   p.click();

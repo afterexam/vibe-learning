@@ -290,6 +290,8 @@ export const MEASURE_DARK_CONTRAST = `(() => {
     return px >= 24 || (bold && px >= 18.66);
   };
   const root = document.getElementById('main') || document.body;
+  const pickedTheme = document.documentElement.getAttribute('data-theme');
+  const isDark = pickedTheme === 'dark' || (pickedTheme !== 'light' && !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches));
   const issues = [];
   let checked = 0;
   const svgs = root ? [...root.querySelectorAll('svg')] : [];
@@ -298,6 +300,22 @@ export const MEASURE_DARK_CONTRAST = `(() => {
     const svgRect = svg.getBoundingClientRect();
     if (svgRect.width < 40 || svgRect.height < 20) continue;
     const baseBg = resolveContainerBg(svg);
+    if (isDark) {
+      const svgBg = parseCssRgba(getComputedStyle(svg).backgroundColor);
+      if (svgBg && svgBg.a >= 0.5) {
+        const effBg = compositeOver(svgBg, svgBg.a, sheetRgb);
+        if (relLum(effBg) > 0.6) {
+          issues.push({
+            kind: 'svg-root-bg',
+            text: '<svg> 根节点暗色白底背景',
+            fg: fmtRgb(effBg),
+            bg: fmtRgb(sheetRgb),
+            ratio: Number(wcagContrast(effBg, sheetRgb).toFixed(2)),
+            required: 0,
+          });
+        }
+      }
+    }
     const vb = (svg.getAttribute('viewBox') || '').trim().split(/[\\s,]+/).map(Number);
     const fallbackScale = (vb.length === 4 && vb[2] > 0 && vb[3] > 0) ? Math.min(svgRect.width / vb[2], svgRect.height / vb[3]) : 1;
     const svgCTM = svg.getScreenCTM && svg.getScreenCTM();
@@ -324,6 +342,36 @@ export const MEASURE_DARK_CONTRAST = `(() => {
       const rect = sh.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) continue;
       shapes.push({ el: sh, tag: sh.tagName.toLowerCase(), rect, colors, effAlpha });
+    }
+
+    if (isDark) {
+      const svgArea = svgRect.width * svgRect.height;
+      if (svgArea > 0) {
+        for (const sh of shapes) {
+          if (sh.tag !== 'rect') continue;
+          const shArea = sh.rect.width * sh.rect.height;
+          if (shArea / svgArea < 0.25) continue;
+          let maxLum = 0;
+          let worstColor = null;
+          for (const c of sh.colors) {
+            const a = Math.min(1, Math.max(0, c.a * sh.effAlpha));
+            if (a < 0.5) continue;
+            const eff = compositeOver(c, a, baseBg);
+            const l = relLum(eff);
+            if (l > maxLum) { maxLum = l; worstColor = eff; }
+          }
+          if (worstColor && maxLum > 0.6) {
+            issues.push({
+              kind: 'svg-canvas-bg',
+              text: '暗色模式大面积白底矩形（' + Math.min(100, Math.round((shArea / svgArea) * 100)) + '%）',
+              fg: fmtRgb(worstColor),
+              bg: fmtRgb(sheetRgb),
+              ratio: Number(wcagContrast(worstColor, sheetRgb).toFixed(2)),
+              required: 0,
+            });
+          }
+        }
+      }
     }
 
     const sampleBackgrounds = (targetEl, rect) => {
@@ -441,7 +489,7 @@ export const MEASURE_DARK_CONTRAST = `(() => {
     }
   }
   return JSON.stringify({
-    isDark: !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches),
+    isDark,
     checked,
     violations: issues.length,
     issues: issues.slice(0, 20),

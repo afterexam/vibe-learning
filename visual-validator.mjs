@@ -1816,6 +1816,97 @@ function isWcagLargeText(fontSize, isBold) {
   return sz >= 24 || (isBold && sz >= 18.66);
 }
 
+const LIGHT_NAMED_COLORS = Object.freeze({
+  white: [255, 255, 255, 1],
+  snow: [255, 250, 250, 1],
+  ivory: [255, 255, 240, 1],
+  ghostwhite: [248, 248, 255, 1],
+  whitesmoke: [245, 245, 245, 1],
+  floralwhite: [255, 250, 240, 1],
+  aliceblue: [240, 248, 255, 1],
+  mintcream: [245, 255, 250, 1],
+  azure: [240, 255, 255, 1],
+  seashell: [255, 245, 238, 1],
+  oldlace: [253, 245, 230, 1],
+  linen: [250, 240, 230, 1],
+  cornsilk: [255, 248, 220, 1],
+  beige: [245, 245, 220, 1],
+  antiquewhite: [250, 235, 215, 1],
+  lavenderblush: [255, 240, 245, 1],
+  honeydew: [240, 255, 240, 1],
+  lightcyan: [224, 255, 255, 1],
+  lightyellow: [255, 255, 224, 1],
+  papayawhip: [255, 239, 213, 1],
+  lavender: [230, 230, 250, 1],
+  gainsboro: [220, 220, 220, 1],
+  lightgray: [211, 211, 211, 1],
+  lightgrey: [211, 211, 211, 1],
+  silver: [192, 192, 192, 1],
+});
+
+function parseHardcodedColorRgba(raw) {
+  const s = String(raw ?? '').replace(/\s*!important\s*$/i, '').trim().toLowerCase();
+  if (!s) return null;
+  if (Object.prototype.hasOwnProperty.call(LIGHT_NAMED_COLORS, s)) return LIGHT_NAMED_COLORS[s];
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(s);
+  if (hex) {
+    const h = hex[1];
+    if (h.length <= 4) {
+      return [
+        parseInt(h[0] + h[0], 16),
+        parseInt(h[1] + h[1], 16),
+        parseInt(h[2] + h[2], 16),
+        h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1,
+      ];
+    }
+    return [
+      parseInt(h.slice(0, 2), 16),
+      parseInt(h.slice(2, 4), 16),
+      parseInt(h.slice(4, 6), 16),
+      h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1,
+    ];
+  }
+  const rgba = /^rgba?\(\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*[,\s]\s*([+-]?(?:\d+\.?\d*|\.\d+))\s*[,\s]\s*([+-]?(?:\d+\.?\d*|\.\d+))(?:\s*[,/]\s*([+-]?(?:\d+\.?\d*|\.\d+)%?))?\s*\)$/i.exec(s);
+  if (rgba) {
+    const r = Number(rgba[1]);
+    const g = Number(rgba[2]);
+    const b = Number(rgba[3]);
+    let a = 1;
+    if (rgba[4] !== undefined) {
+      a = rgba[4].endsWith('%') ? Number(rgba[4].slice(0, -1)) / 100 : Number(rgba[4]);
+    }
+    if ([r, g, b, a].every(Number.isFinite)) {
+      return [
+        Math.min(255, Math.max(0, r)),
+        Math.min(255, Math.max(0, g)),
+        Math.min(255, Math.max(0, b)),
+        Math.min(1, Math.max(0, a)),
+      ];
+    }
+  }
+  return null;
+}
+
+function parseRootBackgroundDecls(attrs) {
+  const out = [];
+  for (const a of attrs) {
+    if (a.lower !== 'style') continue;
+    for (const decl of String(a.value || '').split(';')) {
+      const colon = decl.indexOf(':');
+      if (colon === -1) continue;
+      const prop = decl.slice(0, colon).trim().toLowerCase();
+      if (prop !== 'background' && prop !== 'background-color') continue;
+      const rawVal = decl.slice(colon + 1).replace(/\s*!important\s*$/i, '').trim();
+      const lowerVal = rawVal.toLowerCase();
+      if (!lowerVal || lowerVal === 'none' || lowerVal === 'transparent' || lowerVal === 'inherit' || lowerVal === 'initial' || lowerVal === 'unset') {
+        continue;
+      }
+      out.push({ prop, value: rawVal });
+    }
+  }
+  return out;
+}
+
 function classifyForbiddenFill(fill) {
   if (!fill) return null;
   if (/^url\s*\(/i.test(fill)) return `渐变或图案引用 ${fill}`;
@@ -2101,6 +2192,7 @@ export function validateSvgMarkup(svg, opts = {}) {
   let paintOrder = 0;
   const rects = [];
   const solidShapes = [];
+  const rootBgDecls = [];
   const textEntries = [];
   let activeText = null;
   let saySeq = 0;
@@ -2156,6 +2248,9 @@ export function validateSvgMarkup(svg, opts = {}) {
         disallowedFound.add(tok.tag);
       }
       const attrs = parseSvgAttributes(tok.attrs);
+      if (tok.lower === 'svg' && stack.length === 0) {
+        rootBgDecls.push(...parseRootBackgroundDecls(attrs));
+      }
       const ownFill = parseFillToken(attrs);
       const effectiveFill = ownFill ?? curFill;
       const ownFillRule = parseFillRule(attrs);
@@ -2686,8 +2781,43 @@ export function validateSvgMarkup(svg, opts = {}) {
 
   // Gate: svg_highlight_contrast
   // 严格语义色令牌白名单与浅色/暗色双主题 WCAG 2.2 SC 1.4.3 对比度校验
-  if (gates.svg_root_and_viewbox && textEntries.length > 0) {
+  if (gates.svg_root_and_viewbox && (textEntries.length > 0 || rootBgDecls.length > 0 || solidShapes.length > 0)) {
     const highlightViolations = [];
+    // 0a. 检查 <svg> 根节点禁止内联 background / background-color（透明除外）
+    for (const bgDecl of rootBgDecls) {
+      metrics.highlightInkMismatches++;
+      highlightViolations.push(
+        `${prefix}画布背景不合规：<svg> 根节点禁止设置 ${bgDecl.prop}: ${bgDecl.value}，暗色模式下会产生刺眼白底或色差；请保持 <svg> 画布透明（移除根元素 background / background-color 样式），让图形自然融入页面语义底色`,
+      );
+    }
+    // 0b. 独立于不透明子卡片切片逻辑，检查全画布及无直属文字的大面积硬编码白底/浅色 <rect>
+    const vbArea = metrics.viewBox ? metrics.viewBox.width * metrics.viewBox.height : 0;
+    if (vbArea > 0) {
+      for (const shape of solidShapes) {
+        if (shape.type !== 'rect' || shape.fillImplicit) continue;
+        const forbidden = classifyForbiddenFill(shape.fill);
+        if (!forbidden) continue;
+        if (shape.fillAlpha < MIN_SOLID_FILL_OPACITY) continue;
+        const det = shape.matrix ? Math.abs(shape.matrix.a * shape.matrix.d - shape.matrix.b * shape.matrix.c) : 1;
+        const effArea = (shape.area || (shape.width * shape.height)) * (Number.isFinite(det) && det > 0 ? det : 1);
+        const areaRatio = effArea / vbArea;
+        if (areaRatio < 0.2) continue;
+        const parsed = parseHardcodedColorRgba(shape.fill);
+        const effAlpha = parsed ? parsed[3] * shape.fillAlpha : shape.fillAlpha;
+        if (effAlpha < MIN_SOLID_FILL_OPACITY) continue;
+        const lum = parsed ? relativeLuminanceSrgb(parsed) : null;
+        const isLargeWhiteRect = lum !== null && lum >= 0.75 && areaRatio >= 0.2;
+        const isCanvasLightRect = lum !== null && lum >= 0.65 && areaRatio >= 0.5;
+        const isCanvasForbiddenRect = lum === null && areaRatio >= 0.6;
+        if (isLargeWhiteRect || isCanvasLightRect || isCanvasForbiddenRect) {
+          metrics.highlightInkMismatches++;
+          const pct = Math.min(100, Math.round(areaRatio * 100));
+          highlightViolations.push(
+            `${prefix}画布背景不合规：检测到占画布 ${pct}% 面积的硬编码浅色/白色矩形（${forbidden}），暗色模式下会产生刺眼白底块；请移除铺底白底矩形（保持画布透明），或改用页面语义色令牌（如 style="fill:var(--sheet)" / style="fill:var(--paper)"）`,
+          );
+        }
+      }
+    }
     // 若填充图形使用了无法静态求值的复杂 transform 变换，直接拒绝以防止变换绕过
     for (const shape of solidShapes) {
       if (shape.unparseableTransform) {

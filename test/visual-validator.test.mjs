@@ -2793,3 +2793,43 @@ test('VL_CHECK_SKIP_SVG_AUTOFIT=1 passes on valid SVG and runCheck(skipSvgAutofi
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('validateViewBlock: rejects root SVG background styles, full-canvas white rect under opaque card, and large textless white rect while passing semantic SVGs', () => {
+  const wrap = (svg) => ({ t: 'view', kind: 'draw', title: '架构对比', alt: '左右架构对比', svg });
+
+  const whiteBgCases = [
+    [
+      'root style background:white',
+      '<svg viewBox="0 0 720 220" style="background:white"><rect x="40" y="40" width="200" height="80" style="fill:var(--sheet);stroke:var(--rule)"/><text x="140" y="85" text-anchor="middle" font-size="16" style="fill:var(--ink)">标题</text></svg>',
+      /根节点禁止设置 background/,
+    ],
+    [
+      'root style background-color:#fff',
+      '<svg viewBox="0 0 720 220" style="background-color:#fff"><rect x="40" y="40" width="200" height="80" style="fill:var(--sheet);stroke:var(--rule)"/><text x="140" y="85" text-anchor="middle" font-size="16" style="fill:var(--ink)">标题</text></svg>',
+      /根节点禁止设置 background-color/,
+    ],
+    [
+      'full-canvas white rect under opaque semantic card',
+      '<svg viewBox="0 0 720 220"><rect width="100%" height="100%" fill="#ffffff"/><rect x="40" y="40" width="200" height="80" style="fill:var(--sheet);stroke:var(--rule)"/><text x="140" y="85" text-anchor="middle" font-size="16" style="fill:var(--ink)">标题</text></svg>',
+      /硬编码浅色\/白色矩形/,
+    ],
+    [
+      'large textless white rect',
+      '<svg viewBox="0 0 720 220"><rect x="10" y="10" width="700" height="200" fill="white"/><rect x="40" y="40" width="200" height="80" style="fill:var(--paper);stroke:var(--rule)"/><text x="140" y="85" text-anchor="middle" font-size="16" style="fill:var(--ink)">标题</text></svg>',
+      /硬编码浅色\/白色矩形/,
+    ],
+  ];
+
+  for (const [name, svg, expectedRe] of whiteBgCases) {
+    const res = validateViewBlock(wrap(svg));
+    assert.equal(res.ok, false, `${name} should fail validateViewBlock`);
+    assert.equal(res.gates.svg_highlight_contrast, false, `${name} should fail svg_highlight_contrast`);
+    assert.ok(res.errors.some((e) => expectedRe.test(e)), `${name} expected ${expectedRe}, got: ${res.errors.join('; ')}`);
+  }
+
+  const validSemantic = '<svg viewBox="0 0 720 220" style="background:transparent"><rect x="20" y="20" width="680" height="180" rx="10" style="fill:var(--paper);stroke:var(--rule)"/><rect x="40" y="40" width="200" height="80" rx="8" style="fill:var(--sheet);stroke:var(--accent)"/><text x="140" y="85" text-anchor="middle" font-size="16" style="fill:var(--ink)">标题</text><line x1="240" y1="80" x2="400" y2="80" style="stroke:var(--ink-2)"/></svg>';
+  const okRes = validateViewBlock(wrap(validSemantic));
+  assert.equal(okRes.ok, true, okRes.errors.join('; '));
+  assert.equal(okRes.gates.svg_highlight_contrast, true);
+});
+
