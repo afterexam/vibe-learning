@@ -128,11 +128,11 @@ test('visual-validator 与 answer-repair 允许含 fold(kind:quiz) 的真题练�
   const win = {};
   new Function('window', 'globalThis', mathJs)(win, win);
   const pipeline = new Function(
-    'window', 'arr', 'str', 'esc', 'mathText', 'md', 'viewHTML', 'mediaSrc', 'S', 'RENDER',
+    'window', 'arr', 'str', 'esc', 'mathText', 'md', 'viewHTML', 'mediaSrc', 'S', 'RENDER', 'blockCache',
     `${parserSrc}\n${blockHtmlSrc}\nreturn { parseObjects, toBlocks, blockHTML };`,
   )(
     win, arr, str, esc, (s) => esc(s), (s) => '<p>' + esc(s) + '</p>',
-    () => '<div class="view"></div>', () => '', { open: new Set() }, { draw: () => '' },
+    () => '<div class="view"></div>', () => '', { open: new Set() }, { draw: () => '' }, { get: () => undefined, set: (k, v) => v },
   );
 
   const objs = pipeline.parseObjects(raw);
