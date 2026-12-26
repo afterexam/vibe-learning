@@ -9,7 +9,6 @@
 // 页面里提问，走这台电脑上 Claude Code 的登录（claude -p），花的是它的额度。
 // 它能上网查；默认只读得到这个项目的文件夹和用户明确批准的目录（approvedSourceDirs，数据目录的 settings.json 里
 // readAnywhere 为 true 时，整台电脑都读得到）；只能往这个项目的 files/ 里写，不能运行命令。
-import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -20,6 +19,8 @@ import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopicAsync, codeRevAsync, listTopicSlugsAsync, statTopicLightFingerprint, sameLightFingerprint, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
 import { SVG_POLICY, createGateMap, fixEscapes, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, appendMathErrorTelemetry, summarizeTelemetry, isAskBack } from './visual-validator.mjs';
+import { HOST, UPLOAD_NAME, createAccess, randomToken, validAppToken } from './access.mjs';
+import { appRule, createPermissions, grantTools, isPathInsideDir, topicFile } from './permissions.mjs';
 import { repairAnswer } from './answer-repair.mjs';
 import { initSentry, setStateProvider, sentryOn, capture, report, reportFeedback, crumb, inRequest, routeOf, count, head, tail, hostOf, task, taskOutcome, taskDefault, taskAttrs, step, startStep } from './sentry.mjs';
 import { recordFeedback, FEEDBACK_MAX_BODY } from './feedback.mjs';
@@ -32,21 +33,17 @@ if (process.argv[2] === 'run') await initSentry({ here: HERE });
 // 数据目录和端口：环境变量 VIBE_LEARNING_HOME、VIBE_LEARNING_PORT 可以换（VISUAL_LEARNING_* 是旧名字，也认）
 const ROOT = process.env.VIBE_LEARNING_HOME || process.env.VISUAL_LEARNING_HOME || path.join(os.homedir(), '.vibe-learning');
 const PORT = Number(process.env.VIBE_LEARNING_PORT || process.env.VISUAL_LEARNING_PORT) || 4178;
-const HOST = '127.0.0.1';
 const BASE = `http://${HOST}:${PORT}`;
-// 放到服务器上给别处访问（比如 InstaBox 公开端口）：VIBE_LEARNING_LISTEN 设监听地址（如 0.0.0.0），
-// VIBE_LEARNING_PUBLIC_HOST 设对外的域名（不带协议）。这时页面走 https，访问控制交给前面的代理（比如带口令的私有端口）
-const LISTEN = process.env.VIBE_LEARNING_LISTEN || HOST;
-const PUBLIC_HOST = String(process.env.VIBE_LEARNING_PUBLIC_HOST || '').trim().toLowerCase();
-const ALLOWED_HOSTS = [`${HOST}:${PORT}`, `localhost:${PORT}`, ...(PUBLIC_HOST ? [PUBLIC_HOST] : [])];
-const ALLOWED_ORIGINS = [`http://${HOST}:${PORT}`, `http://localhost:${PORT}`, ...(PUBLIC_HOST ? ['https://' + PUBLIC_HOST] : [])];
+// 谁能进、AI 能动什么：都在这两个文件里，这里只用
+const { PUBLIC_HOST, createServer, listen, hasPasswordGate, html } = createAccess({ root: ROOT, port: PORT, here: HERE, json, agentKind });
+const { settings, settingsAsync, allowedVideoRoots, allowedVideoRootsAsync, spawnClaude, spawnAgy } = createPermissions({ root: ROOT, readJson, readJsonAsync });
 const LOG_FILE = path.join(ROOT, 'server.log');
 const SELF = fileURLToPath(import.meta.url);
 const APP = 'vibe-learning';
 // 旧版本的服务也认，好把它换掉
 const OLD_APPS = ['visual-learning'];
 // 服务自己的代码改过，打开时就重启服务
-const CODE = String(Math.max(...['serve.mjs', 'render.mjs'].map((f) => fs.statSync(path.join(HERE, f)).mtimeMs)));
+const CODE = String(Math.max(...['serve.mjs', 'render.mjs', 'access.mjs', 'permissions.mjs'].map((f) => fs.statSync(path.join(HERE, f)).mtimeMs)));
 
 const COLS = ['qa'];
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
@@ -123,23 +120,23 @@ async function stop(quiet) {
 
 // ---------- 服务 ----------
 function serve() {
-  const server = http.createServer((req, res) => inRequest(req, () => {
+  const around = (req, res, run) => inRequest(req, () => {
     const t0 = Date.now();
     // 上报：服务自己回了 5xx（没在别处专门报过的），记一条，带路由和耗时
     if (sentryOn()) res.on('finish', () => { if (res.statusCode >= 500 && !res.vlReported) report('HTTP ' + res.statusCode + ' ' + routeOf(String(req.url || '').split('?')[0]), { level: 'error', tags: { phase: 'router', http_status: res.statusCode }, extra: { duration_ms: Date.now() - t0 }, fingerprint: ['http-5xx', routeOf(String(req.url || '').split('?')[0]), res.statusCode] }); });
-    handle(req, res).catch((e) => {
+    run().catch((e) => {
       console.error(new Date().toISOString(), e);
       res.vlReported = true;
       capture(e, { tags: { phase: 'router', http_status: 500, error_code: e && (e.code || e.name) }, extra: { duration_ms: Date.now() - t0, headers_sent: res.headersSent }, fingerprint: ['router-exception', routeOf(String(req.url || '').split('?')[0]), e && (e.code || e.name)] });
       if (!res.headersSent) json(res, 500, { error: 'server' });
       else res.end();
     });
-  }));
+  });
+  const server = createServer({ around, app: appRoute, page: handle });
   server.on('error', (e) => {
     console.error(e.code === 'EADDRINUSE' ? `端口 ${PORT} 被占用了` : e);
     process.exit(1);
   });
-  // 口令在开始监听后再写：这时整个模块已经加载完
   setStateProvider(() => ({
     agent: agentKind(),
     modes: availableModes().join(','),
@@ -150,7 +147,7 @@ function serve() {
     tidy_running: [...TIDY_JOBS.values()].filter((j) => j.state === 'running').length,
     dream_busy: DREAM_BUSY,
     dream_off: DREAM.off,
-    password_gate: !!(process.env.VIBE_LEARNING_PASSWORD_HASH || fs.existsSync(PW_FILE)),
+    password_gate: hasPasswordGate(),
     public_host: !!PUBLIC_HOST,
   }));
   server.on('close', () => { stopHomeWatch(); stopDreams(); });
@@ -166,23 +163,10 @@ function serve() {
   };
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);
-  server.listen(PORT, LISTEN, () => { writeAppToken(); startHomeWatch(); startDreams(); console.log(`${new Date().toISOString()} Vibe Learning 已启动：${BASE}/（数据目录 ${ROOT}）`); });
+  listen(server, () => { startHomeWatch(); startDreams(); console.log(`${new Date().toISOString()} Vibe Learning 已启动：${BASE}/（数据目录 ${ROOT}）`); });
 }
 
 async function handle(req, res) {
-  // 只认本机地址，挡住借别的网站或 DNS 重绑定来调这个服务
-  if (!ALLOWED_HOSTS.includes(req.headers.host)) return json(res, 403, { error: 'host' });
-  // Antigravity 2.0 插件（mcp-server.mjs）取题、交答案：凭数据目录里的口令，不走页面那套 Origin 检查
-  if (req.url.startsWith('/__app/')) return appRoute(req, res);
-  // 密码门（可选）：设了 VIBE_LEARNING_PASSWORD_HASH 或数据目录里有 password-hash 才启用
-  if (await gate(req, res)) return;
-  if (req.method !== 'GET') {
-    if (!ALLOWED_ORIGINS.includes(req.headers.origin)) return json(res, 403, { error: 'origin' });
-    // 附件上传（只有 api/upload）可以是原样字节：application/octet-stream 也要预检，别的网站照样发不过来
-    const ct = String(req.headers['content-type'] ?? '');
-    const rawUp = req.method === 'POST' && ct.startsWith('application/octet-stream') && /^\/(?:[^/]+\/)?api\/upload$/.test(req.url.split('?')[0]);
-    if (req.method !== 'DELETE' && !ct.startsWith('application/json') && !rawUp) return json(res, 415, { error: 'type' });
-  }
   const url = new URL(req.url, BASE);
   if (url.pathname === '/__vl') return json(res, 200, { app: APP, pid: process.pid, code: CODE });
   // 页面用的几个开源库（Markdown、清理 HTML、公式），放在本机，不从网上取
@@ -344,7 +328,7 @@ async function handle(req, res) {
     case 'GET files':
       return json(res, 200, { files: await listFilesAsync(dir) });
     case 'GET file': {
-      const f = filePath(dir, p.get('name'));
+      const f = topicFile(dir, p.get('name'));
       if (!f || !fs.existsSync(f)) return json(res, 404, { error: 'not_found' });
       const st = fs.statSync(f);
       if (!st.isFile() || st.size > MAX_FILE) return json(res, 413, { error: 'too_large' });
@@ -2494,200 +2478,6 @@ async function listFilesAsync(dir, { sort = true } = {}) {
   return sort ? out.sort((a, b) => b.mtime - a.mtime) : out;
 }
 
-function filePath(dir, name) {
-  if (!name) return null;
-  const base = path.resolve(dir, 'files');
-  const f = path.resolve(base, String(name));
-  if (!f.startsWith(base + path.sep)) return null;
-  try {
-    const realDir = fs.realpathSync(dir);
-    const realBase = fs.realpathSync(base);
-    if (!realBase.startsWith(realDir + path.sep)) return null;
-    const realFile = fs.realpathSync(f);
-    if (!realFile.startsWith(realBase + path.sep)) return null;
-    return realFile;
-  } catch {
-    return null;
-  }
-}
-
-// ---------- 密码门（可选）----------
-// 放到公网上时用：环境变量 VIBE_LEARNING_PASSWORD_HASH，或数据目录里的 password-hash 文件（随时换，不用重启）。
-// 格式 scrypt$N$r$p$盐(base64)$哈希(base64)，哈希 = crypto.scryptSync(密码, 盐的字节, 哈希长度, { N, r, p })。
-// 都没有就不启用，和原来一样只给本机用。登录后发一个 30 天的签名 cookie，签名密钥在数据目录 session-secret。
-// 插件带 X-VL-Token（数据目录 .app-token 里的口令）的请求不用登录。
-const PW_FILE = path.join(ROOT, 'password-hash');
-const SECRET_FILE = path.join(ROOT, 'session-secret');
-const COOKIE = 'vl_session';
-const SESSION_MS = 30 * 24 * 3600 * 1000;
-const LOGIN_FAILS = new Map(); // ip -> 最近一分钟内登录失败的时间
-let PW_WARNED = 0;
-async function pwHashAsync() {
-  const e = String(process.env.VIBE_LEARNING_PASSWORD_HASH || '').trim();
-  if (e) return e;
-  try { return (await fsp.readFile(PW_FILE, 'utf8')).trim(); } catch (e) {
-    // 文件在、却读不了（权限之类）：密码门会悄悄关掉，必须报
-    if (e && e.code !== 'ENOENT' && Date.now() - PW_WARNED > 600000) { PW_WARNED = Date.now(); report('password-hash 读不了，密码门没启用', { level: 'error', tags: { phase: 'gate', error_code: e.code }, fingerprint: ['gate-hash-unreadable', e.code] }); }
-    return '';
-  }
-}
-let SESSION_SECRET = '';
-function sessionSecret() {
-  if (SESSION_SECRET) return SESSION_SECRET;
-  try { SESSION_SECRET = fs.readFileSync(SECRET_FILE, 'utf8').trim(); } catch { /* 还没有 */ }
-  if (SESSION_SECRET.length < 32) {
-    SESSION_SECRET = crypto.randomBytes(32).toString('hex');
-    fs.mkdirSync(ROOT, { recursive: true });
-    fs.writeFileSync(SECRET_FILE, SESSION_SECRET, { mode: 0o600 });
-  }
-  return SESSION_SECRET;
-}
-async function checkPassword(pw, h) {
-  const m = /^scrypt\$(\d+)\$(\d+)\$(\d+)\$([A-Za-z0-9+/=]+)\$([A-Za-z0-9+/=]+)$/.exec(h);
-  if (!m || typeof pw !== 'string' || !pw || pw.length > 1024) return false;
-  const [N, r, p] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  const want = Buffer.from(m[5], 'base64');
-  if (!want.length) return false;
-  try {
-    const got = await new Promise((resolve, reject) => {
-      crypto.scrypt(pw, Buffer.from(m[4], 'base64'), want.length, { N, r, p, maxmem: 256 * N * r + (1 << 20) }, (err, derivedKey) => {
-        if (err) reject(err);
-        else resolve(derivedKey);
-      });
-    });
-    return got.length === want.length && crypto.timingSafeEqual(got, want);
-  } catch { return false; }
-}
-// 签名里带上密码哈希的指纹：换了密码，旧 cookie 全部失效
-const sessionSig = (v, h) => crypto.createHmac('sha256', sessionSecret()).update(v + '|' + crypto.createHash('sha256').update(h).digest('hex')).digest('base64url');
-function makeSession(h) {
-  const v = (Date.now() + SESSION_MS) + '.' + crypto.randomBytes(9).toString('base64url');
-  return v + '.' + sessionSig(v, h);
-}
-function validSession(c, h) {
-  const m = /^(\d{10,16})\.([A-Za-z0-9_-]{8,32})\.([A-Za-z0-9_-]{20,64})$/.exec(c || '');
-  if (!m || Number(m[1]) < Date.now()) return false;
-  const want = Buffer.from(sessionSig(m[1] + '.' + m[2], h));
-  const got = Buffer.from(m[3]);
-  return got.length === want.length && crypto.timingSafeEqual(got, want);
-}
-function readCookie(req, name) {
-  for (const part of String(req.headers.cookie || '').split(';')) {
-    const i = part.indexOf('=');
-    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
-  }
-  return '';
-}
-// 走 Cloudflare 隧道或 nginx 进来时，真正的来源在 CF-Connecting-IP / X-Forwarded-For
-const clientIp = (req) => String(req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0] || req.socket.remoteAddress || '').trim();
-function tooManyFails(ip) {
-  const now = Date.now();
-  const a = (LOGIN_FAILS.get(ip) || []).filter((t) => now - t < 60000);
-  if (a.length) LOGIN_FAILS.set(ip, a); else LOGIN_FAILS.delete(ip);
-  if (LOGIN_FAILS.size > 5000) LOGIN_FAILS.clear();
-  return a.length >= 5;
-}
-const isHttps = (req) => (PUBLIC_HOST && req.headers.host === PUBLIC_HOST) || req.headers['x-forwarded-proto'] === 'https';
-const safeNext = (n) => (typeof n === 'string' && n.startsWith('/') && !n.startsWith('//') && !n.startsWith('/\\') && !n.startsWith('/_login') ? n : '/');
-// 返回 true 表示这个请求已经由密码门回了（登录页、登录、退出、没登录）
-async function gate(req, res) {
-  const h = await pwHashAsync();
-  if (!h) return false;
-  const url = new URL(req.url, BASE);
-  if (url.pathname === '/__vl') return false;
-  if (url.pathname === '/_login') {
-    if (req.method === 'GET') return loginPage(res, 200, '', safeNext(url.searchParams.get('next'))), true;
-    if (req.method !== 'POST') return json(res, 405, { error: 'method' }), true;
-    if (!ALLOWED_ORIGINS.includes(req.headers.origin)) return json(res, 403, { error: 'origin' }), true;
-    const ip = clientIp(req);
-    const raw = await readRaw(req, 8192);
-    const ct = String(req.headers['content-type'] || '');
-    let pw = '', next = '/';
-    if (raw != null) {
-      if (ct.startsWith('application/json')) { try { const j = JSON.parse(raw); pw = j.password; next = j.next; } catch { /* 当成空密码 */ } }
-      else { const f = new URLSearchParams(raw); pw = f.get('password') || ''; next = f.get('next') || '/'; }
-    }
-    next = safeNext(next);
-    if (tooManyFails(ip)) return count('login_rate_limited'), loginPage(res, 429, '试得太多了，请一分钟后再试', next), true;
-    if (!(await checkPassword(pw, h))) {
-      count('login_fail'); // 只计数，不上报事件
-      LOGIN_FAILS.set(ip, [...(LOGIN_FAILS.get(ip) || []), Date.now()]);
-      console.log(new Date().toISOString(), 'login fail', ip);
-      if (!res.writableEnded && !res.destroyed) loginPage(res, 401, '密码不对', next);
-      return true;
-    }
-    LOGIN_FAILS.delete(ip);
-    if (res.writableEnded || res.destroyed) return true;
-    res.writeHead(303, {
-      Location: next,
-      'Set-Cookie': `${COOKIE}=${makeSession(h)}; Path=/; Max-Age=${SESSION_MS / 1000}; HttpOnly; SameSite=Lax${isHttps(req) ? '; Secure' : ''}`,
-      'Cache-Control': 'no-store',
-    });
-    return res.end(), true;
-  }
-  if (url.pathname === '/_logout') {
-    if (req.method !== 'POST') return json(res, 405, { error: 'method' }), true;
-    if (!ALLOWED_ORIGINS.includes(req.headers.origin)) return json(res, 403, { error: 'origin' }), true;
-    res.writeHead(303, { Location: '/_login', 'Set-Cookie': `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${isHttps(req) ? '; Secure' : ''}`, 'Cache-Control': 'no-store' });
-    return res.end(), true;
-  }
-  if (validSession(readCookie(req, COOKIE), h)) return false;
-  // 问题附的图不用登录：均衡模式把图的公网地址交给 Fo 自己去取。名字是随机的 24 位十六进制，猜不到
-  { const m = url.pathname.split('/'); if (req.method === 'GET' && m.length === 4 && m[2] === 'media' && GATE_MEDIA.test(m[3])) return false; }
-  if (validAppToken(req.headers['x-vl-token'])) return false;
-  // 没登录：网页跳去登录页，接口和别的文件回 401
-  const wantsPage = req.method === 'GET' && !url.pathname.split('/').includes('api') && !url.pathname.startsWith('/_vendor/') && /text\/html/.test(String(req.headers.accept || ''));
-  if (wantsPage) {
-    res.writeHead(302, { Location: '/_login' + (url.pathname === '/' && !url.search ? '' : '?next=' + encodeURIComponent(url.pathname + url.search)), 'Cache-Control': 'no-store' });
-    return res.end(), true;
-  }
-  return json(res, 401, { error: 'login' }), true;
-}
-function readRaw(req, max) {
-  return new Promise((resolve) => {
-    const chunks = [];
-    let size = 0;
-    req.on('data', (c) => { size += c.length; if (size <= max) chunks.push(c); });
-    req.on('end', () => resolve(size > max ? null : Buffer.concat(chunks).toString('utf8')));
-    req.on('error', () => resolve(null));
-  });
-}
-const escHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-function loginPage(res, code, err, next) {
-  const themeCss = fs.readFileSync(path.join(HERE, 'vendor', 'vl-theme.css'), 'utf8').replace(/<\/style/gi, '<\\/style');
-  res.writeHead(code, htmlHeaders({ csp: LOGIN_CSP, xFrameOptions: 'DENY' }));
-  res.end(`<!DOCTYPE html>
-<html lang="zh-CN">
-<title>Vibe Learning</title>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-${themeCss}
-html, body { margin: 0; min-height: 100%; }
-*, *::before, *::after { box-sizing: border-box; }
-body { background: var(--paper); color: var(--ink); font: 15px/1.6 var(--f-body); -webkit-font-smoothing: antialiased; }
-.box { max-width: 380px; margin: 0 auto; padding: 18vh 24px 60px; }
-h1 { margin: 0 0 22px; text-align: center; font: 600 30px/1.3 var(--f-display); letter-spacing: .02em; }
-form { display: flex; gap: 8px; align-items: center; border: 1px solid var(--rule-ui); border-radius: 18px; background: var(--sheet); padding: 8px 8px 8px 18px; box-shadow: var(--shadow); }
-form:focus-within { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 2px; }
-input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: inherit; color: inherit; padding: 6px 0; }
-input::placeholder { color: var(--ink-3); opacity: 1; }
-button { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border: 0; border-radius: 50%; padding: 0; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.err { margin: 12px 0 0; text-align: center; color: var(--err); font-size: 14px; }
-</style>
-<main class="box">
-  <h1>Vibe Learning</h1>
-  <form method="post" action="/_login">
-    <input type="password" name="password" placeholder="输入密码" aria-label="密码" autocomplete="current-password" required autofocus>
-    <input type="hidden" name="next" value="${escHtml(next)}">
-    <button type="submit" title="进入" aria-label="进入"><svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-  </form>
-  ${err ? `<p class="err" role="alert">${escHtml(err)}</p>` : ''}
-</main>
-`);
-}
-
 // ---------- 页面用的开源库：vendor/ 下的文件 ----------
 const VENDOR_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.woff2': 'font/woff2' };
 function sendVendor(res, rel) {
@@ -2706,7 +2496,7 @@ function sendMedia(req, res, dir, raw) {
   raw = String(raw ?? '');
   // 提问附的图和文件：整段原样（不解码）必须是 up-<24 位十六进制>.<白名单后缀>，别的一律不认
   let name, fm = null;
-  if (GATE_MEDIA.test(raw)) {
+  if (UPLOAD_NAME.test(raw)) {
     name = raw;
     fm = FILE_NAME.exec(name);
   } else {
@@ -2744,50 +2534,6 @@ const IMG_EXT_OK = /\.(jpe?g|png|webp|gif)$/i;
 const VIDEO_EXT_OK = /\.(mp4|webm|mov|m4v)$/i;
 const VIDEO_TYPES = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.m4v': 'video/mp4' };
 const rfc5987 = (s) => encodeURIComponent(s).replace(/['()*!]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
-function isPathInsideDir(filePath, dirPath) {
-  const normFile = normPath(filePath);
-  const normDir = normPath(dirPath);
-  const prefix = normDir.endsWith(path.sep) ? normDir : normDir + path.sep;
-  return normFile.startsWith(prefix);
-}
-function allowedVideoRoots(realDir) {
-  const roots = [realDir];
-  const cfg = settings();
-  const envRaw = String(process.env.VIBE_LEARNING_VIDEO_DIRS || '').trim();
-  const configured = [
-    ...(Array.isArray(cfg.videoDirs) ? cfg.videoDirs : []),
-    ...(envRaw ? envRaw.split(path.delimiter) : []),
-  ];
-  for (const raw of configured) {
-    if (typeof raw !== 'string') continue;
-    const p = raw.trim().replace(/^~(?=[\\/]|$)/, os.homedir());
-    if (!p || !path.isAbsolute(p)) continue;
-    try {
-      const realRoot = fs.realpathSync(p);
-      if (fs.statSync(realRoot).isDirectory() && !roots.includes(realRoot)) roots.push(realRoot);
-    } catch { /* 不在了 */ }
-  }
-  return roots;
-}
-async function allowedVideoRootsAsync(realDir) {
-  const roots = [realDir];
-  const cfg = await settingsAsync();
-  const envRaw = String(process.env.VIBE_LEARNING_VIDEO_DIRS || '').trim();
-  const configured = [
-    ...(Array.isArray(cfg.videoDirs) ? cfg.videoDirs : []),
-    ...(envRaw ? envRaw.split(path.delimiter) : []),
-  ];
-  for (const raw of configured) {
-    if (typeof raw !== 'string') continue;
-    const p = raw.trim().replace(/^~(?=[\\/]|$)/, os.homedir());
-    if (!p || !path.isAbsolute(p)) continue;
-    try {
-      const realRoot = await fsp.realpath(p);
-      if ((await fsp.stat(realRoot)).isDirectory() && !roots.includes(realRoot)) roots.push(realRoot);
-    } catch { /* 不在了 */ }
-  }
-  return roots;
-}
 // 视频要能拖进度条：浏览器按段（Range）来要，就只给那一段
 function sendVideo(req, res, dir) {
   const topic = readJson(path.join(dir, 'topic.json'));
@@ -3140,8 +2886,6 @@ const FILE_TYPES = {
 // 先比两段的 tar.gz，再比别的
 const FILE_EXTS = Object.freeze(Object.keys(FILE_TYPES).sort((a, b) => b.length - a.length));
 const FILE_NAME = /^up-[0-9a-f]{24}\.(pdf|docx|xlsx|pptx|doc|xls|ppt|zip|tar\.gz|tgz|7z|txt|md|csv|json|py|ipynb|js|ts|java|c|cpp|h|go|rs|sh|tex)$/;
-// 密码门放行的就是这两类名字（写死在一条里，别的路径照样要登录）
-const GATE_MEDIA = /^up-[0-9a-f]{24}\.(png|jpg|webp|gif|pdf|docx|xlsx|pptx|doc|xls|ppt|zip|tar\.gz|tgz|7z|txt|md|csv|json|py|ipynb|js|ts|java|c|cpp|h|go|rs|sh|tex)$/;
 const UP_NAME = { test: (n) => IMG_NAME.test(n) || FILE_NAME.test(n) };
 const UP_MAX = 10;
 const FILE_MAX = 20 << 20; // 一个文件最多 20 MB
@@ -3722,95 +3466,10 @@ const SYSTEM = '你在学习者自己电脑上的学习页面里当导师。回�
 // 只有一档：Opus，思考力度 high。xhigh 一个回答常要一到四分钟；medium 和 low 快不了多少，还常把 JSON 写坏，页面就丢字丢图
 const CLAUDE_MODEL = 'opus';
 const CLAUDE_EFFORT = 'high';
-// 每种是 [能用的工具, 不用问就允许的]；没列进第二项的，--permission-mode dontAsk 下一律拒绝。
-// 工作目录和 --add-dir 的目录里本来就能读、能搜，不用列；写文件归 Edit(…) 管（也管 Write）
-const CLAUDE_TOOLS = {
-  learn: ['Read,Grep,Glob,WebSearch,WebFetch,Write,Edit', 'WebSearch,WebFetch,Edit(./files/**)'],
-  research: ['Read,Grep,Glob,WebSearch,WebFetch', 'WebSearch,WebFetch'],
-};
-const READ_ANYWHERE = 'Read,Grep,Glob';
-const NARROW = '\n\n这台电脑上，你只读得到这个学习项目的文件夹，和材料里列出的资料路径，别处的文件读不到。学习者想让你读他电脑上别的文件，可以在 Claude Code 里说「让 Vibe Learning 能读我电脑上的文件」。';
-// 数据目录下的 settings.json：{ "readAnywhere": true } 让页面上的 AI 能读整台电脑的文件
-function settings() {
-  const s = readJson(path.join(ROOT, 'settings.json'));
-  return s && typeof s === 'object' ? s : {};
-}
-async function settingsAsync() {
-  const s = await readJsonAsync(path.join(ROOT, 'settings.json'));
-  return s && typeof s === 'object' ? s : {};
-}
-const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
-function normPath(p) {
-  const resolved = path.resolve(p);
-  return CASE_INSENSITIVE_FS ? resolved.toLowerCase() : resolved;
-}
-function isSameOrSubpath(child, parent) {
-  const rel = path.relative(normPath(parent), normPath(child));
-  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
-}
-function safeRealpath(p) {
-  try { return fs.realpathSync(p); } catch { return path.resolve(p); }
-}
-function isSensitiveSourceDir(dir) {
-  const realDir = safeRealpath(dir);
-  if (path.parse(realDir).root === realDir) return true;
-  const home = os.homedir();
-  const realHome = safeRealpath(home);
-  if (isSameOrSubpath(realHome, realDir)) return true;
-  const sensitive = [
-    ROOT,
-    path.join(home, '.ssh'),
-    path.join(home, '.aws'),
-    path.join(home, '.gnupg'),
-    path.join(home, '.kube'),
-    path.join(home, '.docker'),
-    path.join(home, '.config', 'gcloud'),
-    path.join(home, '.azure'),
-    path.join(home, '.claude'),
-    path.join(home, '.gemini'),
-  ];
-  if (process.platform !== 'win32') {
-    sensitive.push('/etc', '/private/etc', '/var/run', '/private/var/run', '/proc', '/sys', '/dev');
-    if (!isSameOrSubpath(realHome, '/root')) sensitive.push('/root');
-  }
-  for (const s of sensitive) {
-    for (const candidate of new Set([path.resolve(s), safeRealpath(s)])) {
-      if (isSameOrSubpath(realDir, candidate) || isSameOrSubpath(candidate, realDir)) return true;
-    }
-  }
-  return false;
-}
-// 只读取用户明确批准的目录（topic.json 或 settings.json 的 approvedSourceDirs），不采信模型写的 topic.sources；
-// 解析真实路径（防符号链接越权），除非 readAnywhere 为 true，否则拒绝敏感目录和文件系统根目录
-function sourceDirs(cwd) {
-  const cfg = settings();
-  const topic = readJson(path.join(cwd, 'topic.json'));
-  const approved = [
-    ...(Array.isArray(topic?.approvedSourceDirs) ? topic.approvedSourceDirs : []),
-    ...(Array.isArray(cfg.approvedSourceDirs) ? cfg.approvedSourceDirs : []),
-  ];
-  if (!approved.length) return [];
-  const wide = cfg.readAnywhere === true;
-  const out = new Set();
-  for (const raw of approved) {
-    if (typeof raw !== 'string') continue;
-    const p = raw.trim().replace(/^~(?=[\\/]|$)/, os.homedir());
-    if (!p || !path.isAbsolute(p)) continue;
-    try {
-      const real = fs.realpathSync(p);
-      const dir = fs.statSync(real).isDirectory() ? real : path.dirname(real);
-      if (!wide && isSensitiveSourceDir(dir)) continue;
-      out.add(dir);
-    } catch { /* 不在了 */ }
-  }
-  return [...out].slice(0, 8);
-}
-// 从 Claude Code 里启动时会带上这些，传给子进程会让它以为自己是嵌套会话
-const SESSION_ENV = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_EXECPATH', 'CLAUDE_PID', 'CLAUDE_EFFORT'];
-
 // 每个项目正在跑的 AI（开题、回答），删项目时先停掉
 const RUNS = new Map();
-function runAgent(opts) {
+function runAgent(o) {
+  const opts = { ...o, tools: grantTools(o.phase, o.tools) };
   const run = startAgent(opts);
   const set = RUNS.get(opts.cwd) ?? new Set();
   RUNS.set(opts.cwd, set.add(run));
@@ -3878,17 +3537,7 @@ function startAgent(opts) {
   return k === 'app' ? startApp(opts) : k === 'agy' ? startAgy(opts) : k === 'openai' ? (validMode(opts.mode) === 'balanced' ? startWajo(opts) : startOpenAI(opts)) : startClaude(opts);
 }
 function startClaude({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
-  const env = { ...process.env };
-  for (const k of SESSION_ENV) delete env[k];
-  const t = CLAUDE_TOOLS[tools];
-  const wide = t && settings().readAnywhere === true;
-  const access = !t ? [] : ['--allowedTools', wide ? READ_ANYWHERE + ',' + t[1] : t[1], ...sourceDirs(cwd).flatMap((d) => ['--add-dir', d]), '--permission-mode', 'dontAsk'];
-  const child = spawn('claude', [
-    '-p', '--safe-mode', '--tools', t ? t[0] : '', ...access,
-    '--strict-mcp-config', '--no-session-persistence',
-    '--model', CLAUDE_MODEL, '--effort', CLAUDE_EFFORT, '--system-prompt', SYSTEM + (t && !wide ? NARROW : ''),
-    '--output-format', 'stream-json', '--include-partial-messages', '--verbose',
-  ], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawnClaude({ cwd, tools, model: CLAUDE_MODEL, effort: CLAUDE_EFFORT, system: SYSTEM });
   let text = '';
   let stderr = '';
   let settle;
@@ -3934,23 +3583,6 @@ function startClaude({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => 
 // Antigravity 2.0 里开着的 Vibe Learning 面板（app.html，经 mcp-server.mjs）每隔一会儿来取题，
 // 用 ui/message 交给 2.0 自己的 agent；agent 答完调用插件工具 submit_answer，mcp-server.mjs 再把答案 POST 回来。
 // 所以答题的是 2.0 本身，用它的登录和额度，不需要另装 agy。代价：答案是一整段回来的，不再边写边画。
-const APP_TOKEN_FILE = path.join(ROOT, '.app-token');
-let APP_TOKEN = '';
-function writeAppToken() {
-  APP_TOKEN = randomToken();
-  try { fs.mkdirSync(ROOT, { recursive: true }); fs.writeFileSync(APP_TOKEN_FILE, APP_TOKEN, { mode: 0o600 }); } catch (e) { console.error('写不了口令文件', e.message); capture(e, { tags: { phase: 'startup', error_code: e.code }, fingerprint: ['app-token-write', e.code] }); }
-}
-function validAppToken(got, want = APP_TOKEN) {
-  if (typeof want !== 'string' || !want || typeof got !== 'string' || !got) return false;
-  const gotHash = crypto.createHash('sha256').update(got, 'utf8').digest();
-  const wantHash = crypto.createHash('sha256').update(want, 'utf8').digest();
-  return crypto.timingSafeEqual(gotHash, wantHash);
-}
-function randomToken() {
-  const b = new Uint8Array(24);
-  globalThis.crypto.getRandomValues(b);
-  return Buffer.from(b).toString('hex');
-}
 const appLog = (...a) => console.log(new Date().toISOString(), 'app', ...a);
 const APP_QUEUE = new Map(); // id -> { id, prompt, cwd, picked, finish, onDelta, timer }
 const APP_PICKUP_MS = 60000;
@@ -3966,10 +3598,7 @@ function appValidateMode(phase) {
 function startApp({ prompt, cwd, tools, phase, card = false, onDelta = () => {}, onStatus = () => {} }) {
   const validate = appValidateMode(phase);
   const isCard = card === true;
-  const rule = tools === 'none'
-    ? '这次只用你已经知道的回答，不要读写文件、不要上网、不要运行命令。'
-    : '这个学习项目的文件夹是 ' + cwd + '。材料里说的 files/ 就是 ' + path.join(cwd, 'files') + '，只能往那里写；别处只读不写，不要运行命令。';
-  const full = SYSTEM + '\n' + rule + '\n\n' + prompt;
+  const full = SYSTEM + '\n' + appRule(tools, cwd) + '\n\n' + prompt;
   const key = cwd + '\0' + validate + '\0' + (isCard ? '1' : '0') + '\0' + full;
   let job = [...APP_QUEUE.values()].find((j) => j.key === key);
   if (job) appLog('joined', job.id, job.picked ? '（已在答）' : '（还在排队）');
@@ -4015,7 +3644,6 @@ function endJob(job, result) {
 }
 async function appRoute(req, res) {
   const url = new URL(req.url, BASE);
-  if (!validAppToken(req.headers['x-vl-token'])) return json(res, 403, { error: 'token' });
   const op = url.pathname.slice('/__app/'.length);
   if (op === 'next' && req.method === 'GET') {
     const job = [...APP_QUEUE.values()].find((x) => !x.picked);
@@ -4306,10 +3934,6 @@ function findAgy() {
   return extra.find((f) => { try { return fs.statSync(f).isFile(); } catch { return false; } }) || '';
 }
 // 可选：VIBE_LEARNING_AGY_MODEL（agy models 里的名字）、VIBE_LEARNING_AGY_EFFORT（low…max，看模型）。不写就用 agy 自己的默认
-// 权限：agy 没有按次给工具白名单的参数，只能用 --mode 和 ~/.gemini/antigravity-cli/settings.json 的 permissions。
-//   · 一律 --mode accept-edits：工作目录（这个项目的文件夹）里的读写自动放行；命令要审批，无头模式下没人批，就被拒（不能运行命令）。
-//   · 上网（read_url）默认也要审批，会被拒。想让它能上网查，在 agy 的 settings.json 的 permissions.allow 里加 "read_url(*)"（install.ps1 -AllowWeb 会加）。
-//   · 和 Claude 版的区别：agy 能写整个项目文件夹，不只是 files/；readAnywhere 要在 agy 设置里开 allowNonWorkspaceAccess。回答格式里仍要求只写 files/。
 function startAgy({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} }) {
   const bin = findAgy();
   let text = '';
@@ -4320,16 +3944,8 @@ function startAgy({ prompt, cwd, tools, onDelta = () => {}, onStatus = () => {} 
   const finish = (o) => { if (!over) { over = true; settle(o); } };
   const diag = { stderr: () => stderr, tool_calls: 0 };
   if (!bin) { finish({ error: 'no_cli_agy', message: 'agy not found', text }); return { done, diag, kill: () => {} }; }
-  const t = CLAUDE_TOOLS[tools];
-  const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode', 'accept-edits', '--disable-slash-commands'];
-  if (t) for (const d of sourceDirs(cwd)) args.push('--add-dir', d);
-  if (process.env.VIBE_LEARNING_AGY_MODEL) args.push('--model', process.env.VIBE_LEARNING_AGY_MODEL);
-  if (process.env.VIBE_LEARNING_AGY_EFFORT) args.push('--effort', process.env.VIBE_LEARNING_AGY_EFFORT);
-  // .cmd/.bat 只能经过 shell 起；参数都是上面固定的字面量和本机路径，加引号
-  const viaShell = /\.(cmd|bat)$/i.test(bin);
-  const q = (a) => (viaShell && /[\s"&|<>^]/.test(a) ? '"' + a.replace(/"/g, '""') + '"' : a);
-  const child = spawn(viaShell ? '"' + bin + '"' : bin, viaShell ? args.map(q) : args, { cwd, env: { ...process.env }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, shell: viaShell });
-  const sys = SYSTEM + (t ? '\n（你只该往这个项目的 files/ 里写东西，别处不要写；不要运行命令。）' : '\n（这次不要读写文件、不要运行命令。）');
+  const { child, rule } = spawnAgy({ bin, cwd, tools });
+  const sys = SYSTEM + rule;
   child.on('error', (e) => { diag.spawn_error = e.code; finish({ error: e.code === 'ENOENT' ? 'no_cli_agy' : 'upstream_error', message: e.message, text }); });
   child.stdin.on('error', () => {});
   // 一条用户消息，写完就关 stdin：agy 答完这一轮就退出
@@ -4447,71 +4063,6 @@ function readBody(req, res, max = MAX_BODY) {
 function json(res, code, v) {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   res.end(JSON.stringify(v));
-}
-
-const LOGIN_CSP = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
-// Antigravity 2.0 本机 MCP Apps 面板（antigravity/app.html）嵌着学习页：只在非公开、无密码门的本机模式放行受控白名单
-const APP_FRAME_ANCESTORS = ['http://127.0.0.1:*', 'http://localhost:*', 'vscode-webview:', 'antigravity:'];
-const FRAME_SCHEME = /^(?!https?:$)[a-z][a-z0-9+.-]*:$/i;
-const FRAME_ORIGIN = /^https?:\/\/(?:\[[0-9a-f:]+\]|[A-Za-z0-9.-]+)(?::(?:\d+|\*))?$/i;
-
-function parseFrameAncestors(raw) {
-  const out = [];
-  for (const part of String(raw || '').trim().split(/\s+/)) {
-    if (!part) continue;
-    if (FRAME_SCHEME.test(part) || FRAME_ORIGIN.test(part)) {
-      if (!out.includes(part)) out.push(part);
-    }
-  }
-  return out;
-}
-
-function hasPasswordGate() {
-  return Boolean(String(process.env.VIBE_LEARNING_PASSWORD_HASH || '').trim() || fs.existsSync(PW_FILE));
-}
-
-function framePolicy() {
-  // 公网暴露或启用密码门时强制同源防嵌套，不允许通过配置放宽
-  if (PUBLIC_HOST || hasPasswordGate()) return { frameAncestors: "'self'", xFrameOptions: 'SAMEORIGIN' };
-  const extra = parseFrameAncestors(process.env.VIBE_LEARNING_FRAME_ANCESTORS);
-  if (extra.length) return { frameAncestors: ["'self'", ...extra].join(' '), xFrameOptions: null };
-  if (agentKind() === 'app') return { frameAncestors: ["'self'", ...APP_FRAME_ANCESTORS].join(' '), xFrameOptions: null };
-  return { frameAncestors: "'self'", xFrameOptions: 'SAMEORIGIN' };
-}
-
-function buildPageCsp(nonce, frameAncestors) {
-  return [
-    "default-src 'self'",
-    `script-src 'self' 'nonce-${nonce}'`,
-    "style-src 'self' 'unsafe-inline'",
-    "font-src 'self' data:",
-    "img-src 'self' data: blob:",
-    "media-src 'self' blob:",
-    "connect-src 'self' https: http:",
-    "object-src 'none'",
-    "base-uri 'self'",
-    "form-action 'self'",
-    `frame-ancestors ${frameAncestors}`,
-  ].join('; ');
-}
-
-function htmlHeaders({ csp, xFrameOptions }) {
-  const h = {
-    'Content-Type': 'text/html; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
-    'Content-Security-Policy': csp,
-  };
-  if (xFrameOptions) h['X-Frame-Options'] = xFrameOptions;
-  return h;
-}
-
-function html(res, body) {
-  const nonce = crypto.randomBytes(16).toString('base64');
-  const { frameAncestors, xFrameOptions } = framePolicy();
-  const content = String(body ?? '').replace(/^<script>$/gm, `<script nonce="${nonce}">`);
-  res.writeHead(200, htmlHeaders({ csp: buildPageCsp(nonce, frameAncestors), xFrameOptions }));
-  res.end(content);
 }
 
 export {
