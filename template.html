@@ -1185,6 +1185,53 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function parseLoose(s) {
     try { return JSON.parse(fixEscapes(s)); } catch { return JSON.parse(s); }
   }
+  // 与服务端 serve.mjs repairJson 对齐：修复字符串内的裸换行/控制字符、未转义双引号与多余尾逗号
+  function repairJson(t) {
+    const m = /\{\s*"/.exec(t);
+    if (!m) return null;
+    const next = (j) => { while (j < t.length && /\s/.test(t[j])) j++; return j; };
+    let o = '';
+    let depth = 0;
+    let inStr = false;
+    for (let j = m.index; j < t.length; j++) {
+      const c = t[j];
+      if (inStr) {
+        if (c === '\\') { o += c + (t[j + 1] ?? ''); j++; continue; }
+        if (c === '"') {
+          const k = next(j + 1);
+          const n = t[k];
+          if (n === undefined || n === ':' || n === '}' || n === ']' || (n === ',' && /["{[\d-]/.test(t[next(k + 1)] ?? ''))) { inStr = false; o += c; } else o += '\\"';
+          continue;
+        }
+        o += c === '\n' ? '\\n' : c === '\r' ? '' : c === '\t' ? '\\t' : c < ' ' ? ' ' : c;
+        continue;
+      }
+      if (c === '"') { inStr = true; o += c; continue; }
+      if (c === '{' || c === '[') { depth++; o += c; continue; }
+      if (c === '}' || c === ']') {
+        if (depth === 1 && c === '}' && t[next(j + 1)] === ',') continue;
+        o = o.replace(/,\s*$/, '') + c;
+        if (--depth === 0) break;
+        continue;
+      }
+      o += c;
+    }
+    try { const v = JSON.parse(o); return v && typeof v === 'object' && !Array.isArray(v) ? v : null; } catch { return null; }
+  }
+  function parseSegment(seg) {
+    let err;
+    try {
+      const v = parseLoose(seg);
+      if (v && typeof v === 'object' && !Array.isArray(v)) return { ok: true, obj: v };
+    } catch (e) { err = e; }
+    try {
+      const v = parseLoose(fixQuotes(seg));
+      if (v && typeof v === 'object' && !Array.isArray(v)) return { ok: true, obj: v };
+    } catch (e) { err = e; }
+    const rep = repairJson(fixEscapes(seg)) || repairJson(seg);
+    if (rep) return { ok: true, obj: rep };
+    return { ok: false, err };
+  }
   // objs 是已经写完的对象；tail 是最后一个还没写完的对象从哪开始（没有就是 -1）；dropped 是解析失败丢掉的完整块数
   function scan(text) {
     const objs = [];
@@ -1207,15 +1254,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         depth--;
         if (depth === 0) {
           const seg = text.slice(start, i + 1);
-          try {
-            objs.push(parseLoose(seg));
-          } catch {
-            try {
-              objs.push(parseLoose(fixQuotes(seg)));
-            } catch (e) {
-              dropped++;
-              console.warn('JSON 块解析失败，已跳过', e.message, seg.slice(0, 120));
-            }
+          const parsed = parseSegment(seg);
+          if (parsed.ok) {
+            objs.push(parsed.obj);
+          } else {
+            dropped++;
+            console.warn('JSON 块解析失败，已跳过', parsed.err && parsed.err.message, seg.slice(0, 120));
           }
           start = -1;
         }
@@ -1227,7 +1271,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function createScan() {
     return { pos: 0, depth: 0, start: -1, inStr: false, escp: false, objs: [], blocks: [], dropped: 0 };
   }
-  function scanStep(st, text) {
+  function scanStep(st, text, opts) {
     const s = String(text || '');
     if (s.length < st.pos) {
       st.pos = 0; st.depth = 0; st.start = -1; st.inStr = false; st.escp = false; st.objs = []; st.blocks = []; st.dropped = 0;
@@ -1248,20 +1292,23 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         depth--;
         if (depth === 0) {
           const seg = s.slice(start, i + 1);
-          let o;
-          try {
-            o = parseLoose(seg);
-          } catch {
-            try {
-              o = parseLoose(fixQuotes(seg));
-            } catch (e) {
-              st.dropped++;
-              console.warn('JSON 块解析失败，已跳过', e.message, seg.slice(0, 120));
+          const parsed = parseSegment(seg);
+          if (parsed.ok) {
+            st.objs.push(parsed.obj);
+            for (const b of toBlocks([parsed.obj], '')) st.blocks.push(b);
+          } else {
+            // 跨行回退时，若某坏行（如漏闭合引号）意外把后续行吞成同一段且解析失败，
+            // 立即停在坏行起点，交由调用方跳过该坏行继续扫描后续有效对象
+            if (opts && opts.stopOnMultiLineDrop && seg.indexOf('\n') >= 0) {
+              st.pos = start;
+              st.depth = 0;
+              st.start = -1;
+              st.inStr = false;
+              st.escp = false;
+              return { objs: st.objs, blocks: st.blocks, tail: start, dropped: st.dropped };
             }
-          }
-          if (o !== undefined) {
-            st.objs.push(o);
-            for (const b of toBlocks([o], '')) st.blocks.push(b);
+            st.dropped++;
+            console.warn('JSON 块解析失败，已跳过', parsed.err && parsed.err.message, seg.slice(0, 120));
           }
           start = -1;
         }
@@ -1289,19 +1336,45 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     return o;
   }
-  // 一行一个对象分开解析：一行坏了只丢这一行，不会把后面整段一起吞掉（2026-12-10：一个没转义的引号让回答只剩两段字、图全没了）
+  // 跨行大括号平衡扫描（复用 scanStep）：支持多行格式化 JSON、字符串内裸换行修复，并隔离单行损坏对象
+  function scanMultiLine(chunk) {
+    const objs = [];
+    let rest = String(chunk || '');
+    while (rest) {
+      const st = createScan();
+      const res = scanStep(st, rest, { stopOnMultiLineDrop: true });
+      if (res.objs.length) objs.push(...res.objs);
+      if (res.tail < 0) break;
+      const nl = rest.indexOf('\n', res.tail);
+      if (nl < 0) break;
+      rest = rest.slice(nl + 1);
+    }
+    return objs;
+  }
+  // 保留逐行快速路径与单行坏行隔离特性；当逐行无法闭合对象或存在未解析行时，回退至跨行大括号平衡扫描
   function parseObjects(text) {
     const out = [];
+    const pendingLines = [];
     for (const line of String(text || '').split('\n')) {
       const s = line.trim();
-      if (!s) continue;
-      if (s[0] === '{' && s[s.length - 1] === '}') {
-        let o = null;
-        try { o = parseLoose(s); } catch { try { o = parseLoose(fixQuotes(s)); } catch { /* 下面再按括号找 */ } }
-        if (o) { out.push(o); continue; }
+      if (!s) {
+        if (pendingLines.length) pendingLines.push(line);
+        continue;
       }
-      out.push(...scan(s).objs);
+      if (!pendingLines.length) {
+        if (s[0] === '{' && s[s.length - 1] === '}') {
+          const parsed = parseSegment(s);
+          if (parsed.ok) { out.push(parsed.obj); continue; }
+        }
+        const lineRes = scan(s);
+        if (lineRes.objs.length && lineRes.tail < 0) {
+          out.push(...lineRes.objs);
+          continue;
+        }
+      }
+      pendingLines.push(line);
     }
+    if (pendingLines.length) out.push(...scanMultiLine(pendingLines.join('\n')));
     return out;
   }
   // 流式显示：把还没写完的对象补上引号和括号，先画出已经到的部分。
@@ -1843,8 +1916,23 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           } else renderPendingStatus(p);
         },
       });
-      const objs = parseObjects(r.text);
-      await settle(p, toBlocks(objs, objs.length ? '' : r.text), false, r.dropped);
+      const serverObjs = Array.isArray(r.blocks) && r.blocks.length ? r.blocks : null;
+      const serverBlocks = serverObjs ? toBlocks(serverObjs, '') : [];
+      let blocks;
+      let parsedCount;
+      if (serverBlocks.length) {
+        blocks = serverBlocks;
+        parsedCount = serverBlocks.length;
+      } else {
+        const objs = parseObjects(r.text);
+        blocks = toBlocks(objs, objs.length ? '' : r.text);
+        parsedCount = objs.length;
+      }
+      await settle(p, blocks, false, r.dropped, {
+        serverSaved: !!r.serverSaved,
+        serverObjects: Number(r.objects) || 0,
+        parsedCount,
+      });
     } catch (e) {
       const code = (e && e.code) || 'upstream_error';
       const blocks = toBlocks(parseObjects((e && e.text) || p.text), '');
@@ -1890,7 +1978,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       return lives.some((L) => L && L.id === qid) || !!(j.docs && j.docs['qa/' + qid]);
     } catch { return false; }
   }
-  async function settle(p, blocks, interrupted, dropped) {
+  async function settle(p, blocks, interrupted, dropped, meta) {
     clearPendingPreview(p);
     if (p.frame) { cancelAnimationFrame(p.frame); p.frame = 0; }
     if (S.pends.get(p.t || '') === p) S.pends.delete(p.t || '');
@@ -1903,7 +1991,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (S.draft && S.draft.t === p.t) S.draft = null;
     if (!settlePendingInPlace(p, qa)) renderStream();
     if (window.VLA11y) window.VLA11y.announce(interrupted ? '回答中断，已显示收到的部分' : '回答完成', { key: 'ask:' + p.qid, force: true });
-    if (await saveQA(qa)) autoTitle(qa);
+    const serverSaved = !!(meta && meta.serverSaved);
+    const serverObjects = meta && Number(meta.serverObjects) > 0 ? Number(meta.serverObjects) : 0;
+    const parsedCount = meta && Number.isFinite(Number(meta.parsedCount)) ? Number(meta.parsedCount) : blocks.length;
+    const skipSave = serverSaved && (!blocks.length || parsedCount === 0 || (serverObjects > 0 && parsedCount < serverObjects));
+    if (!skipSave && await saveQA(qa)) autoTitle(qa);
   }
 
   // ---------- 邀请他讲一讲 ----------
@@ -5361,7 +5453,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           const objs = parseObjects(q.raw);
           const fixed = Object.assign({}, q, { blocks: toBlocks(objs, objs.length ? '' : q.raw) });
           delete fixed.raw;
-          saveQA(fixed);
+          if (objs.length) saveQA(fixed);
           return fixed;
         });
         invalidateQAIndex();
@@ -5643,7 +5735,23 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         if (r.status === 422) throw fail('custom_format', { text: '', userMsg: '回答格式不对：' + ((j && j.message) || '解析不了') + '。原文留在这个浏览器里了，可以再问一次。' });
         throw fail('upstream_error', { text: '' });
       }
-      return { text: out.text };
+      const j = await r.json().catch(() => null);
+      const normalizedText = (j && typeof j.text === 'string' && j.text.trim())
+        ? j.text
+        : (j && typeof j.raw === 'string' && j.raw.trim())
+          ? j.raw
+          : out.text;
+      const serverBlocks = j && Array.isArray(j.blocks) ? j.blocks : null;
+      const serverObjects = j && Number.isFinite(Number(j.objects))
+        ? Number(j.objects)
+        : (serverBlocks ? serverBlocks.length : 0);
+      return {
+        text: normalizedText,
+        blocks: serverBlocks,
+        objects: serverObjects,
+        repaired: !!(j && j.repaired),
+        serverSaved: true,
+      };
     }
     async function sample(turns, opts) {
       opts = opts || {};
