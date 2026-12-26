@@ -960,3 +960,188 @@ test('serve.mjs checkAnswer and validateBlocks agree on valid structured views w
   assert.equal(badCa.gates.svg_root_and_viewbox, false);
   assert.deepEqual(badCa.gates, badVb.gates);
 });
+
+test('template.html settle() persists card: true for card QAs and omits card for regular QAs', async () => {
+  const html = fs.readFileSync(path.join(HERE, 'template.html'), 'utf8');
+  const startMarker = '  async function settle(p, blocks, interrupted, dropped) {';
+  const endMarker = '\n  // ---------- 邀请他讲一讲 ----------';
+  const startIdx = html.indexOf(startMarker);
+  const endIdx = html.indexOf(endMarker, startIdx);
+  assert.ok(startIdx >= 0 && endIdx > startIdx, 'Could not locate settle() in template.html');
+
+  const saved = [];
+  const clean = (o) => JSON.parse(JSON.stringify(o));
+  const snippet = html.slice(startIdx, endIdx) + '\n;({ settle });';
+  const ctx = vm.createContext({
+    window: {},
+    S: { pends: new Map(), stepAt: {}, qas: [], draft: null },
+    clearPendingPreview: () => {},
+    cancelAnimationFrame: () => {},
+    newId: () => 'qa-fallback',
+    now: () => '2026-01-01T00:00:00Z',
+    pickInvite: () => null,
+    invalidateQAIndex: () => {},
+    renderStream: () => {},
+    saveQA: async (qa) => { saved.push(clean(qa)); return false; },
+    autoTitle: () => {},
+  });
+  const { settle } = vm.runInContext(snippet, ctx);
+
+  await settle(
+    { qid: 'qa-card-1', at: '2026-01-01T00:00:00Z', q: '卡片追问', t: 'th-1', card: true },
+    [{ t: 'text', md: '简短回答' }],
+    false,
+    0,
+  );
+  await settle(
+    { qid: 'qa-main-1', at: '2026-01-01T00:00:01Z', q: '主页面提问', t: '', card: false },
+    [{ t: 'text', md: '正常回答' }],
+    false,
+    0,
+  );
+
+  assert.equal(saved.length, 2);
+  assert.equal(saved[0].id, 'qa-card-1');
+  assert.equal(saved[0].card, true, 'card QA must persist card: true');
+  assert.equal(saved[1].id, 'qa-main-1');
+  assert.equal('card' in saved[1], false, 'regular QA must omit card field after clean()');
+});
+
+test('checkTopic() enforces card narrow-SVG warnings when qa.card === true', () => {
+  const wideSvg =
+    '<svg viewBox="0 0 720 200">' +
+    '<rect x="20" y="40" width="240" height="100" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="140" y="96" text-anchor="middle" font-size="16">左框</text>' +
+    '<rect x="440" y="40" width="240" height="100" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/>' +
+    '<text x="560" y="96" text-anchor="middle" font-size="16">右框</text>' +
+    '</svg>';
+  const blocks = [
+    { t: 'text', md: '窄卡示意图。' },
+    { t: 'view', kind: 'draw', title: '宽图', alt: '720x200', svg: wideSvg },
+  ];
+
+  const runWithQa = (qaObj) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-card-check-'));
+    try {
+      const dir = path.join(tmp, 'demo');
+      fs.mkdirSync(path.join(dir, 'data', 'qa'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'topic.json'),
+        JSON.stringify({ slug: 'demo', title: '测试', learner: '初学者', scope: '测试', brief: '底稿', starters: ['问'] }),
+      );
+      fs.writeFileSync(path.join(dir, 'data', 'qa', `${qaObj.id}.json`), JSON.stringify(qaObj));
+      return checkTopic(dir);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
+  const normalRes = runWithQa({ id: 'q1', q: '主页面图', at: '2026-01-01T00:00:00Z', blocks });
+  assert.deepEqual(normalRes.errors, []);
+  assert.deepEqual(normalRes.warnings, []);
+
+  const cardRes = runWithQa({ id: 'q2', q: '侧栏卡片图', at: '2026-01-01T00:00:00Z', card: true, blocks });
+  assert.deepEqual(cardRes.errors, []);
+  assert.ok(
+    cardRes.warnings.some((w) => /窄卡|300px|viewBox/.test(w)),
+    `Expected narrow-card SVG warning when card: true, got: ${JSON.stringify(cardRes.warnings)}`,
+  );
+});
+
+test('checkTopic() validates KaTeX syntax across text, fold, structured views, and SVG views without duplicates', () => {
+  // 1. Broken LaTeX in text, fold (title & md), formula, compare, and other structured views
+  const brokenCases = [
+    { label: 'text', block: { t: 'text', md: '推导：$\\frac{1}{2$' } },
+    { label: 'fold.title', block: { t: 'fold', kind: 'quiz', title: '求 $\\frac{a}{b$', md: '答案：$x = 1$' } },
+    { label: 'fold.md', block: { t: 'fold', kind: 'quiz', title: '自测题', md: '推导：$\\sqrt{x + 1$' } },
+    { label: 'formula', block: { t: 'view', kind: 'formula', title: '坏公式', tex: '\\frac{1}{2' } },
+    {
+      label: 'compare',
+      block: {
+        t: 'view',
+        kind: 'compare',
+        title: '对比',
+        items: [{ name: 'A' }, { name: 'B' }],
+        rows: [{ aspect: '复杂度', values: ['$O(\\log n)$', '$O(\\frac{1}{n$'] }],
+      },
+    },
+    {
+      label: 'tree',
+      block: {
+        t: 'view',
+        kind: 'tree',
+        title: '分类',
+        root: { name: '根', children: [{ name: '子项 $\\frac{1}{2$' }] },
+      },
+    },
+  ];
+
+  for (const { label, block } of brokenCases) {
+    const blocks = block.t === 'view' ? [{ t: 'text', md: '说明' }, block] : [block, VALID_VIEWS.formula];
+    const res = runCheckTopicWithBlocks(blocks);
+    assert.deepEqual(res.errors, [], `Unexpected errors for ${label}: ${res.errors.join('; ')}`);
+    const mathWarns = res.warnings.filter((w) => w.includes('LaTeX 公式语法错误'));
+    assert.equal(
+      mathWarns.length,
+      1,
+      `Expected exactly 1 LaTeX warning for ${label}, got ${mathWarns.length}: ${JSON.stringify(res.warnings)}`,
+    );
+  }
+
+  // 2. Broken LaTeX in SVG draw & steps views must be reported once (no double validateBlockMath call)
+  const brokenDrawSvg =
+    '<svg viewBox="0 0 720 220">' +
+    '<rect x="30" y="60" width="220" height="80" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="140" y="106" text-anchor="middle" font-size="16">$\\frac{1}{2$</text>' +
+    '</svg>';
+  const brokenDrawRes = runCheckTopicWithBlocks([
+    { t: 'text', md: '说明' },
+    { t: 'view', kind: 'draw', title: '坏公式图', alt: '坏公式', svg: brokenDrawSvg },
+  ]);
+  const drawMathWarns = brokenDrawRes.warnings.filter((w) => w.includes('LaTeX 公式语法错误'));
+  assert.equal(drawMathWarns.length, 1, `SVG draw math error must not be duplicated: ${JSON.stringify(brokenDrawRes.warnings)}`);
+
+  const brokenStepsRes = runCheckTopicWithBlocks([
+    { t: 'text', md: '说明' },
+    {
+      t: 'view',
+      kind: 'steps',
+      title: '分步坏公式',
+      alt: '两步',
+      steps: [{ md: '第一步 $\\frac{1}{2$' }, { md: '第二步 $x = 1$' }],
+      svg: VALID_STEPS_SVG,
+    },
+  ]);
+  const stepsMathWarns = brokenStepsRes.warnings.filter((w) => w.includes('LaTeX 公式语法错误'));
+  assert.equal(stepsMathWarns.length, 1, `SVG steps math error must not be duplicated: ${JSON.stringify(brokenStepsRes.warnings)}`);
+
+  // 3. Valid LaTeX across text, fold, structured views, and SVG produces 0 warnings
+  const validMathRes = runCheckTopicWithBlocks([
+    { t: 'text', md: '质能方程 $E = mc^2$ 与积分 $$\\int_0^1 x^2 \\, dx = \\frac{1}{3}$$。' },
+    { t: 'fold', kind: 'quiz', title: '求 $\\frac{d}{dx} x^2$', md: '答案：$2x$。' },
+    { t: 'view', kind: 'formula', title: '欧拉公式', tex: 'e^{i\\pi} + 1 = 0', read: '当 $\\theta = \\pi$ 时成立。' },
+    {
+      t: 'view',
+      kind: 'compare',
+      title: '复杂度对比',
+      items: [{ name: '二分' }, { name: '遍历' }],
+      rows: [{ aspect: '时间', values: ['$O(\\log n)$', '$O(n)$'] }],
+    },
+    VALID_VIEWS.draw,
+  ]);
+  assert.deepEqual(validMathRes.errors, []);
+  assert.deepEqual(validMathRes.warnings, []);
+
+  // 4. Missing-field text and fold blocks safely keep missing-field warnings without crashing
+  const missingRes = runCheckTopicWithBlocks([
+    { t: 'text' },
+    { t: 'fold', title: '只有标题' },
+    { t: 'fold', md: '只有正文' },
+    VALID_VIEWS.formula,
+  ]);
+  assert.deepEqual(missingRes.errors, []);
+  assert.ok(missingRes.warnings.some((w) => w.includes('text 缺 md')));
+  assert.equal(missingRes.warnings.filter((w) => w.includes('fold 要有 title 和 md')).length, 2);
+  assert.equal(missingRes.warnings.filter((w) => w.includes('LaTeX 公式语法错误')).length, 0);
+});
+

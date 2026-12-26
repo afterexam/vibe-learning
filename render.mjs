@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SVG_POLICY, validateViewBlock } from './visual-validator.mjs';
-import { VIEW_KINDS, SVG_VIEW_KINDS, validateStructuredView } from './view-schema.mjs';
+import { SVG_POLICY, validateViewBlock, validateBlockMath } from './visual-validator.mjs';
+import { VIEW_KINDS } from './view-schema.mjs';
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const SLUG = /^[a-z0-9][a-z0-9-]*$/;
@@ -328,15 +328,13 @@ function checkBlock(b, at, warnings, { card = false } = {}) {
   if (b.t === 'text' && !str(b.md)) warnings.push(`${at}：text 缺 md`);
   if (b.t === 'img' && !(Array.isArray(b.items) && b.items.length && b.items.every((it) => str(it?.src)))) warnings.push(`${at}：img 要有 items，每一项要有 src`);
   if (b.t === 'fold' && (!str(b.title) || !str(b.md))) warnings.push(`${at}：fold 要有 title 和 md`);
+  if (b.t === 'text' || b.t === 'fold') {
+    const mr = validateBlockMath(b, { where: at });
+    for (const err of mr.errors) warnings.push(err);
+  }
   if (b.t !== 'view') return;
   if (!VIEW_KINDS.includes(b.kind)) { warnings.push(`${at}：kind「${b.kind}」不认识，只能是 ${VIEW_KINDS.join(' / ')}`); return; }
-  if (SVG_VIEW_KINDS.includes(b.kind)) {
-    const vr = validateViewBlock(b, { where: at, card });
-    for (const err of vr.errors) warnings.push(err);
-    for (const warn of vr.warnings || []) warnings.push(warn);
-  } else {
-    const sr = validateStructuredView(b, { where: at });
-    for (const err of sr.errors) warnings.push(err);
-    for (const warn of sr.warnings) warnings.push(warn);
-  }
+  const vr = validateViewBlock(b, { where: at, card });
+  for (const err of vr.errors) warnings.push(err);
+  for (const warn of vr.warnings || []) warnings.push(warn);
 }
