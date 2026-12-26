@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { HERE, codeRev, codeRevAsync } from '../render.mjs';
+import { FAKE_REDUCED_MOTION } from './fixtures/reduced-motion.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVE = path.join(REPO, 'serve.mjs');
@@ -110,7 +111,7 @@ async function withCdpPage(url, { width = 1280, height = 900 } = {}, fn) {
     await send('Page.enable');
     await send('Runtime.enable');
     await send('Page.addScriptToEvaluateOnNewDocument', {
-      source: `try { localStorage.setItem('vl-tour-home', '1'); localStorage.setItem('vl-tour-learn', '1'); localStorage.removeItem('vl-motion-paused'); } catch {}`,
+      source: `try { localStorage.setItem('vl-tour-home', '1'); localStorage.setItem('vl-tour-learn', '1'); } catch {} ${FAKE_REDUCED_MOTION}`,
     });
     await send('Page.navigate', { url });
     await sleep(1200);
@@ -326,20 +327,16 @@ test('headless Chrome verifies all 5 SVG scenarios on home.html and parity with 
       const fastAnim = svg4?.querySelector('[id$="fast-blink"] animate');
       const safeAnim = svg4?.querySelector('[id$="safe-move"] animate');
 
-      // 5. data-anim="pulse" + #btn-motion
+      // 5. data-anim="pulse" + 系统减少动态
       const c5 = byTitle('5.');
       const svg5 = c5?.querySelector('.dw > svg');
       const pulseEl = svg5?.querySelector('[data-anim="pulse"]');
-      const btnMotion = document.getElementById('btn-motion');
       const before = {
-        btnHidden: btnMotion ? btnMotion.hidden : true,
-        pressed: btnMotion ? btnMotion.getAttribute('aria-pressed') : null,
         hasPulseClass: pulseEl ? pulseEl.classList.contains('st-pulse-on') : false,
         animName: pulseEl ? getComputedStyle(pulseEl).animationName : '',
       };
-      if (btnMotion) btnMotion.click();
+      window.__reduceMotion(true);
       const after = {
-        pressed: btnMotion ? btnMotion.getAttribute('aria-pressed') : null,
         hasPulseClass: pulseEl ? pulseEl.classList.contains('st-pulse-on') : false,
         animName: pulseEl ? getComputedStyle(pulseEl).animationName : '',
       };
@@ -401,14 +398,11 @@ test('headless Chrome verifies all 5 SVG scenarios on home.html and parity with 
   assert.equal(homeRes.smil.fastHasDur, false, 'dur="10ms" must be stripped in home.html');
   assert.equal(homeRes.smil.safeDur, '1.5s', 'dur="1.5s" must be preserved in home.html');
 
-  // 5. data-anim="pulse" + #btn-motion
-  assert.equal(homeRes.pulse.before.btnHidden, false, '#btn-motion should be visible when data-anim="pulse" is present');
-  assert.equal(homeRes.pulse.before.pressed, 'false');
+  // 5. data-anim="pulse" + 系统减少动态
   assert.equal(homeRes.pulse.before.hasPulseClass, true, 'Pulse element should have .st-pulse-on before pause');
   assert.equal(homeRes.pulse.before.animName, 'st-pulse', 'Pulse element should run st-pulse animation');
-  assert.equal(homeRes.pulse.after.pressed, 'true', 'Clicking #btn-motion should set aria-pressed="true"');
-  assert.equal(homeRes.pulse.after.hasPulseClass, false, 'Clicking #btn-motion should remove .st-pulse-on');
-  assert.equal(homeRes.pulse.after.animName, 'none', 'Clicking #btn-motion should stop st-pulse animation');
+  assert.equal(homeRes.pulse.after.hasPulseClass, false, 'Reduced motion should remove .st-pulse-on');
+  assert.equal(homeRes.pulse.after.animName, 'none', 'Reduced motion should stop st-pulse animation');
 
   // Also verify learning page (template.html) parity on the same topic
   const learnRes = await withCdpPage(`${base}/${slug}/`, { width: 1280, height: 1000 }, async ({ evaluate }) => {
@@ -495,7 +489,7 @@ test('home.html safely degrades without errors when window.katex is unavailable'
   assert.match(res.textContent, /E = mc\^2/, 'Original text should remain intact');
 });
 
-test('home.html initializes declarative SVG motion custom properties and #btn-motion pauses/resumes draw, pulse, and SMIL', { skip: !CHROME }, async (t) => {
+test('home.html initializes declarative SVG motion custom properties and follows system reduced motion for draw, pulse, and SMIL', { skip: !CHROME }, async (t) => {
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-home-motion-e2e-'));
   t.after(() => fs.rmSync(tmpHome, { recursive: true, force: true }));
 
@@ -505,7 +499,7 @@ test('home.html initializes declarative SVG motion custom properties and #btn-mo
   fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({
     slug,
     title: '首页声明式动效回归',
-    scope: '验证首页收藏思维模型的 --st-* 变量初始化与暂停按钮联动',
+    scope: '验证首页收藏思维模型的 --st-* 变量初始化与系统减少动态联动',
     learner: '测试学习者',
     starters: ['测试'],
   }));
@@ -544,7 +538,6 @@ test('home.html initializes declarative SVG motion custom properties and #btn-mo
       const scaleEl = q('hm-scale');
       const rotateEl = q('hm-rotate');
       const pulseEl = q('hm-pulse');
-      const btn = document.getElementById('btn-motion');
 
       const vars = {
         len: parseFloat(drawEl.style.getPropertyValue('--st-len')),
@@ -556,18 +549,15 @@ test('home.html initializes declarative SVG motion custom properties and #btn-mo
         rot: rotateEl.style.getPropertyValue('--st-rot'),
       };
       const before = {
-        btnHidden: btn.hidden,
-        pressed: btn.getAttribute('aria-pressed'),
         pulseOn: pulseEl.classList.contains('st-pulse-on'),
         pulseAnim: getComputedStyle(pulseEl).animationName,
         smilPaused: typeof svg.animationsPaused === 'function' ? svg.animationsPaused() : null,
       };
 
-      // Force draw active then click pause to verify mid-draw pause clears .st-draw and disables transitions
+      // Force draw active then turn on reduced motion to verify mid-draw pause clears .st-draw and disables transitions
       drawEl.classList.add('st-draw');
-      btn.click();
+      window.__reduceMotion(true);
       const paused = {
-        pressed: btn.getAttribute('aria-pressed'),
         rootPaused: document.documentElement.classList.contains('vl-motion-paused'),
         hasDraw: drawEl.classList.contains('st-draw'),
         dashArray: getComputedStyle(drawEl).strokeDasharray,
@@ -577,9 +567,8 @@ test('home.html initializes declarative SVG motion custom properties and #btn-mo
         smilPaused: typeof svg.animationsPaused === 'function' ? svg.animationsPaused() : null,
       };
 
-      btn.click();
+      window.__reduceMotion(false);
       const resumed = {
-        pressed: btn.getAttribute('aria-pressed'),
         rootPaused: document.documentElement.classList.contains('vl-motion-paused'),
         pulseOn: pulseEl.classList.contains('st-pulse-on'),
         pulseAnim: getComputedStyle(pulseEl).animationName,
@@ -598,13 +587,10 @@ test('home.html initializes declarative SVG motion custom properties and #btn-mo
   assert.equal(res.vars.scale, '0.75');
   assert.equal(res.vars.rot, '-15deg');
 
-  assert.equal(res.before.btnHidden, false);
-  assert.equal(res.before.pressed, 'false');
   assert.equal(res.before.pulseOn, true);
   assert.equal(res.before.pulseAnim, 'st-pulse');
   assert.equal(res.before.smilPaused, false);
 
-  assert.equal(res.paused.pressed, 'true');
   assert.equal(res.paused.rootPaused, true);
   assert.equal(res.paused.hasDraw, false, 'pausing motion on home must clear .st-draw');
   assert.equal(res.paused.dashArray, '6px, 4px', 'pausing motion on home must restore dashed stroke-dasharray');
@@ -613,7 +599,6 @@ test('home.html initializes declarative SVG motion custom properties and #btn-mo
   assert.equal(res.paused.pulseAnim, 'none');
   assert.equal(res.paused.smilPaused, true);
 
-  assert.equal(res.resumed.pressed, 'false');
   assert.equal(res.resumed.rootPaused, false);
   assert.equal(res.resumed.pulseOn, true);
   assert.equal(res.resumed.pulseAnim, 'st-pulse');

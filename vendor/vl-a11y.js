@@ -113,68 +113,20 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => bindSkipLinks(document), { once: true });
   else bindSkipLinks(document);
 
-  // ---------- 共享 SMIL / 脉冲动效控制器（WCAG 2.2 SC 2.2.2） ----------
-  const DEFAULT_MOTION_KEY = 'vl-motion-paused';
+  // ---------- 共享 SMIL / 脉冲动效控制器：跟随系统的「减少动态效果」 ----------
   const SMIL_SEL = 'animate, animateTransform';
   const PULSE_SEL = '[data-anim="pulse"], [data-motion="pulse"]';
-  const ANIM_SEL = '.dw [data-anim]:not([data-anim=""]), .dw [data-motion]:not([data-motion=""]), .st';
 
   function initMotionControl(options) {
     const opts = options || {};
-    const storageKey = opts.storageKey || DEFAULT_MOTION_KEY;
     const root = opts.root || document;
-    const autoHide = !!opts.autoHide;
-    const labels = Object.assign({ pause: '暂停动画', resume: '恢复动画' }, opts.labels || {});
     const onChange = typeof opts.onChange === 'function' ? opts.onChange : null;
-
-    let memPref = null;
-    function readPref() {
-      try {
-        const v = localStorage.getItem(storageKey);
-        if (v === '1') return true;
-        if (v === '0') return false;
-        return null;
-      } catch {
-        return memPref;
-      }
-    }
-    function writePref(val) {
-      memPref = val;
-      try {
-        if (val === null) localStorage.removeItem(storageKey);
-        else localStorage.setItem(storageKey, val ? '1' : '0');
-      } catch { /* 无痕模式或存储受限时降级为内存状态 */ }
-    }
-
     const rmq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
-    let systemReduced = !!(rmq && rmq.matches);
-    let userPref = readPref();
+    let reduced = !!(rmq && rmq.matches);
+    // 以前有「暂停动画」按钮，点过的人浏览器里还存着这一条：清掉，不然动画一直停着又没处恢复
+    try { localStorage.removeItem('vl-motion-paused'); } catch { /* 隐私模式 */ }
 
-    function isPaused() {
-      return userPref !== null ? userPref : systemReduced;
-    }
-
-    function resolveButton() {
-      if (!opts.button) return null;
-      if (typeof opts.button === 'string') return document.querySelector(opts.button);
-      return opts.button;
-    }
-
-    function hasAnimatedSvg(scope) {
-      const target = scope || root || document;
-      if (!target || !target.querySelector) return false;
-      return !!(target.querySelector('.dw svg animate, .dw svg animateTransform') || target.querySelector(ANIM_SEL));
-    }
-
-    function updateButton() {
-      const btn = resolveButton();
-      if (!btn) return;
-      const paused = isPaused();
-      setPressed(btn, paused);
-      btn.classList.toggle('on', paused);
-      btn.textContent = paused ? labels.resume : labels.pause;
-      if (autoHide) btn.hidden = !hasAnimatedSvg(root || document);
-    }
+    const isPaused = () => reduced;
 
     function syncSvg(svg, paused) {
       if (!svg || !svg.querySelector || !svg.querySelector(SMIL_SEL)) return;
@@ -193,65 +145,31 @@
     }
 
     function sync(scope) {
-      const target = scope || root || document;
-      const paused = isPaused();
+      const target = scope || root;
       if (document.documentElement) {
-        document.documentElement.classList.toggle('vl-motion-paused', paused);
+        document.documentElement.classList.toggle('vl-motion-paused', reduced);
       }
       if (target && target.nodeType === 1 && target.tagName && target.tagName.toLowerCase() === 'svg') {
-        syncSvg(target, paused);
+        syncSvg(target, reduced);
       } else if (target && target.querySelectorAll) {
-        target.querySelectorAll('.dw svg').forEach((svg) => syncSvg(svg, paused));
+        target.querySelectorAll('.dw svg').forEach((svg) => syncSvg(svg, reduced));
         target.querySelectorAll(PULSE_SEL).forEach((el) => {
           if (el.closest('.st, .st-pic')) {
-            if (paused) el.classList.remove('st-pulse-on');
+            if (reduced) el.classList.remove('st-pulse-on');
           } else if (el.closest('.dw')) {
-            el.classList.toggle('st-pulse-on', !paused);
+            el.classList.toggle('st-pulse-on', !reduced);
           }
         });
       }
-      updateButton();
-      return paused;
+      return reduced;
     }
-
-    function setPaused(nextPaused, setOpts) {
-      const prev = isPaused();
-      const val = !!nextPaused;
-      // 恢复到与系统偏好一致的状态时删除本地覆盖，避免后续开启系统「减少动态」被旧的 '0' 覆盖
-      const nextPref = val === systemReduced ? null : val;
-      userPref = nextPref;
-      if (!setOpts || setOpts.persist !== false) writePref(nextPref);
-      sync(root || document);
-      const cur = isPaused();
-      if (prev !== cur && onChange) {
-        try { onChange(cur); } catch { /* ignore */ }
-      }
-      if (!setOpts || setOpts.announce !== false) {
-        announce(cur ? '已暂停页面动画' : '已恢复页面动画', { key: 'motion', force: true });
-      }
-      return cur;
-    }
-
-    function toggle() {
-      return setPaused(!isPaused());
-    }
-
-    const onBtnClick = () => { toggle(); };
-    const btn = resolveButton();
-    if (btn) btn.addEventListener('click', onBtnClick);
 
     const onRmChange = (e) => {
-      const prev = isPaused();
-      systemReduced = !!(e ? e.matches : (rmq && rmq.matches));
-      // 系统切换减少动态时清除旧的「强制播放」覆盖，保证系统开启减少动态立即生效且不残留 '0'
-      if (userPref === false) {
-        userPref = null;
-        writePref(null);
-      }
-      sync(root || document);
-      const cur = isPaused();
-      if (prev !== cur && onChange) {
-        try { onChange(cur); } catch { /* ignore */ }
+      const prev = reduced;
+      reduced = !!(e ? e.matches : (rmq && rmq.matches));
+      sync(root);
+      if (prev !== reduced && onChange) {
+        try { onChange(reduced); } catch { /* ignore */ }
       }
     };
     if (rmq) {
@@ -259,35 +177,9 @@
       else if (typeof rmq.addListener === 'function') rmq.addListener(onRmChange);
     }
 
-    const onStorage = (e) => {
-      if (e && e.key !== storageKey) return;
-      const prev = isPaused();
-      userPref = readPref();
-      sync(root || document);
-      const cur = isPaused();
-      if (prev !== cur && onChange) {
-        try { onChange(cur); } catch { /* ignore */ }
-      }
-    };
-    window.addEventListener('storage', onStorage);
+    sync(root);
 
-    sync(root || document);
-
-    return {
-      isPaused,
-      setPaused,
-      toggle,
-      sync,
-      hasAnimatedSvg,
-      destroy() {
-        if (btn) btn.removeEventListener('click', onBtnClick);
-        if (rmq) {
-          if (typeof rmq.removeEventListener === 'function') rmq.removeEventListener('change', onRmChange);
-          else if (typeof rmq.removeListener === 'function') rmq.removeListener(onRmChange);
-        }
-        window.removeEventListener('storage', onStorage);
-      },
-    };
+    return { isPaused, sync };
   }
 
   // ---------- 共享无障碍悬浮提示控制器（WCAG 2.2 SC 1.4.13） ----------
