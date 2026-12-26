@@ -811,6 +811,11 @@ function parseSvgTransformMatrix(attrs) {
   return { matrix: cur, unparseable: false };
 }
 
+// 导出 2D SVG transform 矩阵解析辅助函数
+export function parseTransformMatrix(attrs) {
+  return parseSvgTransformMatrix(attrs).matrix;
+}
+
 // 解析 transform="translate(tx, ty)" 与 matrix(a, b, c, d, e, f) 平移分量
 function parseTranslateOffset(attrs) {
   const parsed = parseSvgTransformMatrix(attrs);
@@ -1478,6 +1483,205 @@ export const THEME_COLOR_TOKENS = Object.freeze({
   }),
 });
 
+export const THEME_TOKEN_COLORS = THEME_COLOR_TOKENS;
+
+const CSS_NAMED_COLORS = Object.freeze({
+  black: '#000000', white: '#FFFFFF', red: '#FF0000', green: '#008000', blue: '#0000FF',
+  yellow: '#FFFF00', orange: '#FFA500', gold: '#FFD700', amber: '#FFBF00',
+  cyan: '#00FFFF', aqua: '#00FFFF', magenta: '#FF00FF', fuchsia: '#FF00FF',
+  lime: '#00FF00', navy: '#000080', teal: '#008080', purple: '#800080',
+  maroon: '#800000', olive: '#808000', silver: '#C0C0C0', gray: '#808080', grey: '#808080',
+  lightgray: '#D3D3D3', lightgrey: '#D3D3D3', darkgray: '#A9A9A9', darkgrey: '#A9A9A9',
+  dimgray: '#696969', dimgrey: '#696969', slategray: '#708090', slategrey: '#708090',
+  pink: '#FFC0CB', lightpink: '#FFB6C1', hotpink: '#FF69B4', coral: '#FF7F50',
+  tomato: '#FF6347', salmon: '#FA8072', lightsalmon: '#FFA07A', darkorange: '#FF8C00',
+  orangered: '#FF4500', khaki: '#F0E68C', darkkhaki: '#BDB76B', lightyellow: '#FFFFE0',
+  lemonchiffon: '#FFFACD', lightgoldenrodyellow: '#FAFAD2', papayawhip: '#FFEFD5',
+  moccasin: '#FFE4B5', peachpuff: '#FFDAB9', palegoldenrod: '#EEE8AA', wheat: '#F5DEB3',
+  beige: '#F5F5DC', ivory: '#FFFFF0', cornsilk: '#FFF8DC', bisque: '#FFE4C4',
+  goldenrod: '#DAA520', darkgoldenrod: '#B8860B', peru: '#CD853F', tan: '#D2B48C',
+  brown: '#A52A2A', sienna: '#A0522D', chocolate: '#D2691E', crimson: '#DC143C',
+  firebrick: '#B22222', darkred: '#8B0000', indigo: '#4B0082', violet: '#EE82EE',
+  plum: '#DDA0DD', orchid: '#DA70D6', lavender: '#E6E6FA', thistle: '#D8BFD8',
+  skyblue: '#87CEEB', lightskyblue: '#87CEFA', deepskyblue: '#00BFFF', lightblue: '#ADD8E6',
+  steelblue: '#4682B4', royalblue: '#4169E1', dodgerblue: '#1E90FF', cornflowerblue: '#6495ED',
+  darkblue: '#00008B', midnightblue: '#191970', turquoise: '#40E0D0', lightgreen: '#90EE90',
+  palegreen: '#98FB98', springgreen: '#00FF7F', mediumseagreen: '#3CB371', seagreen: '#2E8B57',
+  forestgreen: '#228B22', darkgreen: '#006400', yellowgreen: '#9ACD32', chartreuse: '#7FFF00',
+  mintcream: '#F5FFFA', honeydew: '#F0FFF0', aliceblue: '#F0F8FF', whitesmoke: '#F5F5F5',
+  ghostwhite: '#F8F8FF', snow: '#FFFAFA', seashell: '#FFF5EE', linen: '#FAF0E6',
+  oldlace: '#FDF5E6', floralwhite: '#FFFAF0', antiquewhite: '#FAEBD7',
+});
+
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const clamp255 = (v) => (v < 0 ? 0 : v > 255 ? 255 : v);
+
+function splitTopLevelCommas(str) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '(') depth++;
+    else if (ch === ')' && depth > 0) depth--;
+    else if (ch === ',' && depth === 0) {
+      parts.push(str.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  const tail = str.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function parseHexColor(s) {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(s);
+  if (!m) return null;
+  const h = m[1];
+  if (h.length === 3 || h.length === 4) {
+    const r = parseInt(h[0] + h[0], 16);
+    const g = parseInt(h[1] + h[1], 16);
+    const b = parseInt(h[2] + h[2], 16);
+    const a = h.length === 4 ? parseInt(h[3] + h[3], 16) / 255 : 1;
+    return { r, g, b, a };
+  }
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  const a = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
+  return { r, g, b, a };
+}
+
+function parseRgbChannel(tok) {
+  const pct = /^([+-]?(?:\d+\.?\d*|\.\d+))%$/.exec(tok);
+  if (pct) return clamp255((Number(pct[1]) / 100) * 255);
+  const num = /^([+-]?(?:\d+\.?\d*|\.\d+))$/.exec(tok);
+  if (num) return clamp255(Number(num[1]));
+  return null;
+}
+
+function parseRgbFunc(s) {
+  const m = /^rgba?\(\s*([^)]+)\s*\)$/i.exec(s);
+  if (!m) return null;
+  const body = m[1].trim();
+  let rgbPart = body;
+  let alphaPart = null;
+  const slashIdx = body.indexOf('/');
+  if (slashIdx !== -1) {
+    rgbPart = body.slice(0, slashIdx).trim();
+    alphaPart = body.slice(slashIdx + 1).trim();
+  }
+  const tokens = rgbPart.includes(',')
+    ? rgbPart.split(',').map((t) => t.trim()).filter(Boolean)
+    : rgbPart.split(/\s+/).filter(Boolean);
+  if (tokens.length < 3) return null;
+  const r = parseRgbChannel(tokens[0]);
+  const g = parseRgbChannel(tokens[1]);
+  const b = parseRgbChannel(tokens[2]);
+  if (r == null || g == null || b == null) return null;
+  let a = 1;
+  const rawAlpha = alphaPart ?? (tokens.length >= 4 ? tokens[3] : null);
+  if (rawAlpha != null) {
+    const parsedA = parseOpacityValue(rawAlpha);
+    if (parsedA == null) return null;
+    a = parsedA;
+  }
+  return { r, g, b, a };
+}
+
+function parseColorMixArg(part) {
+  const trimmed = part.trim();
+  const tailPct = /^(.*?)\s+([+-]?(?:\d+\.?\d*|\.\d+))%$/.exec(trimmed);
+  if (tailPct && tailPct[1].trim()) {
+    const p = Number(tailPct[2]);
+    if (Number.isFinite(p) && p >= 0 && p <= 100) {
+      return { colorExpr: tailPct[1].trim(), pct: p };
+    }
+  }
+  const headPct = /^([+-]?(?:\d+\.?\d*|\.\d+))%\s+(.*)$/.exec(trimmed);
+  if (headPct && headPct[2].trim()) {
+    const p = Number(headPct[1]);
+    if (Number.isFinite(p) && p >= 0 && p <= 100) {
+      return { colorExpr: headPct[2].trim(), pct: p };
+    }
+  }
+  return { colorExpr: trimmed, pct: null };
+}
+
+// 解析单色表达式为 { r, g, b, a }（支持语义令牌、#hex、rgb/rgba、命名色、color-mix(in srgb, ...)）
+export function resolveSvgColor(raw, theme = 'dark', depth = 0) {
+  if (depth > 8 || raw == null) return null;
+  const s = String(raw).replace(/\s*!important\s*$/i, '').trim();
+  if (!s) return null;
+  const lower = s.toLowerCase();
+  if (lower === 'none' || lower === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+  const palette = THEME_TOKEN_COLORS[theme] || THEME_TOKEN_COLORS.dark;
+  if (lower === 'currentcolor') return resolveSvgColor(palette['--ink'], theme, depth + 1);
+
+  if (lower.startsWith('--')) {
+    const tokVal = palette[lower];
+    return tokVal ? resolveSvgColor(tokVal, theme, depth + 1) : null;
+  }
+
+  if (/^var\(/i.test(s) && s.endsWith(')')) {
+    const inner = s.slice(4, -1).trim();
+    const parts = splitTopLevelCommas(inner);
+    if (!parts.length) return null;
+    const tokName = parts[0].trim().toLowerCase();
+    if (palette[tokName]) return resolveSvgColor(palette[tokName], theme, depth + 1);
+    if (parts.length >= 2) return resolveSvgColor(parts.slice(1).join(','), theme, depth + 1);
+    return null;
+  }
+
+  if (s.startsWith('#')) return parseHexColor(s);
+  if (/^rgba?\(/i.test(s)) return parseRgbFunc(s);
+  if (CSS_NAMED_COLORS[lower]) return parseHexColor(CSS_NAMED_COLORS[lower]);
+
+  if (/^color-mix\(/i.test(s) && s.endsWith(')')) {
+    const inner = s.slice(10, -1).trim();
+    const parts = splitTopLevelCommas(inner);
+    if (parts.length !== 3) return null;
+    if (!/^in\s+srgb(?:-linear)?$/i.test(parts[0].trim())) return null;
+    const a1 = parseColorMixArg(parts[1]);
+    const a2 = parseColorMixArg(parts[2]);
+    const c1 = resolveSvgColor(a1.colorExpr, theme, depth + 1);
+    const c2 = resolveSvgColor(a2.colorExpr, theme, depth + 1);
+    if (!c1 || !c2) return null;
+    let p1 = a1.pct;
+    let p2 = a2.pct;
+    if (p1 == null && p2 == null) { p1 = 50; p2 = 50; }
+    else if (p1 == null) p1 = Math.max(0, 100 - p2);
+    else if (p2 == null) p2 = Math.max(0, 100 - p1);
+    const sum = p1 + p2;
+    if (sum <= 0) return null;
+    const alphaMult = sum < 100 ? sum / 100 : 1;
+    const w1 = p1 / sum;
+    const w2 = p2 / sum;
+    const aMix = w1 * c1.a + w2 * c2.a;
+    if (aMix <= 1e-9) return { r: 0, g: 0, b: 0, a: 0 };
+    return {
+      r: (w1 * c1.a * c1.r + w2 * c2.a * c2.r) / aMix,
+      g: (w1 * c1.a * c1.g + w2 * c2.a * c2.g) / aMix,
+      b: (w1 * c1.a * c1.b + w2 * c2.a * c2.b) / aMix,
+      a: clamp01(aMix * alphaMult),
+    };
+  }
+
+  return null;
+}
+
+// Porter-Duff source-over Alpha 合成（假定底色 bg 不透明）
+export function compositeOver(fg, alpha, bg) {
+  const a = clamp01(alpha);
+  const inv = 1 - a;
+  return {
+    r: fg.r * a + bg.r * inv,
+    g: fg.g * a + bg.g * inv,
+    b: fg.b * a + bg.b * inv,
+    a: 1,
+  };
+}
+
 // 允许作为实心文字容器底色的语义令牌白名单
 export const ALLOWED_TEXT_CONTAINER_FILL_TOKENS = Object.freeze(new Set([
   '--paper',
@@ -1558,9 +1762,11 @@ function relativeLuminanceSrgb([r, g, b]) {
   return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
 }
 
-function wcagContrastRatio(rgb1, rgb2) {
-  const l1 = relativeLuminanceSrgb(rgb1);
-  const l2 = relativeLuminanceSrgb(rgb2);
+export function wcagContrastRatio(rgb1, rgb2) {
+  const c1 = Array.isArray(rgb1) ? rgb1 : [rgb1.r, rgb1.g, rgb1.b];
+  const c2 = Array.isArray(rgb2) ? rgb2 : [rgb2.r, rgb2.g, rgb2.b];
+  const l1 = relativeLuminanceSrgb(c1);
+  const l2 = relativeLuminanceSrgb(c2);
   const [hi, lo] = l1 >= l2 ? [l1, l2] : [l2, l1];
   return (hi + 0.05) / (lo + 0.05);
 }
