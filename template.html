@@ -1990,7 +1990,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     clearPendingPreview(p);
     if (p.frame) { cancelAnimationFrame(p.frame); p.frame = 0; }
     if (S.pends.get(p.t || '') === p) S.pends.delete(p.t || '');
-    const qa = { id: p.qid || newId(), at: p.at || now(), q: p.q, images: p.images, fnames: p.fnames, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, blocks, interrupted: interrupted || undefined, dropped: dropped > 0 ? dropped : undefined };
+    const qa = { id: p.qid || newId(), at: p.at || now(), q: p.q, images: p.images, fnames: p.fnames, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, card: p.card || undefined, blocks, interrupted: interrupted || undefined, dropped: dropped > 0 ? dropped : undefined };
     if (!p.card && !interrupted) qa.invite = pickInvite(qa) || undefined;
     const pre = 'pending:' + p.qid + ':';
     for (const k of Object.keys(S.stepAt)) if (k.startsWith(pre)) { S.stepAt[qa.id + ':' + k.slice(pre.length)] = S.stepAt[k]; delete S.stepAt[k]; }
