@@ -36,7 +36,7 @@
 
 ## 换成别的 AI（Codex 等）
 
-已经接了 Antigravity：`startAgent()` 按 `VIBE_LEARNING_AGENT` 或数据目录 `settings.json` 的 `agent`（`claude` | `agy` | `app`）分给 `startClaude()`、`startAgy()` 或 `startApp()`。`app` 是 Antigravity 2.0 插件模式：题目排进队列，2.0 里的面板（`antigravity/app.html`，MCP Apps 视图）经 `mcp-server.mjs` 的 `next_request` 取走，用 `ui/message` 交给 2.0 的 agent，agent 调 `submit_answer` 交回；插件清单是 `plugin.json` 和 `mcp_config.json`。都没写时，找得到 `claude` 用 claude，否则找得到 `agy` 用 agy。`startAgy()` 用 `--input-format stream-json --output-format stream-json --mode accept-edits` 从 stdin 发一条消息，读 `step_update` 的 `text_delta` 和 tool 步骤、`result` 收尾。agy 没有按次的工具白名单，权限差异见 README「在 Windows 上用 Antigravity」。Windows 安装是 `install.ps1`。
+已经接了 Antigravity：`startAgent()` 按 `VIBE_LEARNING_AGENT` 或数据目录 `settings.json` 的 `agent`（`claude` | `agy` | `app`）分给 `startClaude()`、`startAgy()` 或 `startApp()`。`app` 是 Antigravity 2.0 插件模式：题目排进队列，2.0 里的面板（`antigravity/app.html`，MCP Apps 视图）经 `mcp-server.mjs` 的 `next_request` 取走，用 `ui/message` 交给 2.0 的 agent，agent 调 `submit_answer` 交回；插件清单是 `plugin.json` 和 `mcp_config.json`。都没写时，找得到 `claude` 用 claude，否则找得到 `agy` 用 agy。`startAgy()` 用 `--input-format stream-json --output-format stream-json --mode accept-edits` 从 stdin 发一条消息，读 `step_update` 的 `text_delta` 和 tool 步骤、`result` 收尾。agy 没有按次的工具白名单，权限差异见 `docs/install.md`「在 Windows 上用 Antigravity」。Windows 安装是 `install.ps1`。
 
 原来只有 `startAgent()` 在调 `claude -p`：输入是一段文字（提示词），输出要边写边交出文字（`onDelta`），查资料时报个状态（`onStatus`），最后给出全文。换成别的命令行 AI，改这一个函数，再照 `CLAUDE_TOOLS` 的意思给它同样的权限（能上网、只读项目文件夹、只写 `files/`、不能运行命令）。画图的质量要实际问几个问题看看，回答格式在 `answer-spec.md`。
 
@@ -66,6 +66,7 @@
 | `mac/make-app.mjs` | `node mac/make-app.mjs [文件夹]`：做「Vibe Learning.app」，点它等于运行 `node serve.mjs`。应用里记着 node、这个文件夹的位置和做的时候的 PATH；每次打开从登录 shell 里取代理设置交给 claude。名字不要改：改了，用户桌面上的快捷方式会失效 |
 | `mac/icon.svg`、`mac/icon.icns` | 应用的图标。改了 `icon.svg`，用无头 Chrome 截成 1024 的透明 PNG，`sips` 缩成各个尺寸，`iconutil` 生成 `icon.icns`。图里不要自带阴影，系统会加 |
 | `vendor/` | 页面用的开源库（marked、DOMPurify、KaTeX），服务从 `/_vendor/` 发给页面，不从 CDN 取 |
+| `docs/install.md` | 三种用法怎么装、怎么配：服务器、Mac、Windows |
 | `docs/design.md` | 设计记录 |
 | `docs/learning-science.md` | 设计背后的研究证据 |
 | `docs/deploy.md`、`scripts/deploy-server.mjs` | 自动上线：每天夜里把 `main` 上测过的上一次，不正常自动退回。怎么装、怎么停 |
