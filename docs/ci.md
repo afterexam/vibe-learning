@@ -8,7 +8,7 @@
 | 版本发布 | `.github/workflows/release.yml` | 推送 `v*` 版本标签 | 不要（仅用内置 `GITHUB_TOKEN` 与 OIDC） |
 | 自动合并 Stitch 的 PR | `.github/workflows/stitch-auto-merge.yml` | `main` 上的 `ci` 或 `stitch/**` 分支的 `ci` / `eval-live-visual` 成功时、合完一个后接着、定时兜底、手动（默认只看不合） | 不要（仅用内置 `GITHUB_TOKEN`） |
 | 真模型出图评测 | `.github/workflows/eval-live-visual.yml` | 手动、每天北京时间 02:30（main）、`google-labs-stitch[bot]` 的 `stitch/*` PR 自动触发（前置 `gate` 按视觉路径过滤，未命中则跳过实测且 `eval` 汇总检查返回通过）、其他同仓库 PR 带 `live-eval` 标签时强制运行 | 仅实际执行 `live-eval` 作业时要（放在 environment `live-eval`）；前置 `gate` 和汇总 `eval` 作业不用密钥 |
-| 自动上线 | `.github/workflows/deploy.yml` | `main` 上的 `ci` 成功时、自动合并一个 Stitch 的 PR 之后、手动。见 `docs/deploy.md` | 要，只在 environment `production` 里 |
+| 自动上线 | `.github/workflows/deploy.yml` | 每天北京时间 3 点到 8 点之间一次、手动。见 `docs/deploy.md` | 要，只在 environment `production` 里 |
 
 ## 离线 CI 做什么
 

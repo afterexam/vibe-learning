@@ -68,7 +68,7 @@
 | `vendor/` | 页面用的开源库（marked、DOMPurify、KaTeX），服务从 `/_vendor/` 发给页面，不从 CDN 取 |
 | `docs/design.md` | 设计记录 |
 | `docs/learning-science.md` | 设计背后的研究证据 |
-| `docs/deploy.md`、`scripts/deploy-server.mjs` | 自动上线：`main` 测过就上，不正常自动退回。怎么装、怎么停 |
+| `docs/deploy.md`、`scripts/deploy-server.mjs` | 自动上线：每天夜里把 `main` 上测过的上一次，不正常自动退回。怎么装、怎么停 |
 | `docs/images/` | `README.md` 里的截图 |
 
 服务固定在 `127.0.0.1:4178`（`VIBE_LEARNING_PORT` 可改），数据目录 `~/.vibe-learning/`（`VIBE_LEARNING_HOME` 可改），见 `schema.md`。`serve.mjs`、`render.mjs`、`access.mjs`、`permissions.mjs` 改过以后再运行 `node serve.mjs`，会自动重启服务；`template.html`、`home.html`、`answer-spec.md` 改了不用重启，开着的页面两秒内自己刷新。
