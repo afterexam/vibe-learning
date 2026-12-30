@@ -105,4 +105,6 @@ test('服务用到的每个文件改了，都算代码变了', () => {
   const src = fs.readFileSync(path.join(REPO, 'serve.mjs'), 'utf8');
   const code = /const CODE = [^\n]*/.exec(src)[0];
   for (const [, f] of src.matchAll(/^import .* from '\.\/([\w-]+\.mjs)';/gm)) assert.ok(code.includes(`'${f}'`), f);
+  const list = (f) => /\['serve\.mjs',[^\]]*\]/.exec(fs.readFileSync(path.join(REPO, f), 'utf8'))[0];
+  for (const f of ['mcp-server.mjs', 'scripts/deploy-server.mjs']) assert.equal(list(f), list('serve.mjs'), f + ' 算得不一样，会把好好的服务当旧的重启');
 });

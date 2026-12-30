@@ -15,7 +15,7 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_SERVER = path.join(REPO, 'mcp-server.mjs');
 const SERVE = path.join(REPO, 'serve.mjs');
 const SERVER_CODE = String(
-  Math.max(...['serve.mjs', 'render.mjs', 'access.mjs', 'permissions.mjs'].map((f) => fs.statSync(path.join(REPO, f)).mtimeMs)),
+  Math.max(...['serve.mjs', 'render.mjs', 'access.mjs', 'permissions.mjs', 'visual-validator.mjs', 'view-schema.mjs', 'answer-repair.mjs', 'mastery.mjs', 'profile.mjs', 'feedback.mjs', 'mcp-read.mjs', 'sentry.mjs'].map((f) => fs.statSync(path.join(REPO, f)).mtimeMs)),
 );
 
 const VALID_SVG =
