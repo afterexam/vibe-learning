@@ -184,6 +184,7 @@ jobs:
           VL_EVAL_OPENAI_KEY: ${{ secrets.VL_EVAL_OPENAI_KEY }}
           VL_EVAL_OPENAI_MODEL: ${{ vars.VL_EVAL_OPENAI_MODEL || secrets.VL_EVAL_OPENAI_MODEL }}
           VL_EVAL_WAJO_KEY: ${{ secrets.VL_EVAL_WAJO_KEY }}
+          VL_EVAL_FAST_BASE: ${{ secrets.VL_EVAL_FAST_BASE }}
           VL_EVAL_FAST_KEY: ${{ secrets.VL_EVAL_FAST_KEY }}
           INPUT_MODE: ${{ inputs.mode }}
           INPUT_LIMIT: ${{ inputs.limit }}

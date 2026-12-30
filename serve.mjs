@@ -4310,12 +4310,12 @@ async function appRoute(req, res) {
 // 任何 /v1/chat/completions 兼容的服务都能用：自建反代（比如武大 DeepSeek 反代）、OpenRouter、各家官方 API。
 // 设置：数据目录 settings.json 的 "openai": { "base": "http://127.0.0.1:5002/v1", "model": "deepseek", "key": "..." }，
 // 或环境变量 VIBE_LEARNING_OPENAI_BASE / _MODEL / _KEY。没有工具：不上网、不读写文件，只凭模型自己知道的回答。
-// 两种回答模式：deep（上面这套，深度思考）；fast（aibqh.tech/llm/v1 的 free-pool，快速）。
+// 两种回答模式：deep（上面这套，深度思考）；fast（快速接口 free-pool，通过 VIBE_LEARNING_FAST_BASE / _KEY 配置）。
 // 快速模式的 key 只放服务端环境变量 VIBE_LEARNING_FAST_KEY，绝不发给前端。
 function openaiConf(mode) {
   if (mode === 'fast') {
     return {
-      base: String(process.env.VIBE_LEARNING_FAST_BASE || 'https://aibqh.tech/llm/v1').replace(/\/+$/, ''),
+      base: String(process.env.VIBE_LEARNING_FAST_BASE || '').replace(/\/+$/, ''),
       model: 'free-pool',
       key: String(process.env.VIBE_LEARNING_FAST_KEY || ''),
     };
@@ -4331,7 +4331,7 @@ function openaiConf(mode) {
 function availableModes() {
   if (agentKind() !== 'openai') return ['deep'];
   const ms = ['deep'];
-  if (process.env.VIBE_LEARNING_FAST_KEY) ms.push('fast');
+  if (process.env.VIBE_LEARNING_FAST_KEY && process.env.VIBE_LEARNING_FAST_BASE) ms.push('fast');
   if (wajoKey()) ms.push('balanced');
   return ms;
 }
