@@ -876,6 +876,104 @@ test('动态注册按来源 IP 隔离待授权记录：单 IP 刷注册不驱逐
   assert.equal(await ac.works((await ac.connect()).access_token), 200, '连过的客户端作废后隔几天还能重连');
 });
 
+test('已保留客户端在通行证作废后，不会被同 IP 或跨 IP 的 DCR 注册洪水驱逐，且待授权记录仍受上限约束', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-guard-'));
+  fs.writeFileSync(path.join(root, 'password-hash'), HASH);
+  const port = await freePort();
+  const access = createAccess({ root, port, here: REPO, agentKind: () => 'claude', json: (res, code, v) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); } });
+  const server = access.createServer({ around: (req, res, run) => run(), mcp: (req, res) => { res.writeHead(200); res.end('{}'); }, app: () => {}, page: () => {} });
+  await new Promise((r) => server.listen(port, '127.0.0.1', r));
+  const real = Date.now;
+  let skip = 0;
+  Date.now = () => real() + skip;
+  t.after(() => { Date.now = real; server.close(); server.closeAllConnections?.(); fs.rmSync(root, { recursive: true, force: true }); });
+  const origin = `http://127.0.0.1:${port}`;
+  const send = async (method, url, headers, body) => { const r = await fetch(`${origin}${url}`, { method, headers, body, redirect: 'manual' }); return { code: r.status, headers: Object.fromEntries(r.headers), body: await r.text() }; };
+
+  const redirectA = 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-kept-a';
+  const redirectB = 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-kept-b';
+  const redirectFlood = 'https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-flood';
+  const file = path.join(root, 'mcp-clients.json');
+  const legacyId = 'vl-dcr-legacyKept000001';
+  fs.writeFileSync(file, JSON.stringify({ clients: [{ id: legacyId, redirects: [redirectA], at: Date.now() - 2000 }] }));
+
+  const reg = (redirect, ip) => send('POST', '/_oauth/register', { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip }, JSON.stringify({ redirect_uris: [redirect], token_endpoint_auth_method: 'client_secret_post' }));
+
+  const clientA = JSON.parse((await reg(redirectA, '203.0.113.10')).body);
+  const clientB = JSON.parse((await reg(redirectB, '203.0.113.20')).body);
+  const acA = claude({ send, origin }, { client_id: clientA.client_id, redirect_uri: redirectA }, { client_secret: clientA.client_secret });
+  const acB = claude({ send, origin }, { client_id: clientB.client_id, redirect_uri: redirectB }, { client_secret: clientB.client_secret });
+  const tokA = await acA.connect();
+  const tokB = await acB.connect();
+  assert.equal(await acA.works(tokA.access_token), 200);
+  assert.equal(await acB.works(tokB.access_token), 200);
+
+  // 通过 /_connections/ 作废全部通行证，使 clientA 与 clientB 不再满足 inUse(id)
+  const Cookie = await login({ send, origin, json: { Origin: origin, 'Content-Type': 'application/json' } });
+  const page = (await send('GET', '/_connections/', { Cookie })).body;
+  const grantIds = [...page.matchAll(/name="id" value="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(grantIds.length, 2);
+  for (const id of grantIds) {
+    assert.equal((await acA.post('/_connections/', { id }, { Origin: origin, Cookie })).code, 303);
+  }
+  assert.equal(await acA.works(tokA.access_token), 401);
+  assert.equal(await acB.works(tokB.access_token), 401);
+
+  // 新的 60s 窗口内发起 10 次同 IP（203.0.113.10）+ 190 次跨 IP 注册（共 200 次）
+  skip += 61 * 1000;
+  const sameIpFloodIds = [];
+  for (let i = 0; i < 10; i++) {
+    skip += 10;
+    const r = await reg(redirectFlood, '203.0.113.10');
+    assert.equal(r.code, 201);
+    sameIpFloodIds.push(JSON.parse(r.body).client_id);
+  }
+  const crossIpFloodIds = [];
+  for (let ip = 1; ip <= 19; ip++) {
+    for (let j = 0; j < 10; j++) {
+      skip += 10;
+      const r = await reg(redirectFlood, `198.51.100.${ip}`);
+      assert.equal(r.code, 201);
+      crossIpFloodIds.push(JSON.parse(r.body).client_id);
+    }
+  }
+
+  // 下一个 60s 窗口继续超限注册，验证单 IP 与全局待授权上限仍会正常淘汰最早的待授权攻击记录
+  skip += 61 * 1000;
+  for (let i = 0; i < 2; i++) {
+    skip += 10;
+    const r = await reg(redirectFlood, '203.0.113.10');
+    assert.equal(r.code, 201);
+    sameIpFloodIds.push(JSON.parse(r.body).client_id);
+  }
+  const afterSameIpIds = JSON.parse(fs.readFileSync(file, 'utf8')).clients.map((c) => c.id);
+  assert.deepEqual(sameIpFloodIds.filter((id) => afterSameIpIds.includes(id)), sameIpFloodIds.slice(-10), '单 IP 待授权超限时应只淘汰同 IP 最早的未授权记录');
+
+  for (let i = 0; i < 10; i++) {
+    skip += 10;
+    const r = await reg(redirectFlood, '198.51.100.20');
+    assert.equal(r.code, 201);
+    crossIpFloodIds.push(JSON.parse(r.body).client_id);
+  }
+
+  const stored = JSON.parse(fs.readFileSync(file, 'utf8')).clients;
+  const storedIds = stored.map((c) => c.id);
+  assert.ok(storedIds.includes(clientA.client_id), '同 IP 洪水不得驱逐已保留客户端 clientA');
+  assert.ok(storedIds.includes(clientB.client_id), '跨 IP 全局洪水不得驱逐已保留客户端 clientB');
+  assert.ok(storedIds.includes(legacyId), '无 exp 的旧格式记录也不得被驱逐');
+
+  const pendingClients = stored.filter((c) => typeof c.exp === 'number');
+  assert.equal(pendingClients.length, 200, '全局待授权记录数量应严格受 DCR_MAX(200) 约束');
+  assert.ok(!storedIds.includes(sameIpFloodIds[0]) && !storedIds.includes(sameIpFloodIds[9]), '最早的同 IP 待授权攻击记录应被淘汰');
+  assert.ok(!storedIds.includes(crossIpFloodIds[0]), '超限后最早的全局待授权攻击记录应被淘汰');
+
+  assert.equal((await send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ client_id: clientA.client_id, redirect_uri: redirectA })))).code, 200);
+  assert.equal((await send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ client_id: clientB.client_id, redirect_uri: redirectB })))).code, 200);
+  assert.equal((await send('GET', '/_oauth/authorize?' + new URLSearchParams(ask({ client_id: legacyId, redirect_uri: redirectA })))).code, 200);
+  assert.equal(await acA.works((await acA.connect()).access_token), 200, 'clientA 作废并遭遇洪水后仍可重连');
+  assert.equal(await acB.works((await acB.connect()).access_token), 200, 'clientB 作废并遭遇洪水后仍可重连');
+});
+
 
 test('动态增删 password-hash 与不可读时，安全头与画像页 gate 字段即时生效，且热路径不调 fs.existsSync', async (t) => {
   const s = await start(t, { VIBE_LEARNING_FRAME_ANCESTORS: 'https://embed.example' });
