@@ -1,31 +1,48 @@
-# main 上测过的提交自动上线。流程、装法、怎么停见 docs/deploy.md。
+# 每天夜里把 main 上测过的提交上线一次；急的时候手动启动。流程、装法、怎么停见 docs/deploy.md。
 # 安全：连服务器的钥匙只在 environment「production」里，那里只许 main 使用；钥匙在服务器上只能运行上线脚本。
 # 用的都是 main 上的这份文件，PR 改不了它。日志是公开的，别在这里打印服务器地址和页面内容。
 name: deploy
 
 on:
-  workflow_run: # 人合进 main 的：等 ci 在 main 上跑绿
-    workflows: [ci]
-    types: [completed]
-    branches: [main]
-  workflow_dispatch: # Stitch 自动合的：由 stitch-auto-merge 启动，机器人推的提交不会触发 ci
+  schedule: # GitHub 的定时常常晚几个小时、漏掉很多次，写准一个钟点靠不住：多排几次，由 when 挑夜里的第一次
+    - cron: "12,42 * * * *"
+  workflow_dispatch: # 现在就上
 
 permissions: {}
 
-# 一次只上一个。排队时只留最新的一个，而且总是取 main 最新的提交，连着合几个也不会漏
+# 一次只上一个
 concurrency:
   group: deploy
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  # 定时来的，只在北京时间 3 点到 8 点（UTC 19 点到 24 点）放行，一晚一次；当晚手动上过、上了又退回的也算一次
+  when:
     # 仓库变量 VL_DEPLOY 是总开关：不是 on 就什么也不做
-    if: >-
-      vars.VL_DEPLOY == 'on' && github.ref == 'refs/heads/main' &&
-      (github.event_name != 'workflow_run' ||
-       (github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_repository.full_name == github.repository))
+    if: vars.VL_DEPLOY == 'on' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      deployments: read
+    outputs:
+      go: ${{ steps.when.outputs.go }}
+    steps:
+      - name: Tonight, once
+        id: when
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            if [ "$(date -u +%H)" -lt 19 ]; then echo "还没到夜里，不上"; exit 0; fi
+            last="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=production&per_page=1" --jq '.[0].created_at // ""')"
+            if [[ "$last" > "$(date -u +%Y-%m-%d)T19" ]]; then echo "今晚已经上过一次"; exit 0; fi
+          fi
+          echo "go=true" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: when
+    if: needs.when.outputs.go == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30 # 有回答在写时，脚本最多等 10 分钟
     environment: production
@@ -36,28 +53,33 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
+          fetch-depth: 100
           persist-credentials: false
 
-      - name: Only a commit that passed test
+      # 最新的那个可能正在测或没测过：往回找到最近一个测过的
+      - name: Newest commit that passed test
         id: pick
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha="$(git rev-parse HEAD)"
-          ok="$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=test&filter=latest" \
-            --jq '[.check_runs[] | select(.app.slug == "github-actions" and .conclusion == "success")] | length')"
-          if [ "$ok" = 0 ]; then echo "main 最新的提交还没测过，等它的 ci 跑绿再上线"; exit 0; fi
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          for sha in $(git log --first-parent -20 --format=%H); do
+            ok="$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=test&filter=latest" \
+              --jq '[.check_runs[] | select(.app.slug == "github-actions" and .conclusion == "success")] | length')"
+            if [ "$ok" = 0 ]; then echo "$sha 没有通过的 test，看上一个"; continue; fi
+            git checkout -q --detach "$sha"
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+            exit 0
+          done
+          echo "main 最近 20 个提交都没测过，不上线"
+          exit 1
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: steps.pick.outputs.sha
         with:
           node-version: 22
 
       # 依赖在这里装好一起送过去：服务器内存小，不在上面跑 npm
       - name: Pack
-        if: steps.pick.outputs.sha
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/app"
@@ -66,7 +88,6 @@ jobs:
           tar -czf "$RUNNER_TEMP/app.tar.gz" -C "$RUNNER_TEMP/app" .
 
       - name: Deploy
-        if: steps.pick.outputs.sha
         env:
           SHA: ${{ steps.pick.outputs.sha }}
           TARGET: ${{ secrets.VL_DEPLOY_TARGET }}

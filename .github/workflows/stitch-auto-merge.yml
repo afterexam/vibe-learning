@@ -195,14 +195,6 @@ jobs:
             }
             await core.summary.write();
 
-      # 机器人推的提交不会触发 ci，deploy.yml 等不到，要在这里启动
-      - name: Deploy
-        if: steps.merge.outputs.merged == 'true'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            await github.rest.actions.createWorkflowDispatch({ ...context.repo, workflow_id: 'deploy.yml', ref: 'main' });
-
       # 没有可合的 PR 时，下一轮什么也不合，自然停住
       - name: Next round
         if: steps.merge.outputs.merged == 'true'
