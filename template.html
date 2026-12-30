@@ -3125,6 +3125,22 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     tpl.innerHTML = html;
     return tpl.content.firstElementChild;
   }
+  const qaHeavySigCache = new WeakMap();
+  function invalidateQaSig(qa) {
+    if (qa && typeof qa === 'object') qaHeavySigCache.delete(qa);
+  }
+  function qaHeavySig(qa) {
+    if (!qa || typeof qa !== 'object') return '';
+    let sig = qaHeavySigCache.get(qa);
+    if (sig !== undefined) return sig;
+    sig = JSON.stringify([
+      qa.id, qa.q, qa.blocks || null, qa.extra || null, qa.images || null, qa.fnames || null,
+      Number(qa.dropped) || 0, !!qa.interrupted, qa.invite || null, qa.near || '', qa.lesson || null, qa.thread || '',
+      qa.marks || null, qa.qmarks || null,
+    ]);
+    qaHeavySigCache.set(qa, sig);
+    return sig;
+  }
   function qaDomSig(qa, qaNotes) {
     const t = pageOf(qa);
     const inRetell = !!retellOf(t);
@@ -3135,30 +3151,29 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
     const tailBtn = qa.invite ? inviteHTML(qa) : inRetell && isAsk(qa) ? revealHTML(qa) : '';
     const ns = (qaNotes || notesOn(qa.id)).map((n) => [n.t, n.anchor.start, n.anchor.end, n.anchor.text, colorOf(n.t) || '']);
-    return JSON.stringify([
-      qa.id, qa.q, qa.blocks || null, qa.extra || null, qa.images || null, qa.fnames || null,
-      Number(qa.dropped) || 0, !!qa.interrupted, qa.invite || null, qa.near || '', qa.lesson || null, qa.thread || '',
+    const light = JSON.stringify([
       inRetell, retellsOf(qa.id).length > 0, S.fb[qa.id] || null, S.fbOpen === qa.id,
-      openIdx, tailBtn, qa.marks || null, qa.qmarks || null, ns,
+      openIdx, tailBtn, ns,
       !qa.thread && qa.near && COURSE() ? 1 : 0, COURSE() && COURSE().video ? 1 : 0,
     ]);
+    return qaHeavySig(qa) + '\n' + light;
   }
   function cardSig(n) {
     const qs = pageQAs(n.t);
     const pend = pendOf(n.t);
-    const qSigs = qs.map((q) => {
+    const qParts = qs.map((q) => {
       const openIdx = [];
       if (S.open && S.open.size) {
         const blocks = arr(q.blocks);
         for (let i = 0; i < blocks.length; i++) if (blocks[i] && blocks[i].t === 'fold' && S.open.has(q.id + ':' + i)) openIdx.push(i);
       }
-      return [q.id, q.q, q.blocks || null, S.fb[q.id] || null, S.fbOpen === q.id, openIdx];
+      return qaHeavySig(q) + '\n' + JSON.stringify([S.fb[q.id] || null, S.fbOpen === q.id, openIdx]);
     });
     return JSON.stringify([
       n.t, n.anchor.qa, n.anchor.text, colorOf(n.t) || '',
       !!(S.draft && S.draft.t === n.t), delArm === n.t,
-      pend ? pend.qid : '', qSigs,
-    ]);
+      pend ? pend.qid : '',
+    ]) + '\n' + qParts.join('\n');
   }
   function postProcessQAs(items) {
     if (!items.length) return;
@@ -4342,6 +4357,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const head = headOf(t);
     if (!head) return;
     if (c) head.color = c; else delete head.color;
+    invalidateQaSig(head);
     invalidateQAIndex();
     patchColor(t);
     // 开着地图时就地重画，停在原来看的位置
@@ -4651,6 +4667,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       else { a = Math.min(a, m.start); b = Math.max(b, m.end); } // 和已有的标记连上了，合成一个
     }
     qa[key] = keep.concat([{ start: a, end: b, text: info.full.slice(a, b) }]).sort((x, y) => x.start - y.start);
+    invalidateQaSig(qa);
     if (!patchQA(qa)) renderStream();
     saveQA(qa);
   }
@@ -4665,6 +4682,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const key = marksKey(info.in);
       info.qa[key].splice(info.mark, 1);
       if (!info.qa[key].length) delete info.qa[key];
+      invalidateQaSig(info.qa);
       if (!patchQA(info.qa)) renderStream();
       saveQA(info.qa);
     }
@@ -4727,6 +4745,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const b = qa && arr(qa.blocks)[i];
     if (!b) return;
     if (b.kept) delete b.kept; else b.kept = now();
+    invalidateQaSig(qa);
     if (!patchQA(qa)) renderStream();
     saveQA(qa);
   }
@@ -5888,7 +5907,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       pendingInner,
     };
   }
-  show({});
+  show({ qa: hashParam('q') || undefined, fig: hashParam('i') || undefined });
   renderComposer();
 
   connectLocal().then((svc) => {
@@ -5897,22 +5916,32 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     S.files = svc ? svc.files : null;
     if (svc) {
       let first = true;
+      let missedSnap = false;
       const sameStruct = (a, b) => pageOf(a) === pageOf(b) &&
         String(a.at || '') === String(b.at || '') &&
         (a.near || '') === (b.near || '') &&
         JSON.stringify(a.anchor || null) === JSON.stringify(b.anchor || null) &&
         JSON.stringify(a.retell || null) === JSON.stringify(b.retell || null) &&
         JSON.stringify(a.lesson || null) === JSON.stringify(b.lesson || null);
+      const qaSnapDiff = (a, b) => {
+        if (a === b) return false;
+        if (qaHeavySig(a) !== qaHeavySig(b)) return true;
+        if ((a.color || '') !== (b.color || '') || String(a.at || '') !== String(b.at || '') || !!a.card !== !!b.card) return true;
+        return JSON.stringify(a.anchor || null) !== JSON.stringify(b.anchor || null) ||
+          JSON.stringify(a.retell || null) !== JSON.stringify(b.retell || null);
+      };
       svc.db.collection('qa').orderBy('at').onSnapshot((s) => {
-        if (S.pends.size) return;
+        if (S.pends.size) { missedSnap = true; return; }
         const prevIds = S.qas.map((q) => q.id);
         const prevById = new Map(S.qas.map((q) => [q.id, q]));
+        const rawFixedIds = [];
         S.qas = s.docs.map((d) => d.data()).filter((q) => q && q.id).map((q) => {
           if (typeof q.raw !== 'string') return q;
           const objs = parseObjects(q.raw);
           const fixed = Object.assign({}, q, { blocks: toBlocks(objs, objs.length ? '' : q.raw) });
           delete fixed.raw;
           if (objs.length) saveQA(fixed);
+          rawFixedIds.push(fixed.id);
           return fixed;
         });
         invalidateQAIndex();
@@ -5920,20 +5949,51 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         if (draftCleared) S.draft = null;
         if (first) {
           first = false;
-          show({ qa: hashParam('q') || undefined, fig: hashParam('i') || undefined });
+          missedSnap = false;
+          if (!(s.changes && s.changes.hydrated && !rawFixedIds.length && !draftCleared)) {
+            show({ qa: hashParam('q') || undefined, fig: hashParam('i') || undefined });
+          }
           resumeCheck(); askFromHome(); pollTidy(); askLeaf(S.page);
           return;
         }
+        const hadMissed = missedSnap;
+        missedSnap = false;
         const nextById = new Map(S.qas.map((q) => [q.id, q]));
         let addedCount = 0;
         let removedCount = 0;
         const modifiedIds = [];
-        for (const q of S.qas) {
-          const prev = prevById.get(q.id);
-          if (!prev) addedCount++;
-          else if (JSON.stringify(prev) !== JSON.stringify(q)) modifiedIds.push(q.id);
+        let usedIncremental = false;
+        if (!hadMissed && s.changes && !s.changes.full) {
+          const touched = new Set();
+          for (const id of arr(s.changes.changed)) touched.add(id);
+          for (const id of rawFixedIds) touched.add(id);
+          for (const id of touched) {
+            const q = nextById.get(id);
+            const prev = prevById.get(id);
+            if (q && !prev) addedCount++;
+            else if (q && prev) {
+              if (qaSnapDiff(prev, q)) modifiedIds.push(id);
+            } else if (!q && prev) removedCount++;
+          }
+          for (const id of arr(s.changes.deleted)) {
+            if (!touched.has(id) && prevById.has(id) && !nextById.has(id)) removedCount++;
+          }
+          if (prevById.size - removedCount + addedCount === nextById.size) {
+            usedIncremental = true;
+          } else {
+            addedCount = 0;
+            removedCount = 0;
+            modifiedIds.length = 0;
+          }
         }
-        for (const id of prevById.keys()) if (!nextById.has(id)) removedCount++;
+        if (!usedIncremental) {
+          for (const q of S.qas) {
+            const prev = prevById.get(q.id);
+            if (!prev) addedCount++;
+            else if (qaSnapDiff(prev, q)) modifiedIds.push(q.id);
+          }
+          for (const id of prevById.keys()) if (!nextById.has(id)) removedCount++;
+        }
         const sameOrder = prevIds.length === S.qas.length && S.qas.every((q, i) => q.id === prevIds[i]);
         if (!draftCleared && !addedCount && !removedCount && !modifiedIds.length && sameOrder) return;
         if (!draftCleared && !addedCount && !removedCount && modifiedIds.length === 1) {
@@ -6029,7 +6089,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
             s.cache.clear();
             for (const d of hd[s.key]) if (d && d.id) s.cache.set(pre + d.id, { id: d.id, data: d, rev: target[pre + d.id] });
             s.loaded = true;
-            if (n === s.seq) emitSnap(s, { full: true, changed: [], deleted: [] });
+            if (n === s.seq) emitSnap(s, { full: true, hydrated: true, changed: [], deleted: [] });
             return;
           }
           const r = await call('api/col?col=' + q(s.key) + '&orderBy=' + q(s.order || ''));
