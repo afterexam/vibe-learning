@@ -992,7 +992,7 @@ async function recoverInterrupted() {
     const dir = path.join(ROOT, slug);
     const topic = await readJsonAsync(path.join(dir, 'topic.json'));
     if (!topic) return;
-    if (!(Date.parse(topic.createdAt) >= STARTED_MS)) clearFlags(dir, ['preparing', 'probing', 'splitting']);
+    if ((topic.preparing || topic.probing || topic.splitting) && !(Date.parse(topic.createdAt) >= STARTED_MS)) clearFlags(dir, ['preparing', 'probing', 'splitting']);
     const d = path.join(dir, 'data', 'qa');
     let names = [];
     try { names = (await fsp.readdir(d)).filter((n) => n.endsWith('.json')); } catch { return; }
