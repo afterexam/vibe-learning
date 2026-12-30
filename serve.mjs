@@ -2597,7 +2597,7 @@ function writeJsonAsync(f, v) {
 
 // 按集合目录缓存完整快照（已解析文档、mtimeMs 映射、目录 mtimeMs、按 orderBy 预序列化响应体及 ETag），
 // 合并并发扫描，代际号防旧快照回填；目录 watcher + 短 TTL 兼顾 0 次重扫与外部写入及时同步
-const COL_CACHE_MAX_DIRS = 32;
+const COL_CACHE_MAX_DIRS = 6;
 const COL_TTL_MS = (() => {
   const raw = process.env.VIBE_LEARNING_COL_TTL_MS;
   if (raw == null || raw === '') return 2000;
