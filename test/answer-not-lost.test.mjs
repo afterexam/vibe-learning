@@ -110,6 +110,7 @@ async function failAsk(error, { rev, text = '', stopAt = 0 }) {
     ready: () => true, isSplit: () => false, retellOf: () => null, newId: () => 'q1', now: () => 'now', createScan: () => ({}), nearLesson: () => null, detectDetailIntent: () => false, mountPending: () => true, buildPrompt: () => '',
     parseObjects: (s) => s.split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }),
     toBlocks: (xs) => xs,
+    arr: (v) => (Array.isArray(v) ? v : []),
     toast: (m) => seen.toasts.push(m),
     settle: async (_p, blocks, interrupted) => { seen.settled.push({ n: blocks.length, interrupted }); },
     pendOf: () => null,
