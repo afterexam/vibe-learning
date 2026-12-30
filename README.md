@@ -44,7 +44,7 @@ flowchart LR
 ## 改动怎么上线
 
 ```mermaid
-flowchart LR
+flowchart TD
   A["人或 AI 开 PR"] --> B["离线检查和测试"]
   B --> C{"谁来合并"}
   C -->|"Stitch 的普通改动"| E["和最新 main 合在一起再测，过了自动合"]
