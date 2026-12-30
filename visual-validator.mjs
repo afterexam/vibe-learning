@@ -149,10 +149,10 @@ export const QUALITY_GATE_HINTS = Object.freeze({
   svg_size_limit: '精简 SVG 体积至 30KB 以内。',
   svg_balanced_tags: '补齐所有未闭合或错配的 SVG 标签（例如 <g>…</g>）。',
   svg_forbidden_tags: '移除禁用标签（如 <style>/<script>/<foreignObject>/<image>/<a>/<iframe>/<use>）、外部引用与 on* 事件属性。',
-  svg_step_parity: '确保 steps 至少有 2 步，且每步的 svg 或 data-step/data-say 页码与 steps 长度一致；data-step/data-say 仅允许用于 kind: "steps" 视图，静态 draw 视图禁止使用。',
+  svg_step_parity: '确保 steps 至少有 2 步，且每步的 svg 或 data-step/data-say 页码与 steps 长度一致；data-step/data-say 仅允许用于 kind: "steps" 视图，静态 draw 视图禁止使用。前面画好的东西要一直留着，不要翻一页就消失。',
   svg_text_density: '精简图内 <text> 标签字数，避免纯文字矩形卡片网格，并补充连线/箭头或非矩形图元等结构编码。',
   svg_highlight_contrast: '文字容器必须使用合法语义色令牌并通过浅色与暗色双主题 WCAG 对比度（常规文字 ≥ 4.5:1，大号文字 ≥ 3.0:1）：严禁在带文字图形上使用硬编码色值（hex/rgb/rgba）、color-mix(...) 或渐变（url(#...)）；推荐底色为 var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，fill:var(--marker) 必须配 style="fill:var(--marker-ink)"，fill:var(--accent) 必须配 style="fill:var(--accent-ink)"；--r-causes/--ok/--r-contrast/--err 仅限用于描边、箭头或文字本身，不可作实心文字框底色。',
-  svg_text_alignment: '修正 SVG 文本对齐与换行坐标：位于 <rect> 等容器中心放置的标签必须显式写 text-anchor="middle"（SVG 默认 start，漏写会明显偏右甚至溢出容器右缘）；多行使用 <tspan dy="..."> 换行时必须显式写 x 与父 <text> 或首行对齐，严禁省略 x。',
+  svg_text_alignment: '修正 SVG 文本对齐与换行坐标：位于 <rect> 等容器中心放置的标签必须显式写 text-anchor="middle"（SVG 默认 start，漏写会明显偏右甚至溢出容器右缘）；多行使用 <tspan dy="..."> 换行时必须显式写 x 与父 <text> 或首行对齐，严禁省略 x；箭头不要从字上穿过去，字挪到线旁边。',
   math_syntax: '修正 LaTeX 数学公式语法错误（检查未闭合花括号、未定义命令、公式内未转义 % 改写为 \\%，SVG 数学式内未转义 < 改写为 &lt;，且不要把单个公式拆分在多个 <tspan> 中）。',
 });
 
@@ -2207,6 +2207,158 @@ function estimateSvgTextWidth(text, fontSize = 14, isBold = false) {
   return units * fs * (isBold ? 1.05 : 1.0);
 }
 
+// 同一个 <text> 里没换行的几段合成一行，带上估算的宽
+function mergeTextLines(entry, segments) {
+  const lines = [];
+  for (const seg of segments) {
+    if (!seg.text || seg.stepStart > seg.stepEnd || seg.x == null || seg.y == null) continue;
+    const segW = estimateSvgTextWidth(seg.text, seg.fontSize, seg.isBold);
+    const segHasMath = /\$[^$]+\$/.test(seg.text);
+    const prev = lines.length ? lines[lines.length - 1] : null;
+    if (prev && !seg.explicitX && Math.abs(seg.y - prev.y) <= 0.5) {
+      prev.text += seg.text;
+      prev.estWidth += segW;
+      if (segHasMath) prev.hasMath = true;
+    } else {
+      lines.push({
+        text: seg.text,
+        x: seg.x,
+        y: seg.y,
+        textAnchor: seg.textAnchor ?? entry.textAnchor ?? null,
+        estWidth: segW,
+        hasMath: segHasMath,
+        fontSize: seg.fontSize,
+        stepStart: seg.stepStart,
+        stepEnd: seg.stepEnd,
+      });
+    }
+  }
+  return lines;
+}
+
+// 带箭头的线：用了 marker-start / marker-end，或者线头上贴着一个小三角。
+// 没有箭头的不查：坐标轴、曲线、划掉的线本来就会穿过字
+const ARROW_HEAD_MAX = 24;
+const ARROW_MARKER_RE = /\bmarker-(?:start|end)\s*[=:]\s*["']?\s*url\(/i;
+
+// 线、折线、路径走过的点，一段连续的线一个数组。只有直线的路径 parsePathGeometry 会当成没有面积丢掉，这里自己读
+function parseConnectorLines(tag, attrs) {
+  if (tag === 'line') {
+    const [x1, y1, x2, y2] = ['x1', 'y1', 'x2', 'y2'].map((k) => parseSvgNumberAttr(attrs, k, 0));
+    return [[{ x: x1, y: y1 }, { x: x2, y: y2 }]];
+  }
+  const nums = (t) => (t.match(/[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi) || []).map(Number);
+  const pairs = (list) => list.flatMap((_, i) => (i % 2 || i + 1 >= list.length ? [] : [{ x: list[i], y: list[i + 1] }]));
+  if (tag === 'polyline') {
+    const m = /\bpoints\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+    return m ? [pairs(nums(m[1] ?? m[2] ?? ''))] : [];
+  }
+  const d = /(?:^|\s)d\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+  const src = d ? d[1] ?? d[2] ?? '' : '';
+  if (/^[\sMLHV\d.,+-]*$/.test(src)) {
+    const lines = [];
+    for (const [, cmd, args] of src.matchAll(/([MLHV])([^MLHV]*)/g)) {
+      const cur = lines[lines.length - 1];
+      const last = cur && cur[cur.length - 1];
+      if (cmd === 'M') lines.push(pairs(nums(args)));
+      else if (!last) return [];
+      else if (cmd === 'L') cur.push(...pairs(nums(args)));
+      else for (const v of nums(args)) cur.push(cmd === 'H' ? { x: v, y: cur[cur.length - 1].y } : { x: cur[cur.length - 1].x, y: v });
+    }
+    return lines;
+  }
+  const geom = parsePathGeometry(attrs, { dx: 0, dy: 0 }, false);
+  return geom ? geom.subpaths.map((sp) => sp.points) : [];
+}
+
+// 线段落在框里的长度（Liang–Barsky 裁剪）
+function clippedLength(a, b, box) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  let t0 = 0;
+  let t1 = 1;
+  for (const [p, q] of [[-dx, a.x - box.left], [dx, box.right - a.x], [-dy, a.y - box.top], [dy, box.bottom - a.y]]) {
+    if (p === 0) { if (q < 0) return 0; continue; }
+    const r = q / p;
+    if (p < 0) t0 = Math.max(t0, r); else t1 = Math.min(t1, r);
+    if (t0 >= t1) return 0;
+  }
+  return Math.hypot(dx, dy) * (t1 - t0);
+}
+
+// 规则 C：箭头压在字上。只看字的笔画那一块（框往里收一圈），穿过去至少半个字才算；
+// 线和字中间隔着一块不透明的底，说明线藏在底下，看不见，不算
+function arrowsOverText(connectors, textEntries, solidShapes) {
+  const hits = [];
+  const heads = solidShapes.filter((sh) => sh.type === 'polygon' && sh.points.length === 3).map(shapeBox)
+    .filter((h) => h.right - h.left <= ARROW_HEAD_MAX && h.bottom - h.top <= ARROW_HEAD_MAX);
+  const atHead = (p) => p && heads.some((h) => p.x >= h.left - 3 && p.x <= h.right + 3 && p.y >= h.top - 3 && p.y <= h.bottom + 3);
+  const arrows = connectors.filter((c) => c.hasMarker || c.lines.some((pts) => atHead(pts[0]) || atHead(pts[pts.length - 1])));
+  for (const entry of textEntries) {
+    const [a, b] = entry.matrix || IDENTITY_MATRIX;
+    if (entry.unparseableTransform || !arrows.length || !(a > 0) || Math.abs(b) > 0.01) continue; // 转过的字不估
+    for (const line of mergeTextLines(entry, entry.segments || [])) {
+      const fs = line.fontSize * a;
+      const w = line.estWidth * a;
+      if (line.hasMath || !(w > 0) || !(fs > 0)) continue;
+      const anchor = line.textAnchor || 'start';
+      const left = line.x - (anchor === 'middle' ? w / 2 : anchor === 'end' ? w : 0);
+      const box = { left: left + fs * 0.15, right: left + w - fs * 0.15, top: line.y - fs * 0.68, bottom: line.y - fs * 0.08 };
+      const hit = arrows.some((ar) => {
+        if (ar.stepStart > line.stepEnd || line.stepStart > ar.stepEnd) return false;
+        let inside = 0;
+        for (const pts of ar.lines) for (let i = 1; i < pts.length; i++) inside += clippedLength(pts[i - 1], pts[i], box);
+        if (inside < fs * 0.5) return false;
+        return !solidShapes.some((sh) => sh.fillAlpha >= MIN_SOLID_FILL_OPACITY && sh.order > ar.order && sh.order < entry.order
+          && isPointInTransformedShape((box.left + box.right) / 2, (box.top + box.bottom) / 2, sh));
+      });
+      if (hit) hits.push(line.text.slice(0, 20));
+    }
+  }
+  return hits;
+}
+
+// 画出来的东西在页面坐标里占的框
+function shapeBox(sh) {
+  const local = sh.type === 'rect' ? [sh.x, sh.y, sh.x + sh.width, sh.y + sh.height]
+    : sh.type === 'circle' ? [sh.cx - sh.r, sh.cy - sh.r, sh.cx + sh.r, sh.cy + sh.r]
+      : sh.type === 'ellipse' ? [sh.cx - sh.rx, sh.cy - sh.ry, sh.cx + sh.rx, sh.cy + sh.ry]
+        : [sh.minX, sh.minY, sh.maxX, sh.maxY];
+  const m = sh.matrix || IDENTITY_MATRIX;
+  const pts = [[0, 1], [2, 1], [0, 3], [2, 3]].map(([i, j]) => applyMatrix(m, local[i], local[j]));
+  return { left: Math.min(...pts.map((p) => p.x)), right: Math.max(...pts.map((p) => p.x)), top: Math.min(...pts.map((p) => p.y)), bottom: Math.max(...pts.map((p) => p.y)) };
+}
+
+const boxOf = (boxes) => ({
+  left: Math.min(...boxes.map((b) => b.left)), right: Math.max(...boxes.map((b) => b.right)),
+  top: Math.min(...boxes.map((b) => b.top)), bottom: Math.max(...boxes.map((b) => b.bottom)),
+});
+// b 有多大一部分被 n 盖住
+function coveredBy(b, n) {
+  const w = Math.min(b.right, n.right) - Math.max(b.left, n.left);
+  const h = Math.min(b.bottom, n.bottom) - Math.max(b.top, n.top);
+  return w > 0 && h > 0 ? (w * h) / ((b.right - b.left) * (b.bottom - b.top) || 1) : 0;
+}
+
+// 翻到下一页，上一页画好的东西凭空没了：至少 3 样实心图形消失，原地没有新东西顶替。
+// 换成同一块地方的另一幅画不算；高亮框、一两个会动的点本来就该来了又走，也不算
+const MIN_VANISHED_SHAPES = 3;
+function vanishedPages(solidShapes, rects, lastStep) {
+  const out = [];
+  const shapes = solidShapes.filter((sh) => !sh.unparseableTransform);
+  const outlines = rects.map((r) => ({ ...r, type: 'rect' }));
+  for (let page = 1; page < lastStep; page++) {
+    const gone = shapes.filter((sh) => sh.stepEnd === page && sh.stepStart <= page && sh.fillAlpha >= 0.3).map(shapeBox);
+    if (gone.length < MIN_VANISHED_SHAPES) continue;
+    const fresh = shapes.filter((sh) => sh.stepStart === page + 1).map(shapeBox);
+    if (fresh.length && coveredBy(boxOf(gone), boxOf(fresh)) >= 0.3) continue;
+    const marks = [...fresh, ...outlines.filter((r) => r.stepStart === page + 1).map(shapeBox)];
+    const lost = gone.filter((b) => !marks.some((n) => coveredBy(b, n) >= 0.3));
+    if (lost.length >= MIN_VANISHED_SHAPES) out.push({ page, count: lost.length });
+  }
+  return out;
+}
+
 function parseStepRange(attrs) {
   let stepRange = null;
   let sayStart = null;
@@ -2337,6 +2489,7 @@ export function validateSvgMarkup(svg, opts = {}) {
   let paintOrder = 0;
   const rects = [];
   const solidShapes = [];
+  const connectors = [];
   const rootBgDecls = [];
   const textEntries = [];
   let activeText = null;
@@ -2495,6 +2648,15 @@ export function validateSvgMarkup(svg, opts = {}) {
         if (CONNECTOR_PRIMITIVE_TAGS.has(tok.lower)) {
           metrics.connectorCount++;
           metrics.primitiveCount++;
+          if (!effectiveUnparseableTransform) {
+            connectors.push({
+              hasMarker: ARROW_MARKER_RE.test(tok.attrs),
+              lines: parseConnectorLines(tok.lower, tok.attrs).map((pts) => pts.map((p) => applyMatrix(effectiveMatrix, p.x, p.y))),
+              order: paintOrder + 0.5, // 夹在前后两个图形之间：path 自己的填充另占一个序号
+              stepStart: effectiveStepStart,
+              stepEnd: effectiveStepEnd,
+            });
+          }
           if (tok.lower === 'path' && isVisibleFill) {
             const geom = parsePathGeometry(tok.attrs, zeroOffset, false);
             if (geom) {
@@ -2713,6 +2875,7 @@ export function validateSvgMarkup(svg, opts = {}) {
           isBold: activeText.isBold,
           textAnchor: activeText.textAnchor,
           unparseableTransform: activeText.unparseableTransform,
+          matrix: activeText.matrix,
           order: activeText.order,
           stepStart: activeText.stepStart,
           stepEnd: activeText.stepEnd,
@@ -2847,6 +3010,10 @@ export function validateSvgMarkup(svg, opts = {}) {
             sayIndices.add(idx);
           }
         }
+      }
+      for (const { page, count } of vanishedPages(solidShapes, rects, n)) {
+        gates.svg_step_parity = false;
+        errors.push(`${prefix}第 ${page} 页画的 ${count} 样东西翻到第 ${page + 1} 页就没了，也没有新东西顶替；后面还要对着它讲的，去掉结束页，写成 data-step="${page}" 让它一直留着，只有高亮框这类临时标记才写「${page}-${page}」`);
       }
       // 「边讲边画」模式（每步用 say、不用 md）或图里用了 data-say 时，要求 1..n 页均有对应 data-say
       const isSaysMode = steps.every((s) => !str(s?.md) && str(s?.say));
@@ -3210,7 +3377,7 @@ export function validateSvgMarkup(svg, opts = {}) {
   }
 
   // Gate: svg_text_alignment
-  // 规则 A：多行 <tspan dy="..."> 换行省略 x；规则 B：<rect> 容器中心放置文本漏写 text-anchor="middle" 导致右溢或明显右偏
+  // 规则 A：多行 <tspan dy="..."> 换行省略 x；规则 B：<rect> 容器中心放置文本漏写 text-anchor="middle" 导致右溢或明显右偏；规则 C：箭头压在字上
   if (gates.svg_root_and_viewbox && textEntries.length > 0) {
     const alignmentViolations = [];
     const rectContainers = solidShapes.filter(
@@ -3247,29 +3414,7 @@ export function validateSvgMarkup(svg, opts = {}) {
 
       // 规则 B：容器中心放置的标签漏写 text-anchor="middle"（跳过 data-say 旁白与含 $...$ 公式的文本）
       if (entry.inDataSay || rectContainers.length === 0) continue;
-      const lines = [];
-      for (const seg of segments) {
-        if (!seg.text || seg.stepStart > seg.stepEnd || seg.x == null || seg.y == null) continue;
-        const segW = estimateSvgTextWidth(seg.text, seg.fontSize, seg.isBold);
-        const segHasMath = /\$[^$]+\$/.test(seg.text);
-        const prev = lines.length ? lines[lines.length - 1] : null;
-        if (prev && !seg.explicitX && Math.abs(seg.y - prev.y) <= 0.5) {
-          prev.text += seg.text;
-          prev.estWidth += segW;
-          if (segHasMath) prev.hasMath = true;
-        } else {
-          lines.push({
-            text: seg.text,
-            x: seg.x,
-            y: seg.y,
-            textAnchor: seg.textAnchor ?? entry.textAnchor ?? null,
-            estWidth: segW,
-            hasMath: segHasMath,
-            stepStart: seg.stepStart,
-            stepEnd: seg.stepEnd,
-          });
-        }
-      }
+      const lines = mergeTextLines(entry, segments);
 
       for (const line of lines) {
         if (!line.text || line.hasMath || line.estWidth <= 0) continue;
@@ -3314,6 +3459,11 @@ export function validateSvgMarkup(svg, opts = {}) {
           );
         }
       }
+    }
+    // 规则 C：箭头压在字上
+    for (const text of arrowsOverText(connectors, textEntries, solidShapes)) {
+      metrics.alignmentIssues++;
+      alignmentViolations.push(`${prefix}箭头压住了文字「${text}」，字看不清；请把字挪到线的旁边（至少隔 6），或让箭头绕开、停在字的前面`);
     }
     if (metrics.alignmentIssues > 0) {
       gates.svg_text_alignment = false;

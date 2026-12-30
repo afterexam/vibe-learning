@@ -111,6 +111,9 @@ test('buildPrompt suppresses detail mode for narrow note cards (card: true) and 
   const cardPrompt = buildPrompt('以meta为例 细说怎么做的', 'th-card', true, null, false);
   assert.ok(cardPrompt.includes('【这次的回答显示在侧栏的备注卡片里】'));
   assert.ok(!cardPrompt.includes('【深度讲解模式（图简文详）】'), 'card: true must suppress detail mode');
+  // 翻页图的那套不给卡片，但「细说」在卡片里也得管用：放开字数，图照旧小
+  assert.ok(cardPrompt.includes('【备注卡片里细说】'), 'explicit detail request inside a card must lift the length limit');
+  assert.ok(!buildPrompt('这是什么意思', 'th-card', true, null, false).includes('【备注卡片里细说】'), 'ordinary card question stays short');
 
   const retellPrompt = buildPrompt('以meta为例 细说怎么做的', 'th-retell', false, null, false);
   assert.ok(retellPrompt.includes('【这是一页复述】'));
