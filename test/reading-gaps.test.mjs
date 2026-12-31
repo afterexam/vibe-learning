@@ -25,10 +25,10 @@ test('关了页面、后台答完、还没再打开过的回答：连接的应�
   const { createMcpRead } = await import('../mcp-read.mjs');
   const { readMcpQasDirAsync } = await import('../serve.mjs');
   const src = fs.readFileSync(path.join(REPO, 'serve.mjs'), 'utf8');
-  assert.match(src, /\n {2}qas:\s*readMcpQasAsync,\n\}\);/);
+  assert.match(src, /\n {2}qas:\s*readMcpQasAsync,\n/);
   const qas = (slug) => readMcpQasDirAsync(path.join(home, slug, 'data', 'qa'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-  const read = createMcpRead({ root: home, version: '1', profile: async () => ({}), dream: async () => null, qas, topics: async () => [{ slug: 't1', title: '后台', scope: '', count: 1, at: '2026-01-01T00:00:00.000Z' }] });
+  const read = createMcpRead({ root: home, version: '1', profile: async () => ({}), dream: async () => null, qas, theme: '', svgTags: [], topics: async () => [{ slug: 't1', title: '后台', scope: '', count: 1, at: '2026-01-01T00:00:00.000Z' }] });
   const r = await read({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_project', arguments: { project: 't1', full: true } } });
   assert.match(r.body.result.content[0].text, /答：后台答完的话[\s\S]*一张图/);
 });

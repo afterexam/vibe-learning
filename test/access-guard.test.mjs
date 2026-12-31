@@ -618,8 +618,10 @@ test('/mcp 的工具只有这四个，都是只读：怎么调都不改数据、
     dream: { at: '2026-01-03T00:00:00.000Z', digest: { subject: '烘焙', text: '讲到二次发酵' }, points: [{ id: 'p1', name: '二次发酵', level: '大概懂', stuck: '分不清过发', myth: '以为越久越好', qa: ['q1'], at: '2026-01-02T00:00:00.000Z' }] } });
   put('t1/data/qa/q1.json', { id: 'q1', at: '2026-01-02T00:00:00.000Z', q: '为什么要发两次 media/' + UPLOAD, imgs: [UPLOAD], blocks: [
     { t: 'text', md: `第一次长香味。![图](media/${UPLOAD}) 存在 ${path.join(s.root, 't1', 'files', 'notes.md')}` },
-    { t: 'view', kind: 'draw', title: '面团变大', alt: '两个圆', svg: '<svg>' + NO + '</svg>' }, { t: 'saved', path: 'files/' + NO + '.md', note: NO }, { t: 'img', items: [{ src: 'media/' + NO + '.jpg' }] }, { t: 'fold', kind: 'raw', title: '原话', md: NO },
+    { t: 'view', kind: 'draw', title: '面团变大', alt: '两个圆', svg: `<svg viewBox="0 0 9 9"><script>${NO}</script><image href="media/${NO}.jpg"/><a href="/t1/media/${UPLOAD}"><circle r="3"/></a><text>${path.join(s.root, 't1')} media/${UPLOAD}</text></svg>` }, { t: 'saved', path: 'files/' + NO + '.md', note: NO }, { t: 'img', items: [{ src: 'media/' + NO + '.jpg' }] }, { t: 'fold', kind: 'raw', title: '原话', md: NO },
   ] });
+  put('t1/data/telemetry/visual-quality.jsonl', JSON.stringify({ qaId: 'q1', mode: 'deep', ok: false, initialOk: false, repairAttempts: 1, latencyMs: 42000, errors: ['箭头穿过了字 ' + s.root] }) + '\n');
+  put('feedback.jsonl', JSON.stringify({ ts: '2026-01-02T00:01:00.000Z', slug: 't1', answerId: 'q1', vote: 'down', reason: '圆看不清' }) + '\n');
   put('learner-profile.json', { v: 2, at: '2026-01-03T00:00:00.000Z', general: '喜欢先看图', subjects: { 烘焙: '懂酵母，见项目 t1' } });
   const c = claude(s);
   const { access_token: tok } = await c.connect();
@@ -635,7 +637,7 @@ test('/mcp 的工具只有这四个，都是只读：怎么调都不改数据、
   };
   const before = snap();
   const call = async (name, args) => JSON.parse((await c.rpc(tok, 'tools/call', { name, arguments: args })).body);
-  const odd = [undefined, {}, { subject: '烘焙' }, { subject: '没有这科' }, { subject: 1 }, { query: '面包' }, { query: '天文' }, { since: '2026-01-01', limit: 1 }, { since: '以前' }, { limit: 0 }, { project: 't1' }, { project: 't1', full: true }, { project: 't1', page: 9 }, { project: '../t1' }, { project: '_deleted' }, { project: 't1', delete: true }, { __proto__: null, constructor: 1 }];
+  const odd = [undefined, {}, { subject: '烘焙' }, { subject: '没有这科' }, { subject: 1 }, { query: '面包' }, { query: '天文' }, { since: '2026-01-01', limit: 1 }, { since: '以前' }, { limit: 0 }, { project: 't1' }, { project: 't1', full: true }, { project: 't1', page: 9 }, { project: '../t1' }, { project: '_deleted' }, { project: 't1', delete: true }, { project: 't1', figure: 'q1-1' }, { project: 't1', figure: 'q1-9' }, { project: 't1', figure: '../../topic-1' }, { project: 't1', figure: 1 }, { __proto__: null, constructor: 1 }];
   let all = '';
   for (const name of TOOLS) for (const args of odd) { const r = await call(name, args); assert.ok(r.result?.content?.[0]?.text, name + JSON.stringify(args)); all += r.result.content[0].text + '\n'; }
   for (const method of ['resources/list', 'prompts/list', 'sampling/createMessage', 'completion/complete']) assert.equal(JSON.parse((await c.rpc(tok, method, {})).body).error.code, -32601);
@@ -644,14 +646,14 @@ test('/mcp 的工具只有这四个，都是只读：怎么调都不改数据、
   assert.deepEqual(snap(), before, '数据被改了');
   assert.deepEqual(s.calls(), [], '起了 AI');
 
-  for (const want of ['喜欢先看图', '懂酵母，见「面包怎么发起来」', '分不清过发', '以为越久越好', '讲到二次发酵', '第一次长香味', '面团变大']) assert.ok(all.includes(want), '应该读得到：' + want);
+  for (const want of ['喜欢先看图', '懂酵母，见「面包怎么发起来」', '分不清过发', '以为越久越好', '讲到二次发酵', '第一次长香味', '［图 q1-1：面团变大', '<circle r="3"/>', '箭头穿过了字', '圆看不清']) assert.ok(all.includes(want), '应该读得到：' + want);
   for (const [what, x] of Object.entries({ 不该给的内容: NO, 附件的名字: UPLOAD, 服务器上的路径: s.root, 密码哈希: HASH.split('$')[4] })) assert.ok(!all.includes(x), what + '带出去了');
   assert.doesNotMatch(JSON.stringify(await call('list_projects', {})), /第一次长香味/, '列表里不带正文');
 
   const src = code('mcp-read.mjs');
   assert.deepEqual([...src.matchAll(/^import .* from '([^']+)'/gm)].map((m) => m[1]), ['./mastery.mjs'], 'mcp-read.mjs 不能自己碰文件、网络');
   assert.doesNotMatch(src, /\bimport\(|\brequire\(|\bprocess\b|\bfetch\(|globalThis/);
-  assert.deepEqual([...code('serve.mjs').match(/const mcpRead = createMcpRead\(\{([\s\S]*?)\n\}\);/)[1].matchAll(/^  (\w+)[:,]/gm)].map((m) => m[1]), ['root', 'version', 'profile', 'topics', 'dream', 'qas'], '递给 /mcp 的只有这几样');
+  assert.deepEqual([...code('serve.mjs').match(/const mcpRead = createMcpRead\(\{([\s\S]*?)\n\}\);/)[1].matchAll(/^  (\w+)[:,]/gm)].map((m) => m[1]), ['root', 'version', 'profile', 'topics', 'dream', 'qas', 'qa', 'made', 'theme', 'svgTags'], '递给 /mcp 的只有这几样');
 });
 
 // ---------- 别的文件不能绕过去 ----------

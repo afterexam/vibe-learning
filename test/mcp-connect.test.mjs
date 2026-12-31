@@ -31,6 +31,7 @@ function reader(over = {}) {
     ],
     dream: async (slug) => (slug === 'bread' ? { digest: { subject: '烘焙', text: '讲到二次发酵' }, points: [point('二次发酵', { stuck: '分不清过发' })] } : null),
     qas: async (slug) => (slug === 'bread' ? qa : []),
+    qa: async () => null, made: async () => ({}), theme: '', svgTags: [],
     ...over,
   });
   const rpc = (method, params, protocol) => handle({ jsonrpc: '2.0', id: 7, method, params }, protocol);

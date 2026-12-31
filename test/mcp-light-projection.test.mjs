@@ -120,6 +120,10 @@ test('10 个深度主题（各 100 篇含 SVG QA）：不写入 COL_CACHE，MCP 
     topics: (slug) => mcpTopics(slug, tmp),
     dream: async () => null,
     qas: (slug) => readMcpQasDirAsync(path.join(tmp, slug, 'data', 'qa')),
+    qa: async () => null,
+    made: async () => ({}),
+    theme: '',
+    svgTags: [],
   });
 
   for (let i = 0; i < 10; i++) {
@@ -152,6 +156,10 @@ test('10 个深度主题（各 100 篇含 SVG QA）：不写入 COL_CACHE，MCP 
       topics: (slug) => mcpTopics(slug, root),
       dream: async () => null,
       qas: (slug) => readMcpQasDirAsync(path.join(root, slug, 'data', 'qa')),
+      qa: async () => null,
+      made: async () => ({}),
+      theme: '',
+      svgTags: [],
     });
     global.gc();
     const before = process.memoryUsage().heapUsed;
@@ -311,6 +319,10 @@ test('分页等价性与防泄露：full=false / full=true 所有页码（含越
         ? { ...data, blocks: data.raw.split('\n').map((l) => JSON.parse(l)) }
         : data
     )),
+    qa: async () => null,
+    made: async () => ({}),
+    theme: '',
+    svgTags: [],
   });
 
   // 先确保轻量读取器在冷 COL_CACHE 下运行
@@ -322,6 +334,10 @@ test('分页等价性与防泄露：full=false / full=true 所有页码（含越
     topics: (s) => mcpTopics(s, tmp),
     dream: dreamFn,
     qas: () => readMcpQasDirAsync(qaDir),
+    qa: async () => null,
+    made: async () => ({}),
+    theme: '',
+    svgTags: [],
   });
 
   const call = async (h, args) => (await h({

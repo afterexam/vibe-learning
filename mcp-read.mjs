@@ -27,8 +27,8 @@ const TOOLS = [
   },
   {
     name: 'read_project', title: '读一个项目',
-    description: '默认给小结、知识点和每个问答的开头。要读问答全文时写 full: true，长的分页给。图只给标题和说明，上传的文件不给。',
-    inputSchema: { type: 'object', properties: { project: text('list_projects 给的 id'), full: { type: 'boolean', description: '要不要问答全文，默认不要' }, page: { type: 'integer', minimum: 1, description: '第几页，默认 1（最近的）' } }, required: ['project'], additionalProperties: false },
+    description: '默认给小结、知识点和每个问答的开头。要读问答全文时写 full: true，长的分页给。图只给标题和说明；要看图本身，把全文里「图 编号」的编号写进 figure，只给那一张的 SVG（或内容）和它是怎么来的。上传的文件不给。',
+    inputSchema: { type: 'object', properties: { project: text('list_projects 给的 id'), full: { type: 'boolean', description: '要不要问答全文，默认不要' }, page: { type: 'integer', minimum: 1, description: '第几页，默认 1（最近的）' }, figure: text('图的编号，比如 q1a17c555744-1：哪个问答的第几张图。写了就只给这张图') }, required: ['project'], additionalProperties: false },
   },
 ].map((t) => ({ ...t, annotations: { title: t.title, ...READ_ONLY } }));
 
@@ -50,19 +50,102 @@ async function mapLimit(items, limit, fn) {
 }
 class Refuse extends Error {}
 
-// 一个回答里的文字。图只留标题和说明；老师的原话、截图、存下的资料不给内容
-function answerText(blocks) {
+// 一个回答里的文字。图只留标题和说明；老师的原话、截图、存下的资料不给内容。
+// 写了 id 的，图前面带上编号「问答 id-第几张图」：只看它在自己那个回答里排第几，后面再问多少都不变
+function answerText(blocks, id) {
+  let n = 0;
   return (Array.isArray(blocks) ? blocks : []).map((b) => {
     if (b?.t === 'text') return str(b.md).trim();
-    if (b?.t === 'view') return '［图：' + ([str(b.title), str(b.alt), ...(Array.isArray(b.steps) ? b.steps.map((x) => str(x?.say) || str(x?.md)) : [])].map((x) => x.trim()).filter(Boolean).join('；') || '没有说明') + '］';
+    if (b?.t === 'view') return '［图' + (id ? ` ${id}-${++n}` : '') + '：' + ([str(b.title), str(b.alt), ...(Array.isArray(b.steps) ? b.steps.map((x) => str(x?.say) || str(x?.md)) : [])].map((x) => x.trim()).filter(Boolean).join('；') || '没有说明') + '］';
     if (b?.t === 'fold') return b.kind === 'quiz' ? '［自测题：' + str(b.title) + '］' : '［折起来的一段：' + str(b.title) + '］';
     if (b?.t === 'saved') return '［存了一份资料］';
     return '';
   }).filter(Boolean).join('\n\n');
 }
 
-// root 数据目录；profile() 画像页的数据，topics() 首页的项目列表，dream(slug) 这个项目做梦记下的，qas(slug) 从早到晚的问答
-export function createMcpRead({ root, version, profile, topics, dream, qas }) {
+// ---------- 点名看一张图 ----------
+const viewsOf = (blocks) => (Array.isArray(blocks) ? blocks : []).filter((b) => b?.t === 'view');
+// 图里不该带出去的附件地址：/<项目>/media/ 下的文件知道名字就能打开
+const noMedia = (s) => s.replace(/[^\s"'<>()（）]+/g, (w) => {
+  const at = w.toLowerCase().indexOf('media/');
+  const m = at < 0 ? null : /^.*\.[a-z0-9]{2,5}/i.exec(w.slice(at));
+  return m ? '［附件］' + w.slice(at + m[0].length) : w;
+});
+// 编码过的字母、数字和地址符号先还原，下面查地址时才不会漏
+const NAMED = { colon: ':', sol: '/', period: '.', lowbar: '_', hyphen: '-' };
+const decode = (s) => s
+  .replace(/&#(?:x([0-9a-f]{1,6})|(\d{1,7}));?/gi, (all, hex, dec) => { const c = hex ? parseInt(hex, 16) : Number(dec); return c < 127 && /[\w./:\\()-]/.test(String.fromCharCode(c)) ? String.fromCharCode(c) : all; })
+  .replace(/&(colon|sol|period|lowbar|hyphen);/g, (_, k) => NAMED[k]);
+// 只留页面也会画的标签（tags 是页面用的那份名单）；脚本、内嵌网页、指到图外面的地址都去掉
+const DROP_INSIDE = new Set(['style', 'script', 'foreignobject', 'iframe', 'metadata']);
+function safeAttrs(src) {
+  let out = '';
+  for (const m of src.matchAll(/([^\s=/"'<>]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'<>]+))?/g)) {
+    const name = m[1].toLowerCase();
+    const v = (m[2] || '').replace(/^["']|["']$/g, '');
+    if (name.startsWith('on') || name === 'data-theme' || name === 'data-page' || name === 'data-vl') continue;
+    if (name.startsWith('xmlns') ? !/^http:\/\/www\.w3\.org\/[\w/]+$/.test(v) : /\/\/|\\|media\/|\b(?:data|javascript):/i.test(v) || /url\(\s*(?!["']?\s*#)/i.test(v)) continue;
+    if (/(?:^|:)(?:href|src|srcset)$/.test(name) && !v.startsWith('#')) continue;
+    out += ' ' + m[1] + (m[2] ? '=' + (/^["']/.test(m[2]) ? m[2] : `"${v}"`) : '');
+  }
+  return out;
+}
+function safeSvg(raw, tags) {
+  const src = decode(str(raw)).replace(/<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[|\]\]>|<![^>]*>/g, '');
+  const at = src.search(/<svg[\s>]/i);
+  const end = src.toLowerCase().lastIndexOf('</svg>');
+  if (at < 0 || end < at) return '';
+  let out = '', last = 0, inside = '';
+  const svg = src.slice(at, end + 6);
+  for (const m of svg.matchAll(/<(\/?)([a-zA-Z][\w:-]*)((?:"[^"]*"|'[^']*'|[^"'<>])*)>/g)) {
+    const name = m[2].toLowerCase();
+    if (!inside) out += svg.slice(last, m.index).replace(/</g, '&lt;');
+    last = m.index + m[0].length;
+    if (inside) { if (m[1] && name === inside) inside = ''; continue; }
+    if (DROP_INSIDE.has(name)) { if (!m[1] && !/\/\s*$/.test(m[3])) inside = name; continue; }
+    if (!tags.has(name)) continue;
+    out += m[1] ? `</${m[2]}>` : `<${m[2]}${safeAttrs(m[3])}${/\/\s*$/.test(m[3]) ? '/' : ''}>`;
+  }
+  return out;
+}
+// 主题文件里浅色、暗色两套变量的值
+function themeVars(css) {
+  const read = (re) => new Map([...(re.exec(css)?.[1] || '').matchAll(/^\s*(--[\w-]+):\s*([^;]+);/gm)].map((m) => [m[1], m[2]]));
+  return { light: read(/^:root \{([\s\S]*?)^\}/m), dark: read(/^:root\[data-theme="dark"\] \{\n([\s\S]*?)^\}/m) };
+}
+// 图单独拿出去也能画：用到的颜色变量写上值；分几页亮出来的，写上每页藏什么、哪句话变淡（和 template.html 的 setStep 一样）
+function standalone(svg, theme, pages) {
+  const used = [...new Set(['--ink', '--sheet', '--f-body', ...(svg.match(/--[\w-]+/g) || [])])];
+  const vars = (set) => used.filter((k) => set.has(k)).map((k) => k + ':' + set.get(k)).join(';');
+  const css = [`[data-vl]{${vars(theme.light)};color:var(--ink);fill:var(--ink);background:var(--sheet);font-family:var(--f-body);font-size:14px}`, `[data-vl][data-theme="dark"]{${vars(theme.dark)}}`];
+  const marks = (name) => [...new Set([...svg.matchAll(new RegExp(`\\b${name}=["'](\\d+(?:-\\d+)?)["']`, 'g'))].map((m) => m[1]))];
+  const [steps, says] = [marks('data-step'), marks('data-say')];
+  for (let p = 1; p <= pages; p++) {
+    const hide = [...steps.filter((v) => { const [a, b] = v.split('-').map(Number); return p < a || (b && p > b); }).map((v) => `[data-step="${v}"]`), ...says.filter((v) => p < parseInt(v, 10)).map((v) => `[data-say="${v}"]`)];
+    const said = says.filter((v) => p > parseInt(v, 10)).map((v) => `[data-say="${v}"]:not([opacity])`);
+    if (hide.length) css.push(`[data-page="${p}"] :is(${hide.join(',')}){display:none}`);
+    if (said.length) css.push(`[data-page="${p}"] :is(${said.join(',')}){opacity:.75}`);
+  }
+  return svg.replace(/^<svg((?:"[^"]*"|'[^']*'|[^"'>])*)>/i, (_, a) => `<svg data-vl${pages ? ` data-page="${pages}"` : ''}${/\bxmlns=/.test(a) ? '' : ' xmlns="http://www.w3.org/2000/svg"'}${a}><style>${css.join('')}</style>`);
+}
+// 这张图所在的回答是怎么来的：只有存过的，m 是那次回答的检查记录，vote 是他点的赞踩
+function howMade({ record: m, vote }) {
+  const n = (k) => Number(m[k]) || 0;
+  const fixed = m && [[n('repairedBlocks'), '修好'], [n('bestEffortBlocks'), '没修好照原样留'], [n('insertedBlocks'), '补画'], [n('droppedBlocks'), '去掉']].filter(([c]) => c).map(([c, what]) => `${what} ${c} 块`).join('，');
+  return [
+    m ? `- 模式：${cut(m.mode, 40)}；答完用了 ${Math.round(n('latencyMs') / 100) / 10} 秒` : '- 这个回答没有留下检查记录',
+    m && (m.initialOk ? '- 第一遍就通过了检查' : `- 第一遍没通过检查，又来了 ${n('repairAttempts')} 轮${fixed ? '：' + fixed : ''}`),
+    m && (m.ok ? '- 最后通过了检查' : '- 最后还有没过的：' + (cut((Array.isArray(m.errors) ? m.errors : []).join('；'), 1500) || '没记下是什么')),
+    vote ? `- 他点了${vote.vote === 'up' ? '赞' : '踩'}${vote.reason ? '，原因：' + cut(vote.reason, 200) : ''}` : '- 他没点赞也没点踩',
+    '- 用的哪个模型没有存',
+  ].filter(Boolean).join('\n');
+}
+
+// root 数据目录；profile() 画像页的数据，topics() 首页的项目列表，dream(slug) 这个项目做梦记下的，qas(slug) 从早到晚的问答，
+// qa(slug, id) 一个问答，made(slug, id) 这个回答的检查记录和赞踩，theme 页面的颜色（css），svgTags 图里能用的标签
+export function createMcpRead({ root, version, profile, topics, dream, qas, qa, made, theme, svgTags }) {
+  const colors = themeVars(theme);
+  const tags = new Set(svgTags.map((t) => t.toLowerCase()));
   // 附件的地址知道名字就能打开，数据目录是服务器上的路径：都不能带出去
   const clean = (s) => s.replace(/!?\[[^\]\n]*\]\([^)\s]*media\/[^)\s]+\)/g, '［附件］').replace(/up-[0-9a-f]{24}(?:\.[a-z0-9]+)*/gi, '［附件］').split(root).join('［数据目录］');
 
@@ -73,6 +156,44 @@ export function createMcpRead({ root, version, profile, topics, dream, qas }) {
     const hit = p.subjects.find((s) => s.name === want) || p.subjects.find((s) => s.name.includes(want) || want.includes(s.name));
     if (!hit) throw new Refuse('没有「' + cut(want, 40) + '」这一科。现在有：' + (p.subjects.map((s) => s.name).join('、') || '还没有整理出来'));
     return { p, subjects: [hit], all: false };
+  }
+  async function readFigure(t, figure, page) {
+    const [, id, no] = /^(.+)-([1-9]\d{0,2})$/.exec(figure) || [];
+    const x = id ? await qa(t.slug, id) : null;
+    const v = viewsOf(x?.blocks)[no - 1];
+    if (!v) {
+      const all = (await qas(t.slug)).slice().reverse().flatMap((q) => (q?.id ? viewsOf(q.blocks).map((b, i) => `- ${q.id}-${i + 1}｜${cut(b.title, 60) || '没有标题'}`) : []));
+      throw new Refuse(noMedia(clean(`这个项目里没有编号是「${cut(figure, 60)}」的图。` + (all.length ? `一共 ${all.length} 张${all.length > SUMMARY_ROWS ? `，先列最近的 ${SUMMARY_ROWS} 张` : ''}：\n` + all.slice(0, SUMMARY_ROWS).join('\n') : '它还没有图。'))));
+    }
+    const drawn = v.kind === 'draw' || v.kind === 'steps';
+    // 分步图两种：课程笔记一页一张；别的只有一张，里面标着哪页亮什么。算有几页和 template.html 一样
+    let steps = v.kind === 'steps' && Array.isArray(v.steps) ? v.steps.map((s) => (typeof s === 'string' ? { say: s } : s)) : [];
+    const perPage = !str(v.svg) && steps.some((s) => str(s?.svg));
+    steps = steps.filter((s) => (perPage ? str(s?.svg) : str(s?.md) || str(s?.say))).slice(0, 16);
+    const parts = !drawn ? [decode(JSON.stringify({ ...v, t: undefined, svg: undefined }, null, 1))]
+      : (perPage ? steps.map((s) => s.svg) : [v.svg]).map((s) => {
+        if (str(s).length > PAGE_CHARS) return s;
+        const one = safeSvg(s, tags);
+        return one && standalone(one, colors, perPage ? 0 : steps.length);
+      });
+    const pages = [[]];
+    parts.forEach((s, i) => {
+      const one = (perPage ? `第 ${i + 1} 步\n` : '') + (!s ? '（没有存下能画的 SVG）' : s.length > PAGE_CHARS ? `（太大，有 ${s.length} 个字，没有给）` : s);
+      if (pages.at(-1).length && pages.at(-1).join('').length + one.length > PAGE_CHARS) pages.push([]);
+      pages.at(-1).push(one);
+    });
+    if (page > pages.length) throw new Refuse('这张图一共 ' + pages.length + ' 页');
+    const how = !drawn ? '页面照下面这些内容排版，它没有 SVG。' : [
+      '把 SVG 存进一个 .html，用浏览器打开。用到的颜色变量已经写上了值；看暗色，给最外层 <svg> 加 data-theme="dark"。',
+      !perPage && steps.length ? `这张图分 ${steps.length} 页翻，现在是最后一页的样子；看第几页，就把最外层的 data-page 改成几。` : '',
+      '公式（$…$）和字的位置，页面上还会再排一次，叠在一起的旧话也会藏掉；脚本和指到图外面的地址去掉了。',
+    ].filter(Boolean).join('\n');
+    return noMedia([
+      `# 图 ${figure}：${cut(v.title, 200) || '没有标题'}`,
+      [`项目：${t.title}`, `问：${cut(x.q, 100)}（${when(x.at) || '时间不清楚'}）`, `类型：${cut(v.kind, 20)}`, str(v.alt) ? '说明：' + cut(v.alt, 1000) : '', ...steps.map((s, i) => `第 ${i + 1} 页的话：${cut(str(s.say) || str(s.md), 300)}`)].filter(Boolean).join('\n'),
+      '## 怎么来的（记的是整个回答，不是单张图）\n' + howMade(await made(t.slug, id)) + (v.kept ? '\n- 他把这张图收进了思维模型' : ''),
+      `## ${drawn ? 'SVG' : '内容'}${pages.length > 1 ? `（第 ${page} 页，共 ${pages.length} 页）` : ''}\n${how}\n\n` + pages[page - 1].join('\n\n'),
+    ].join('\n\n'));
   }
   const tools = {
     async get_learning_profile({ subject }) {
@@ -105,13 +226,14 @@ export function createMcpRead({ root, version, profile, topics, dream, qas }) {
       const shown = q ? hit.slice(0, max) : await mapLimit(hit.slice(0, max), DREAM_CONCURRENCY, withSubject);
       return `共 ${hit.length} 个${shown.length < hit.length ? `，先列最近的 ${shown.length} 个` : ''}：\n` + shown.map((t) => `- ${t.slug}｜${cut(t.title, 100)}｜${t.subject || '还没分科'}｜${t.count} 问｜最近 ${when(t.at) || '不清楚'}`).join('\n');
     },
-    async read_project({ project, full, page = 1 }) {
+    async read_project({ project, full, page = 1, figure }) {
       const t = (await topics(project)).find((x) => x.slug === project);
       if (!t) throw new Refuse('没有这个项目，先用 list_projects 看 id');
+      if (figure !== undefined) return readFigure(t, figure.trim(), page);
       const [d, list] = await Promise.all([dream(t.slug), qas(t.slug)]);
       const rows = list.filter((x) => str(x.q)).reverse().map((x) => {
         const head = `- ${when(x.at) || '时间不清楚'}${x.retell ? '，复述' : x.anchor ? '，追问「' + cut(x.anchor.text, 30) + '」' : ''}`;
-        return full ? { s: `${head}\n问：${x.q.trim()}\n\n答：${answerText(x.blocks)}` } : { s: `${head}\n  问：${cut(x.q, 100)}\n  答：${cut(answerText(x.blocks), 160)}` };
+        return full ? { s: `${head}\n问：${x.q.trim()}\n\n答：${answerText(x.blocks, x.id)}` } : { s: `${head}\n  问：${cut(x.q, 100)}\n  答：${cut(answerText(x.blocks), 160)}` };
       });
       const pages = [[]];
       let size = 0;
