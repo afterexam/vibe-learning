@@ -2365,6 +2365,8 @@ function overlappingTextLines(textEntries, solidShapes) {
         order: entry.order,
         entry,
         explicitX: !!line.explicitX,
+        inDataSay: !!entry.inDataSay,
+        sayStep: entry.sayStep || 0,
       });
     }
   }
@@ -2383,6 +2385,11 @@ function overlappingTextLines(textEntries, solidShapes) {
       const interBottom = Math.min(ba.bottom, bb.bottom);
       const oy = interBottom - interTop;
       if (oy <= TEXT_OVERLAP_MIN_Y) continue;
+      // template.html 的 collectCoveredSays 会在不同步 data-say 旁白纵向重叠超 30% 时自动藏掉旧旁白，同位置只留最新一句
+      if (ba.inDataSay && bb.inDataSay && ba.sayStep > 0 && bb.sayStep > 0 && ba.sayStep !== bb.sayStep) {
+        const minH = Math.min(ba.bottom - ba.top, bb.bottom - bb.top);
+        if (oy > minH * 0.3) continue;
+      }
       const loOrder = Math.min(ba.order, bb.order);
       const hiOrder = Math.max(ba.order, bb.order);
       const overlapStart = Math.max(ba.stepStart, bb.stepStart);
@@ -2621,6 +2628,7 @@ export function validateSvgMarkup(svg, opts = {}) {
     const curDefsDepth = parentFrame ? parentFrame.defsDepth : 0;
     const curDataSayDepth = parentFrame ? parentFrame.dataSayDepth : 0;
     const curSayId = parentFrame ? parentFrame.sayId : 0;
+    const curSayStep = parentFrame ? parentFrame.sayStep : 0;
     const curOffset = parentFrame ? { dx: parentFrame.dx, dy: parentFrame.dy } : { dx: 0, dy: 0 };
     const curMatrix = parentFrame ? parentFrame.matrix : IDENTITY_MATRIX;
     const curUnparseableTransform = parentFrame ? parentFrame.unparseableTransform : false;
@@ -2842,11 +2850,15 @@ export function validateSvgMarkup(svg, opts = {}) {
         const nextDataSayDepth = curDataSayDepth + (hasDataSay ? 1 : 0);
         // 最外层 data-say 组定一页的话；嵌套的 data-say 归入外层组一起计数
         const nextSayId = curSayId || (hasDataSay ? ++saySeq : 0);
+        const ownSayAttr = hasDataSay ? attrs.find((a) => a.lower === 'data-say') : null;
+        const ownSayNum = ownSayAttr ? Number(/^\s*(\d+)\s*$/.exec(String(ownSayAttr.value || ''))?.[1]) : 0;
+        const nextSayStep = ownSayNum >= 1 ? ownSayNum : curSayStep;
         stack.push({
           lower: tok.lower,
           defsDepth: nextDefsDepth,
           dataSayDepth: nextDataSayDepth,
           sayId: nextSayId,
+          sayStep: nextSayStep,
           dx: curOffset.dx + ownShift.dx,
           dy: curOffset.dy + ownShift.dy,
           matrix: effectiveMatrix,
@@ -2873,6 +2885,7 @@ export function validateSvgMarkup(svg, opts = {}) {
             cursorPos: tok.end,
             inDataSay: nextDataSayDepth > 0,
             sayId: nextSayId,
+            sayStep: nextSayStep,
             x: initX,
             y: initY,
             curX: initX,
@@ -2951,6 +2964,7 @@ export function validateSvgMarkup(svg, opts = {}) {
           raw: src.slice(activeText.contentStart, tok.start),
           inDataSay: activeText.inDataSay,
           sayId: activeText.sayId,
+          sayStep: activeText.sayStep,
           x: rootPt.x,
           y: rootPt.y,
           fill: activeText.fill,

@@ -380,6 +380,53 @@ test('Layer 2b: visual-validator.mjs svg_text_alignment Rule D catches static te
   assert.equal(rDense.gates.svg_text_alignment, false);
   assert.ok(rDense.metrics.alignmentIssues > 5);
   assert.equal(rDense.errors.filter((e) => e.includes('静态文字重叠')).length, 5, `Alignment errors must be capped at 5, got ${rDense.errors.length}`);
+
+  // 9. Cross-step data-say captions in the same slot are auto-hidden by template.html collectCoveredSays,
+  // while same-step data-say overlaps and data-say-vs-label overlaps must still be flagged.
+  const crossStepDataSaySvg =
+    '<svg viewBox="0 0 720 220">' +
+    '<line x1="80" y1="120" x2="640" y2="120" style="stroke:var(--ink-2)"/>' +
+    '<g data-step="1"><circle cx="180" cy="120" r="14" style="fill:var(--accent-soft);stroke:var(--accent)"/><text data-say="1" x="360" y="190" text-anchor="middle" font-size="12" style="fill:var(--ink)">步骤 1：初始化节点</text></g>' +
+    '<g data-step="2"><circle cx="360" cy="120" r="14" style="fill:var(--ok-soft);stroke:var(--ok)"/><text data-say="2" x="360" y="192" text-anchor="middle" font-size="12" style="fill:var(--ink)">步骤 2：激活下一层</text></g>' +
+    '</svg>';
+  const rCrossSay = validateBlocks([
+    { t: 'text', md: '分步旁白替换演示。' },
+    { t: 'view', kind: 'steps', title: '跨步旁白替换', alt: '跨步旁白替换', steps: [{ md: '第一步' }, { md: '第二步' }], svg: crossStepDataSaySvg },
+  ]);
+  assert.equal(rCrossSay.ok, true, `Cross-step data-say captions auto-hidden by collectCoveredSays must pass: ${rCrossSay.errors.join('; ')}`);
+  assert.equal(rCrossSay.gates.svg_text_alignment, true);
+
+  const sameStepDataSaySvg =
+    '<svg viewBox="0 0 720 220">' +
+    '<line x1="80" y1="120" x2="640" y2="120" style="stroke:var(--ink-2)"/>' +
+    '<g data-step="1"><circle cx="180" cy="120" r="14" style="fill:var(--accent-soft);stroke:var(--accent)"/><text data-say="1" x="360" y="188" text-anchor="middle" font-size="13" style="fill:var(--ink)">同页旁白一</text><text data-say="1" x="360" y="192" text-anchor="middle" font-size="13" style="fill:var(--ink)">同页旁白二</text></g>' +
+    '<g data-step="2"><circle cx="360" cy="120" r="14" style="fill:var(--ok-soft);stroke:var(--ok)"/><text data-say="2" x="360" y="192" text-anchor="middle" font-size="13" style="fill:var(--ink)">第二步旁白</text></g>' +
+    '</svg>';
+  const rSameSay = validateBlocks([
+    { t: 'text', md: '同页旁白冲突演示。' },
+    { t: 'view', kind: 'steps', title: '同页旁白冲突', alt: '同页旁白冲突', steps: [{ md: '第一步' }, { md: '第二步' }], svg: sameStepDataSaySvg },
+  ]);
+  assert.equal(rSameSay.ok, false);
+  assert.equal(rSameSay.gates.svg_text_alignment, false);
+  assert.match(rSameSay.errors.join('\n'), /同页旁白一/);
+  assert.match(rSameSay.errors.join('\n'), /同页旁白二/);
+
+  const sayVsLabelSvg =
+    '<svg viewBox="0 0 720 220">' +
+    '<line x1="80" y1="120" x2="640" y2="120" style="stroke:var(--ink-2)"/>' +
+    '<circle cx="360" cy="120" r="14" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="360" y="190" text-anchor="middle" font-size="13" style="fill:var(--ink)">常驻节点标签</text>' +
+    '<g data-step="1"><text data-say="1" x="360" y="192" text-anchor="middle" font-size="13" style="fill:var(--ink)">压住标签的旁白</text></g>' +
+    '<g data-step="2"><text data-say="2" x="360" y="60" text-anchor="middle" font-size="13" style="fill:var(--ink)">第二步旁白</text></g>' +
+    '</svg>';
+  const rSayVsLabel = validateBlocks([
+    { t: 'text', md: '旁白与标签冲突演示。' },
+    { t: 'view', kind: 'steps', title: '旁白压标签', alt: '旁白压标签', steps: [{ md: '第一步' }, { md: '第二步' }], svg: sayVsLabelSvg },
+  ]);
+  assert.equal(rSayVsLabel.ok, false);
+  assert.equal(rSayVsLabel.gates.svg_text_alignment, false);
+  assert.match(rSayVsLabel.errors.join('\n'), /常驻节点标签/);
+  assert.match(rSayVsLabel.errors.join('\n'), /压住标签的旁白/);
 });
 
 test('Layer 3: vendor/vl-svg.js guardTextAlignmentBatch fixes legacy right-shifted SVGs before fitSvgViewBoxBatch', { skip: !CHROME }, async () => {
