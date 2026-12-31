@@ -631,8 +631,179 @@ async function testExternalQaMutationsAndCleanup() {
   }
 }
 
+async function testOver24TopicsTtlAndPartialWatch(topicCount) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), `vl-cliff-${topicCount}-`));
+  for (let i = 0; i < topicCount; i++) {
+    const slug = `t-${String(i).padStart(2, '0')}`;
+    const day = String(1 + (i % 28)).padStart(2, '0');
+    const hour = String(Math.floor(i / 28)).padStart(2, '0');
+    const at = `2026-01-${day}T${hour}:${String(i % 60).padStart(2, '0')}:00Z`;
+    writeJson(path.join(root, slug, 'topic.json'), {
+      schema: 2, slug, title: `Topic ${i}`, scope: 'cliff',
+      learner: 'learner', createdAt: at,
+    });
+    writeJson(path.join(root, slug, 'data', 'qa', 'q0.json'), {
+      id: 'q0', at, q: `Question ${i}?`, blocks: [{ t: 'text', md: 'ok' }],
+    });
+  }
+  const { base, child, flushStats } = await spawnInstrumentedServer(root, {
+    VIBE_LEARNING_HOME_TTL_MS: '750',
+    VIBE_LEARNING_HOME_AUDIT_MS: '60000',
+  });
+  try {
+    const cold = await fetch(base + '/api/home');
+    assert.equal(cold.status, 200);
+    const etag = cold.headers.get('etag');
+    const coldData = await cold.json();
+    assert.equal(coldData.topics.length, topicCount);
+    const coldStats = await flushStats();
+    if (process.platform !== 'darwin' && process.platform !== 'win32') {
+      assert.ok(coldStats.openWatchers <= 49, `Expected <= 49 watchers (1 root + 48 topic), got ${coldStats.openWatchers}`);
+    }
+
+    // 10 polls inside 750ms HOME_TTL_MS window must return 304 with 0 fsp.stat and 0 fsp.readdir
+    for (let i = 0; i < 10; i++) {
+      const res = await fetch(base + '/api/home', { headers: { 'If-None-Match': etag } });
+      assert.equal(res.status, 304);
+      assert.equal((await res.arrayBuffer()).byteLength, 0);
+    }
+    const burstStats = await flushStats();
+    assert.equal(burstStats.syncWorkspaceCalls.length, 0);
+    assert.equal(burstStats.workspaceStats, 0, `Burst 304 polls inside TTL must execute 0 fsp.stat, got ${burstStats.workspaceStats}`);
+    assert.equal(burstStats.workspaceReaddirs, 0, `Burst 304 polls inside TTL must execute 0 fsp.readdir, got ${burstStats.workspaceReaddirs}`);
+    const burstReads = Object.keys(burstStats.asyncReads).filter((k) => k !== 'settings.json' && k !== 'password-hash' && k !== 'wajo-key');
+    assert.equal(burstReads.length, 0, `Burst 304 polls must read 0 workspace files, got ${JSON.stringify(burstReads)}`);
+
+    // After TTL expires (before 60s audit), 24 watched hot topics skip light stat; only cold topics are statted
+    await sleep(820);
+    const postTtl = await fetch(base + '/api/home', { headers: { 'If-None-Match': etag } });
+    assert.equal(postTtl.status, 304);
+    const postTtlStats = await flushStats();
+    assert.equal(postTtlStats.syncWorkspaceCalls.length, 0);
+    assert.ok(postTtlStats.workspaceReaddirs <= 1, `Expected <= 1 readdir after TTL, got ${postTtlStats.workspaceReaddirs}`);
+    if (process.platform !== 'darwin' && process.platform !== 'win32') {
+      const expectedColdStats = 2 * Math.max(0, topicCount - 24);
+      assert.ok(
+        postTtlStats.workspaceStats <= expectedColdStats,
+        `Expected <= ${expectedColdStats} fsp.stat for ${topicCount - 24} cold topics (skipping 24 watched hot topics), got ${postTtlStats.workspaceStats}`,
+      );
+    }
+
+    // External edit to cold topic (t-00) detected after TTL expires
+    const coldPath = path.join(root, 't-00', 'topic.json');
+    const coldTopic = JSON.parse(fs.readFileSync(coldPath, 'utf8'));
+    coldTopic.title = 'Cold Topic Updated';
+    fs.writeFileSync(coldPath, JSON.stringify(coldTopic, null, 2));
+    await sleep(820);
+    const afterCold = await fetch(base + '/api/home', { headers: { 'If-None-Match': etag } });
+    assert.equal(afterCold.status, 200);
+    const afterColdData = await afterCold.json();
+    assert.equal(afterColdData.topics.find((t) => t.slug === 't-00')?.title, 'Cold Topic Updated');
+    console.log(`PASS: ${topicCount} topics TTL burst (0 stat/0 readdir) & post-TTL partial watch (${postTtlStats.workspaceStats} stat)`);
+  } finally {
+    await stopChildCleanly(child);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+async function testIncrementalQaReload() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-incqa-'));
+  const T = 30;
+  const Q = 150;
+  for (let i = 0; i < T - 1; i++) {
+    const slug = `other-${String(i).padStart(2, '0')}`;
+    const at = `2026-01-01T00:${String(i).padStart(2, '0')}:00Z`;
+    writeJson(path.join(root, slug, 'topic.json'), {
+      schema: 2, slug, title: `Other ${i}`, scope: 'other', learner: 'learner', createdAt: at,
+    });
+    writeJson(path.join(root, slug, 'data', 'qa', 'q0.json'), {
+      id: 'q0', at, q: `Other question ${i}?`, blocks: [{ t: 'text', md: 'ok' }],
+    });
+  }
+  const bigSlug = 'hot-big';
+  writeJson(path.join(root, bigSlug, 'topic.json'), {
+    schema: 2, slug: bigSlug, title: 'Hot Big Topic', scope: '150 QAs',
+    learner: 'learner', createdAt: '2026-02-01T00:00:00Z',
+  });
+  for (let q = 0; q < Q; q++) {
+    const id = `q${String(q).padStart(3, '0')}`;
+    const min = String(q % 60).padStart(2, '0');
+    const hr = String(Math.floor(q / 60)).padStart(2, '0');
+    writeJson(path.join(root, bigSlug, 'data', 'qa', `${id}.json`), {
+      id, at: `2026-02-02T${hr}:${min}:00Z`, q: `Big question ${q}?`,
+      blocks: q === 0
+        ? [{ t: 'view', kind: 'draw', title: 'M0', alt: 'm0', svg: SVG('m0'), kept: '2026-02-02T00:00:10Z' }]
+        : [{ t: 'text', md: `Long answer body ${q} `.repeat(20) }],
+    });
+  }
+  const { base, child, flushStats } = await spawnInstrumentedServer(root, {
+    VIBE_LEARNING_HOME_TTL_MS: '750',
+    VIBE_LEARNING_HOME_AUDIT_MS: '60000',
+  });
+  try {
+    const r0 = await fetch(base + '/api/home');
+    assert.equal(r0.status, 200);
+    const etag0 = r0.headers.get('etag');
+    const d0 = await r0.json();
+    assert.equal(d0.topics.length, T);
+    assert.equal(d0.topics.find((t) => t.slug === bigSlug)?.count, Q);
+    assert.deepStrictEqual(d0.topics, listTopics(root));
+    assert.deepStrictEqual(d0.models, listModels(root));
+    await flushStats();
+
+    // 1. Modify 1 QA JSON file in hot-big (150 QAs): must read <= 2 workspace files
+    await sleep(20);
+    const targetQaPath = path.join(root, bigSlug, 'data', 'qa', 'q149.json');
+    writeJson(targetQaPath, {
+      id: 'q149', at: '2026-02-03T00:00:00Z', q: 'Updated single QA 149?',
+      blocks: [{ t: 'view', kind: 'draw', title: 'M149', alt: 'm149', svg: SVG('m149'), kept: '2026-02-03T00:00:10Z' }],
+    });
+    await sleep(40);
+    await flushStats();
+
+    const r1 = await fetch(base + '/api/home', { headers: { 'If-None-Match': etag0 } });
+    assert.equal(r1.status, 200);
+    const etag1 = r1.headers.get('etag');
+    assert.notEqual(etag1, etag0);
+    const d1 = await r1.json();
+    assert.equal(d1.topics.find((t) => t.slug === bigSlug)?.last, 'Updated single QA 149?');
+    assert.ok(d1.models.some((m) => m.slug === bigSlug && m.qa === 'q149'));
+    const editStats = await flushStats();
+    assert.equal(editStats.syncWorkspaceCalls.length, 0);
+    const editReads = Object.entries(editStats.asyncReads).filter(([k]) => k !== 'settings.json' && k !== 'password-hash' && k !== 'wajo-key');
+    const totalEditReads = editReads.reduce((acc, [, n]) => acc + n, 0);
+    assert.ok(totalEditReads <= 2, `Expected <= 2 workspace fsp.readFile on single QA edit, got ${totalEditReads}: ${JSON.stringify(editReads)}`);
+    assert.ok(editReads.every(([k]) => k.startsWith(bigSlug + path.sep)), `Must not re-read other 29 topics: ${JSON.stringify(editReads)}`);
+
+    // 2. Edit topic.json title: models must reflect new project title with 0 QA file reads
+    await sleep(20);
+    const topicPath = path.join(root, bigSlug, 'topic.json');
+    const topicObj = JSON.parse(fs.readFileSync(topicPath, 'utf8'));
+    topicObj.title = 'Hot Big Renamed';
+    fs.writeFileSync(topicPath, JSON.stringify(topicObj, null, 2));
+    await sleep(40);
+    await flushStats();
+
+    const r2 = await fetch(base + '/api/home', { headers: { 'If-None-Match': etag1 } });
+    assert.equal(r2.status, 200);
+    const d2 = await r2.json();
+    assert.equal(d2.topics.find((t) => t.slug === bigSlug)?.title, 'Hot Big Renamed');
+    assert.ok(d2.models.filter((m) => m.slug === bigSlug).every((m) => m.project === 'Hot Big Renamed'));
+    const titleStats = await flushStats();
+    const titleReads = Object.entries(titleStats.asyncReads).filter(([k]) => k !== 'settings.json' && k !== 'password-hash' && k !== 'wajo-key');
+    assert.equal(titleReads.length, 1, `Expected only topic.json read on title edit, got ${JSON.stringify(titleReads)}`);
+    console.log(`PASS: incremental QA reload across ${T} topics / ${Q} QAs (${totalEditReads} readFile on QA edit, 1 readFile on title edit)`);
+  } finally {
+    await stopChildCleanly(child);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
 await testUnitEquivalenceAndSinglePass();
 await testLiveServer();
 await testTwoLayerStatBounds();
 await testExternalQaMutationsAndCleanup();
+await testOver24TopicsTtlAndPartialWatch(30);
+await testOver24TopicsTtlAndPartialWatch(50);
+await testIncrementalQaReload();
 console.log('ALL HOME INDEX TESTS PASSED');
