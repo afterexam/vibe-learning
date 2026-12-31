@@ -15,6 +15,7 @@ import path from 'node:path';
 import os from 'node:os';
 import readline from 'node:readline';
 import crypto from 'node:crypto';
+import { pipeline } from 'node:stream';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopicAsync, codeRevAsync, listTopicSlugsAsync, statTopicLightFingerprint, sameLightFingerprint, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
@@ -3012,6 +3013,30 @@ async function sendVendor(req, res, rel) {
 }
 
 // ---------- 课程：截图和视频 ----------
+const EXPECTED_STREAM_ABORT_CODES = new Set([
+  'ERR_STREAM_PREMATURE_CLOSE',
+  'ERR_STREAM_DESTROYED',
+  'ECONNRESET',
+  'EPIPE',
+  'ABORT_ERR',
+]);
+// 用 stream.pipeline 统一管文件流与响应流生命周期：客户端断连或拖动进度条时立即销毁 ReadStream 回收 FD，并拦截读取异常
+function pipeFileToResponse(res, status, headers, filePath, opts) {
+  if (res.destroyed || res.writableEnded || res.headersSent) return;
+  res.writeHead(status, headers);
+  const rs = fs.createReadStream(filePath, opts);
+  pipeline(rs, res, (err) => {
+    if (!err) return;
+    const code = err.code || '';
+    if (EXPECTED_STREAM_ABORT_CODES.has(code)) return;
+    console.error(new Date().toISOString(), '文件流发送失败', path.basename(filePath), code || err.message);
+    if (!res.headersSent && !res.destroyed && !res.writableEnded) {
+      return json(res, code === 'ENOENT' ? 404 : 500, { error: code === 'ENOENT' ? 'not_found' : 'read_failed' });
+    }
+    if (!res.destroyed) res.destroy(err);
+  });
+}
+
 const MEDIA_TYPES = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif' };
 async function sendMedia(req, res, dir, raw) {
   raw = String(raw ?? '');
@@ -3047,8 +3072,7 @@ async function sendMedia(req, res, dir, raw) {
     head['Content-Disposition'] = 'attachment; filename="' + name + '"; filename*=UTF-8\'\'' + rfc5987((await upOrigNameAsync(real)) || name);
     head['Content-Security-Policy'] = "default-src 'none'; sandbox";
   }
-  res.writeHead(200, head);
-  fs.createReadStream(real).pipe(res);
+  pipeFileToResponse(res, 200, head, real);
 }
 const IMG_EXT_OK = /\.(jpe?g|png|webp|gif)$/i;
 const VIDEO_EXT_OK = /\.(mp4|webm|mov|m4v)$/i;
@@ -3074,17 +3098,16 @@ async function sendVideo(req, res, dir) {
   if (!type) return json(res, 404, { error: 'not_found' });
   const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? '').trim());
   if (!m || (!m[1] && !m[2])) {
-    res.writeHead(200, { 'Content-Type': type, 'Content-Length': st.size, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-    return fs.createReadStream(real).pipe(res);
+    return pipeFileToResponse(res, 200, { 'Content-Type': type, 'Content-Length': st.size, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }, real);
   }
   const start = m[1] ? Number(m[1]) : Math.max(0, st.size - Number(m[2]));
   const end = m[1] && m[2] ? Math.min(Number(m[2]), st.size - 1) : st.size - 1;
   if (start >= st.size || start > end) {
+    if (res.destroyed || res.writableEnded || res.headersSent) return;
     res.writeHead(416, { 'Content-Range': `bytes */${st.size}`, 'X-Content-Type-Options': 'nosniff' });
     return res.end();
   }
-  res.writeHead(206, { 'Content-Type': type, 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
-  fs.createReadStream(real, { start, end }).pipe(res);
+  pipeFileToResponse(res, 206, { 'Content-Type': type, 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }, real, { start, end });
 }
 
 const CAPTIONS_EXT_OK = /\.vtt$/i;
@@ -3187,13 +3210,12 @@ async function resolveCaptionsAsync(dir, topicObj = null) {
 async function sendCaptions(req, res, dir) {
   const cap = await resolveCaptionsAsync(dir);
   if (!cap) return json(res, 404, { error: 'not_found' });
-  res.writeHead(200, {
+  pipeFileToResponse(res, 200, {
     'Content-Type': 'text/vtt; charset=utf-8',
     'Content-Length': cap.size,
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
-  });
-  fs.createReadStream(cap.real).pipe(res);
+  }, cap.real);
 }
 
 // 解析 liveOffsets 参数：支持紧凑格式「id:offset:reset,id2:offset2」或 JSON 对象

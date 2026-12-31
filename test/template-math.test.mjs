@@ -261,6 +261,53 @@ function seed(root) {
     at: iso(1 * HOUR),
     blocks: [{ t: 'text', md: '由积分/求和的线性性直接得到。' }],
   });
+
+  // 5. 因果（.ca-flip）与类比（.an-b）视图主题：覆盖前置标签与行内 KaTeX 样式隔离及纯文本对照
+  write(path.join(root, 'cause-analogy-math', 'topic.json'), {
+    slug: 'cause-analogy-math',
+    title: '因果与类比公式隔离',
+    scope: '验证 .ca-flip 与 .an-b 样式隔离',
+    mode: 'deep',
+    learner: '学习者',
+    brief: '底稿',
+  });
+  write(path.join(root, 'cause-analogy-math', 'data', 'qa', 'ca1.json'), {
+    id: 'ca1',
+    q: '因果反转与类比失效中的行内公式如何排版？',
+    at: iso(1 * HOUR),
+    blocks: [
+      {
+        t: 'view',
+        kind: 'cause',
+        title: '能量守恒因果链',
+        chain: [
+          { text: '系统孤立且满足 $E = mc^2$' },
+          { text: '总能量变化量为 $\\Delta E = 0$' },
+        ],
+        flip: '如果 $E = mc^2 + \\frac{a}{b}$ 不成立，那么 $\\nabla f(x) = 0$ 也会失效。',
+      },
+      {
+        t: 'view',
+        kind: 'analogy',
+        title: '能量与水流类比',
+        source: '水流',
+        pairs: [
+          { real: '能量 $E = mc^2$', like: '水压差 $\\Delta P$' },
+        ],
+        breaks: '当 $E = mc^2 + \\frac{a}{b}$ 存在奇点或 $0 < p < 1$ 越界时，水流类比失效。',
+      },
+      {
+        t: 'view',
+        kind: 'cause',
+        title: '纯文本因果链对照',
+        chain: [
+          { text: '前提成立' },
+          { text: '结论成立' },
+        ],
+        flip: '如果不满足前提，则结论不一定成立。',
+      },
+    ],
+  });
 }
 
 async function serve(t) {
@@ -618,4 +665,75 @@ test('真浏览器：课程头、开屏起始胶囊、摸底题与拆分问题�
   assert.equal(leafHeadInfo.leafQKatex, true, '拆分叶子页问题标题 .q 应渲染 KaTeX');
 
   assert.deepEqual(b.consoleErrors, [], '全流程不得出现未捕获异常或控制台报错');
+});
+
+test('真浏览器：因果 .ca-flip 与类比 .an-b 前置标签隔离行内 KaTeX 样式', { skip: !CHROME }, async (t) => {
+  const s = await serve(t);
+  const b = await browser(t);
+
+  for (const [label, width] of [['宽屏', 1280], ['窄屏', 390]]) {
+    await b.open(s.base + '/cause-analogy-math/', width, 900);
+    await b.until('document.querySelector(".ca-flip .katex") && document.querySelector(".an-b .katex")');
+
+    const info = await b.run(`(() => {
+      const inspect = (containerSel, labelSel) => {
+        const box = document.querySelector(containerSel);
+        const lbl = box.querySelector(labelSel);
+        const katex = box.querySelector('.katex');
+        const mord = box.querySelector('.katex .mord');
+        const boxStyle = getComputedStyle(box);
+        const lblStyle = lbl ? getComputedStyle(lbl) : null;
+        const katexStyle = katex ? getComputedStyle(katex) : null;
+        const mordStyle = mord ? getComputedStyle(mord) : null;
+        return {
+          hasLabel: !!lbl,
+          labelDisplay: lblStyle?.display ?? null,
+          labelFontSize: lblStyle?.fontSize ?? null,
+          labelColorDiffersFromBody: lblStyle ? lblStyle.color !== boxStyle.color : false,
+          katexCount: box.querySelectorAll('.katex').length,
+          katexDisplay: katexStyle?.display ?? null,
+          mordDisplay: mordStyle?.display ?? null,
+          katexColorMatchesBody: katexStyle ? katexStyle.color === boxStyle.color : false,
+          mordColorMatchesBody: mordStyle ? mordStyle.color === boxStyle.color : false,
+          katexFontSizeNotLabel: katexStyle ? parseFloat(katexStyle.fontSize) > 12 : false,
+          katexHeight: katex ? Math.round(katex.getBoundingClientRect().height * 10) / 10 : null,
+          boxHeight: Math.round(box.getBoundingClientRect().height * 10) / 10,
+        };
+      };
+      const plainBoxes = [...document.querySelectorAll('.ca-flip')];
+      const plainBox = plainBoxes[1];
+      const plainLbl = plainBox?.querySelector(':scope > .ca-flip-label');
+      return {
+        cause: inspect('.ca-flip', ':scope > .ca-flip-label'),
+        analogy: inspect('.an-b', ':scope > .an-b-label'),
+        plainLabelDisplay: plainLbl ? getComputedStyle(plainLbl).display : null,
+        plainLabelFontSize: plainLbl ? getComputedStyle(plainLbl).fontSize : null,
+        katexErrors: document.querySelectorAll('.katex-error').length,
+        katexDisplay: document.querySelectorAll('.ca-flip .katex-display, .an-b .katex-display').length,
+        overflow: document.documentElement.scrollWidth - innerWidth,
+      };
+    })()`);
+
+    for (const [name, item] of [['.ca-flip', info.cause], ['.an-b', info.analogy]]) {
+      assert.equal(item.hasLabel, true, `${label} ${name} 应包含显式类名前置标签`);
+      assert.equal(item.labelDisplay, 'block', `${label} ${name} 前置标签应保持 display: block`);
+      assert.equal(item.labelFontSize, '11.5px', `${label} ${name} 前置标签字号应保持 11.5px`);
+      assert.equal(item.labelColorDiffersFromBody, true, `${label} ${name} 前置标签应保持浅灰字色`);
+      assert.ok(item.katexCount >= 2, `${label} ${name} 应渲染多个行内 KaTeX 公式`);
+      assert.notEqual(item.katexDisplay, 'block', `${label} ${name} 内 .katex 不得被设为 display: block`);
+      assert.notEqual(item.mordDisplay, 'block', `${label} ${name} 内 .mord 不得被设为 display: block`);
+      assert.equal(item.katexColorMatchesBody, true, `${label} ${name} 内 .katex 应继承容器正文颜色`);
+      assert.equal(item.mordColorMatchesBody, true, `${label} ${name} 内 .mord 应继承容器正文颜色`);
+      assert.equal(item.katexFontSizeNotLabel, true, `${label} ${name} 内 .katex 字号不应被缩小为 11.5px`);
+      assert.ok(item.katexHeight < 50, `${label} ${name} 内行内公式高度不应异常膨胀（当前 ${item.katexHeight}px）`);
+    }
+
+    assert.equal(info.plainLabelDisplay, 'block', `${label} 纯文本 .ca-flip 前置标签应保持 block`);
+    assert.equal(info.plainLabelFontSize, '11.5px', `${label} 纯文本 .ca-flip 前置标签字号应保持 11.5px`);
+    assert.equal(info.katexErrors, 0, `${label} 不得出现 .katex-error`);
+    assert.equal(info.katexDisplay, 0, `${label} .ca-flip 与 .an-b 内不得出现块级 .katex-display`);
+    assert.ok(info.overflow <= 0, `${label} 不应出现横向溢出（overflow=${info.overflow}）`);
+  }
+
+  assert.deepEqual(b.consoleErrors, [], '因果与类比公式隔离测试不得出现控制台报错');
 });

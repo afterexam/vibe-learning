@@ -538,112 +538,229 @@ export function parseAnswerObjects(text) {
 }
 
 const SVG_UNESCAPED_LT_MSG = 'SVG 文本包含未转义的小于号 <，会被 DOMPurify 截断，请改写为 &lt;';
-const XML_WS_RE = /[ \t\r\n]/;
-const XML_NAME_CHAR_RE = /[\w:.-]/;
-const XML_ATTR_START_RE = /[A-Za-z_:]/;
 
-// 按 XML 1.0 规则严格扫描属性列表（可选在 > 或 /> 处终止）
-function scanXmlAttributes(src, startIdx, { stopAtTagEnd = false, requireLeadingSpace = false } = {}) {
-  const attrs = [];
-  const seen = new Set();
-  const len = src.length;
-  let pos = startIdx;
-  let needSpace = requireLeadingSpace;
+const XML_TAG_NAME_RE = /^[A-Za-z_][\w:.-]*/;
+const XML_ATTR_NAME_RE = /^[A-Za-z_:][\w:.-]*/;
 
-  while (true) {
-    const wsStart = pos;
-    while (pos < len && XML_WS_RE.test(src[pos])) pos++;
-    const wsCount = pos - wsStart;
-
-    if (pos >= len) {
-      if (stopAtTagEnd) {
-        return { ok: false, attrs, errorPos: pos, reason: '存在未闭合的标签尖括号', inAttrValue: false, firstGtInValue: -1, quote: '' };
-      }
-      return { ok: true, attrs, end: pos, attrEnd: pos, selfClose: false };
-    }
-
-    const ch = src[pos];
-    if (stopAtTagEnd) {
-      if (ch === '>') return { ok: true, attrs, end: pos + 1, attrEnd: pos, selfClose: false };
-      if (ch === '/') {
-        if (src[pos + 1] === '>') return { ok: true, attrs, end: pos + 2, attrEnd: pos, selfClose: true };
-        return { ok: false, attrs, errorPos: pos, reason: '自闭合斜杠 / 后必须紧跟 >', inAttrValue: false, firstGtInValue: -1, quote: '' };
-      }
-    }
-
-    if (needSpace && wsCount === 0) {
-      return { ok: false, attrs, errorPos: pos, reason: `属性之间缺少空白或存在非法字符（${ch}）`, inAttrValue: false, firstGtInValue: -1, quote: '' };
-    }
-    if (!XML_ATTR_START_RE.test(ch)) {
-      return { ok: false, attrs, errorPos: pos, reason: `存在非法属性名起始字符（${ch}）`, inAttrValue: false, firstGtInValue: -1, quote: '' };
-    }
-
-    const nameStart = pos;
-    pos++;
-    while (pos < len && XML_NAME_CHAR_RE.test(src[pos])) pos++;
-    const name = src.slice(nameStart, pos);
-
-    while (pos < len && XML_WS_RE.test(src[pos])) pos++;
-    if (pos >= len || src[pos] !== '=') {
-      return { ok: false, attrs, errorPos: pos, reason: `属性 ${name} 缺少等号 =`, inAttrValue: false, firstGtInValue: -1, quote: '' };
-    }
-    pos++;
-
-    while (pos < len && XML_WS_RE.test(src[pos])) pos++;
-    const quote = src[pos] || '';
-    if (quote !== '"' && quote !== "'") {
-      return { ok: false, attrs, errorPos: pos, reason: `属性 ${name} 的值必须使用成对双引号或单引号包裹`, inAttrValue: false, firstGtInValue: -1, quote: '' };
-    }
-    pos++;
-
-    const valStart = pos;
-    let firstGtInValue = -1;
-    while (pos < len && src[pos] !== quote) {
-      if (src[pos] === '<') {
-        return { ok: false, attrs, errorPos: pos, reason: `属性 ${name} 的值包含非法字符 < 或引号未闭合`, inAttrValue: true, firstGtInValue, quote };
-      }
-      if (src[pos] === '>' && firstGtInValue === -1) firstGtInValue = pos;
-      pos++;
-    }
-    if (pos >= len) {
-      return { ok: false, attrs, errorPos: pos, reason: `属性 ${name} 的引号未闭合`, inAttrValue: true, firstGtInValue, quote };
-    }
-
-    const value = src.slice(valStart, pos);
-    pos++;
-
-    if (seen.has(name)) {
-      return { ok: false, attrs, errorPos: pos, reason: `重复声明属性 ${name}`, inAttrValue: false, firstGtInValue: -1, quote: '' };
-    }
-    seen.add(name);
-    attrs.push({ name, lower: name.toLowerCase(), value });
-    needSpace = true;
-  }
+function isXmlSpace(ch) {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
 }
 
-// 开始标签词法出错后，推进到最近的 '>' 或 '<'（取先出现者），避免越过 '/>' 吞没后续标签
-function recoverStartTagError(svg, res) {
-  const len = svg.length;
-  let searchFrom = res.errorPos;
-  if (res.inAttrValue) {
-    if (svg[res.errorPos] !== '<') return len;
-    if (res.firstGtInValue !== -1) return res.firstGtInValue + 1;
-    // 若属性引号在后续 '>' / '<' 之前闭合（例如 title="a<b"/>），先越过该闭合引号再定位当前标签结尾
-    const closeQ = svg.indexOf(res.quote, res.errorPos + 1);
-    const nextGt = svg.indexOf('>', res.errorPos + 1);
-    const nextLt = svg.indexOf('<', res.errorPos + 1);
-    const stop = nextGt === -1 ? nextLt : (nextLt === -1 ? nextGt : Math.min(nextGt, nextLt));
-    if (closeQ !== -1 && (stop === -1 || closeQ < stop)) {
-      searchFrom = closeQ + 1;
-    } else {
-      return res.errorPos;
-    }
-  }
-  const nextGt = svg.indexOf('>', searchFrom);
-  const nextLt = svg.indexOf('<', searchFrom);
+function recoverTagEnd(svg, pos) {
+  const nextGt = svg.indexOf('>', pos);
+  const nextLt = svg.indexOf('<', pos);
   if (nextGt !== -1 && (nextLt === -1 || nextGt < nextLt)) return nextGt + 1;
   if (nextLt !== -1) return nextLt;
-  return len;
+  return svg.length;
+}
+
+function hasLtBeforeGt(svg, pos) {
+  const nextLt = svg.indexOf('<', pos);
+  if (nextLt === -1) return false;
+  const nextGt = svg.indexOf('>', pos);
+  return nextGt === -1 || nextLt < nextGt;
+}
+
+function scanXmlAttrValue(src, valStart, end, quote, tagLabel, attrName) {
+  let j = valStart;
+  while (j < end && src[j] !== quote && src[j] !== '<') j++;
+  if (j >= end) {
+    return {
+      ok: false,
+      message: `SVG ${tagLabel}标签属性 '${attrName}' 引号未闭合`,
+      recoverPos: recoverTagEnd(src, valStart),
+    };
+  }
+  if (src[j] === '<') {
+    const gtBeforeLt = src.indexOf('>', valStart);
+    const hasGtBeforeLt = gtBeforeLt !== -1 && gtBeforeLt < j;
+    const nextQ = src.indexOf(quote, j + 1);
+    const nextLtAfter = src.indexOf('<', j + 1);
+    const nextGtAfter = src.indexOf('>', j + 1);
+    const closedAfterLt = !hasGtBeforeLt
+      && nextQ !== -1
+      && nextQ < end
+      && (nextLtAfter === -1 || nextQ < nextLtAfter)
+      && (nextGtAfter === -1 || nextQ < nextGtAfter)
+      && !src.slice(j + 1, nextQ).includes('=');
+    return {
+      ok: false,
+      message: closedAfterLt
+        ? `SVG ${tagLabel}标签属性 '${attrName}' 的值包含非法字符 '<'`
+        : `SVG ${tagLabel}标签属性 '${attrName}' 引号未闭合或包含非法字符 '<'`,
+      recoverPos: closedAfterLt ? recoverTagEnd(src, nextQ + 1) : recoverTagEnd(src, valStart),
+    };
+  }
+  return { ok: true, value: src.slice(valStart, j), nextIndex: j + 1 };
+}
+
+// 按 XML 1.0 词法规则严格扫描属性序列；供 tokenizeSvg 与 parseSvgAttributes 共用
+function scanXmlAttributes(src, start, end, { tagName = '', requireLeadingSpace = false, allowTagClose = false } = {}) {
+  const attrs = [];
+  const seenAttrs = new Set();
+  const tagLabel = tagName ? `<${tagName}> ` : '';
+  let j = start;
+  let needSpace = requireLeadingSpace;
+
+  while (j < end) {
+    const wsStart = j;
+    while (j < end && isXmlSpace(src[j])) j++;
+    const hadSpace = j > wsStart;
+
+    if (j >= end) {
+      if (allowTagClose) {
+        return { ok: false, kind: 'error', message: `SVG ${tagLabel}标签存在未闭合的尖括号`, recoverPos: end, attrs };
+      }
+      return { ok: true, attrs, selfClose: false, attrsEnd: wsStart, nextIndex: end };
+    }
+
+    const ch = src[j];
+    if (allowTagClose && ch === '>') {
+      return { ok: true, attrs, selfClose: false, attrsEnd: wsStart, nextIndex: j + 1 };
+    }
+    if (allowTagClose && ch === '/') {
+      if (j + 1 < end && src[j + 1] === '>') {
+        return { ok: true, attrs, selfClose: true, attrsEnd: wsStart, nextIndex: j + 2 };
+      }
+      return {
+        ok: false,
+        kind: 'error',
+        message: `SVG ${tagLabel}标签自闭合写法错误：'/' 后必须紧跟 '>'`,
+        recoverPos: recoverTagEnd(src, j),
+        attrs,
+      };
+    }
+    if (allowTagClose && ch === '<') {
+      if (attrs.length === 0) {
+        return { ok: false, kind: 'unescaped_lt', nextIndex: j, attrs };
+      }
+      return {
+        ok: false,
+        kind: 'error',
+        message: `SVG ${tagLabel}标签未闭合，遇到意外的 '<'`,
+        recoverPos: j,
+        attrs,
+      };
+    }
+
+    if (needSpace && !hadSpace) {
+      if (allowTagClose && attrs.length === 0 && hasLtBeforeGt(src, j)) {
+        return { ok: false, kind: 'unescaped_lt', nextIndex: src.indexOf('<', j), attrs };
+      }
+      const msg = attrs.length === 0
+        ? `SVG ${tagLabel}标签名后出现非法字符 '${ch}'`
+        : /^[A-Za-z_:]/.test(ch)
+          ? `SVG ${tagLabel}标签属性之间缺少空白分隔`
+          : `SVG ${tagLabel}标签属性格式错误：属性值后出现非法字符 '${ch}'（疑似嵌套同类型引号或缺少空白）`;
+      return { ok: false, kind: 'error', message: msg, recoverPos: recoverTagEnd(src, j), attrs };
+    }
+
+    const nameMatch = XML_ATTR_NAME_RE.exec(src.slice(j, end));
+    if (!nameMatch) {
+      if (allowTagClose && attrs.length === 0 && hasLtBeforeGt(src, j)) {
+        return { ok: false, kind: 'unescaped_lt', nextIndex: src.indexOf('<', j), attrs };
+      }
+      return {
+        ok: false,
+        kind: 'error',
+        message: `SVG ${tagLabel}标签属性名非法，意外字符 '${ch}'`,
+        recoverPos: recoverTagEnd(src, j),
+        attrs,
+      };
+    }
+    const attrName = nameMatch[0];
+    j += attrName.length;
+    if (seenAttrs.has(attrName)) {
+      return {
+        ok: false,
+        kind: 'error',
+        message: `SVG ${tagLabel}标签重复声明属性 '${attrName}'`,
+        recoverPos: recoverTagEnd(src, j),
+        attrs,
+      };
+    }
+    seenAttrs.add(attrName);
+
+    while (j < end && isXmlSpace(src[j])) j++;
+    if (j >= end || src[j] !== '=') {
+      if (allowTagClose && attrs.length === 0 && hasLtBeforeGt(src, j)) {
+        return { ok: false, kind: 'unescaped_lt', nextIndex: src.indexOf('<', j), attrs };
+      }
+      return {
+        ok: false,
+        kind: 'error',
+        message: `SVG ${tagLabel}标签属性 '${attrName}' 缺少 '='`,
+        recoverPos: recoverTagEnd(src, j),
+        attrs,
+      };
+    }
+    j++;
+
+    while (j < end && isXmlSpace(src[j])) j++;
+    const quote = j < end ? src[j] : '';
+    if (quote !== '"' && quote !== "'") {
+      if (allowTagClose && attrs.length === 0 && hasLtBeforeGt(src, j)) {
+        return { ok: false, kind: 'unescaped_lt', nextIndex: src.indexOf('<', j), attrs };
+      }
+      return {
+        ok: false,
+        kind: 'error',
+        message: `SVG ${tagLabel}标签属性 '${attrName}' 的值必须使用成对单引号或双引号包裹`,
+        recoverPos: recoverTagEnd(src, j),
+        attrs,
+      };
+    }
+    const valRes = scanXmlAttrValue(src, j + 1, end, quote, tagLabel, attrName);
+    if (!valRes.ok) {
+      return { ok: false, kind: 'error', message: valRes.message, recoverPos: valRes.recoverPos, attrs };
+    }
+
+    attrs.push({ name: attrName, lower: attrName.toLowerCase(), value: valRes.value });
+    j = valRes.nextIndex;
+    needSpace = true;
+  }
+
+  if (allowTagClose) {
+    return { ok: false, kind: 'error', message: `SVG ${tagLabel}标签存在未闭合的尖括号`, recoverPos: end, attrs };
+  }
+  return { ok: true, attrs, selfClose: false, attrsEnd: end, nextIndex: end };
+}
+
+function scanSvgStartTag(svg, lt) {
+  const nameMatch = XML_TAG_NAME_RE.exec(svg.slice(lt + 1));
+  if (!nameMatch) {
+    return {
+      kind: 'error',
+      message: `SVG 开始标签格式错误：<${svg.slice(lt + 1, lt + 41)}>`,
+      nextIndex: recoverTagEnd(svg, lt + 1),
+    };
+  }
+  const tag = nameMatch[0];
+  const attrsStart = lt + 1 + tag.length;
+  const res = scanXmlAttributes(svg, attrsStart, svg.length, {
+    tagName: tag,
+    requireLeadingSpace: true,
+    allowTagClose: true,
+  });
+  if (!res.ok) {
+    if (res.kind === 'unescaped_lt') {
+      return { kind: 'unescaped_lt', nextIndex: res.nextIndex };
+    }
+    return { kind: 'error', message: res.message, nextIndex: res.recoverPos };
+  }
+  return {
+    kind: 'tag',
+    token: {
+      type: res.selfClose ? 'self' : 'open',
+      tag,
+      lower: tag.toLowerCase(),
+      attrs: svg.slice(attrsStart, res.attrsEnd),
+      parsedAttrs: res.attrs,
+      start: lt,
+      end: res.nextIndex,
+    },
+    nextIndex: res.nextIndex,
+  };
 }
 
 // 解析 SVG 标签流（跳过注释、CDATA、处理指令，按 XML 1.0 严格校验开始标签与属性）
@@ -705,39 +822,15 @@ function tokenizeSvg(svg) {
       tokens.push({ type: 'close', tag: m[1], lower: m[1].toLowerCase(), start: lt, end: nextGt + 1 });
       continue;
     }
-
-    // 开始标签：先解析标签名，再按 XML 1.0 严格扫描属性与结束符
-    let nameEnd = lt + 2;
-    while (nameEnd < len && XML_NAME_CHAR_RE.test(svg[nameEnd])) nameEnd++;
-    const tag = svg.slice(lt + 1, nameEnd);
-    const res = scanXmlAttributes(svg, nameEnd, { stopAtTagEnd: true, requireLeadingSpace: true });
-    if (res.ok) {
-      tokens.push({
-        type: res.selfClose ? 'self' : 'open',
-        tag,
-        lower: tag.toLowerCase(),
-        attrs: svg.slice(nameEnd, res.attrEnd),
-        parsedAttrs: res.attrs,
-        start: lt,
-        end: res.end,
-      });
-      i = res.end;
-      continue;
+    const scanned = scanSvgStartTag(svg, lt);
+    if (scanned.kind === 'unescaped_lt') {
+      tokens.push({ type: 'unescaped_lt', pos: lt, message: SVG_UNESCAPED_LT_MSG });
+    } else if (scanned.kind === 'error') {
+      tokens.push({ type: 'error', message: scanned.message });
+    } else {
+      tokens.push(scanned.token);
     }
-
-    // 尚未解析出任何属性且在遇到 '>' 之前先遇到 '<'（如 $a<b$</text>），保留未转义小于号回退逻辑
-    if (!res.inAttrValue && res.attrs.length === 0) {
-      const nextGt = svg.indexOf('>', res.errorPos);
-      const nextLt = svg.indexOf('<', res.errorPos);
-      if (nextLt !== -1 && (nextGt === -1 || nextLt < nextGt)) {
-        tokens.push({ type: 'unescaped_lt', pos: lt, message: SVG_UNESCAPED_LT_MSG });
-        i = nextLt;
-        continue;
-      }
-    }
-
-    tokens.push({ type: 'error', message: `SVG 开始标签 <${tag}> ${res.reason}` });
-    i = recoverStartTagError(svg, res);
+    i = scanned.nextIndex;
   }
   return tokens;
 }
@@ -1599,9 +1692,10 @@ function countNestedRectPairs(rects, viewBox) {
   return pairs;
 }
 
-// 解析标签属性列表，返回 [{ name, lower, value }]（与 tokenizeSvg 复用同一严格 XML 1.0 属性词法扫描器）
+// 解析标签属性列表，返回 [{ name, lower, value }]（复用严格 XML 1.0 属性词法扫描）
 export function parseSvgAttributes(attrStr) {
-  return scanXmlAttributes(String(attrStr || ''), 0, { stopAtTagEnd: false, requireLeadingSpace: false }).attrs;
+  const s = String(attrStr || '');
+  return scanXmlAttributes(s, 0, s.length, { requireLeadingSpace: false, allowTagClose: false }).attrs;
 }
 
 // 解析 SMIL 时长字符串（如 2s / 500ms / 1.5 / 00:02）为毫秒数；非法返回 null
@@ -2657,7 +2751,7 @@ export function validateSvgMarkup(svg, opts = {}) {
       } else if (!ALLOWED_SVG_TAG_SET.has(tok.lower)) {
         disallowedFound.add(tok.tag);
       }
-      const attrs = tok.parsedAttrs || parseSvgAttributes(tok.attrs);
+      const attrs = tok.parsedAttrs ?? parseSvgAttributes(tok.attrs);
       if (tok.lower === 'svg' && stack.length === 0) {
         rootBgDecls.push(...parseRootBackgroundDecls(attrs));
       }
