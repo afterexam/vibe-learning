@@ -189,7 +189,7 @@ const APP = 'vibe-learning';
 // 旧版本的服务也认，好把它换掉
 const OLD_APPS = ['visual-learning'];
 // 服务自己的代码改过，打开时就重启服务
-const CODE = String(Math.max(...['serve.mjs', 'render.mjs', 'access.mjs', 'permissions.mjs'].map((f) => fs.statSync(path.join(HERE, f)).mtimeMs)));
+const CODE = String(Math.max(...['serve.mjs', 'render.mjs', 'access.mjs', 'permissions.mjs', 'visual-validator.mjs', 'view-schema.mjs', 'answer-repair.mjs', 'mastery.mjs', 'profile.mjs', 'feedback.mjs', 'mcp-read.mjs', 'sentry.mjs'].map((f) => fs.statSync(path.join(HERE, f)).mtimeMs)));
 
 const COLS = ['qa'];
 const ID = /^[A-Za-z0-9_-]{1,80}$/;
@@ -3646,7 +3646,7 @@ async function describeImages(ims, signal) {
   ims = onlyImages(ims);
   if (!ims.length) return '（没有图）';
   const conf = openaiConf('fast');
-  if (!conf.key) throw new Error('没有快速模式的 key，看不了图');
+  if (!conf.key || !conf.base) throw Object.assign(new Error('没有快速模式的 key，看不了图'), { vlCode: 'no_vision' });
   const r = await fetch(conf.base + '/chat/completions', {
     method: 'POST', signal,
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + conf.key },
@@ -4159,6 +4159,8 @@ const CLAUDE_EFFORT = 'high';
 const RUNS = new Map();
 function runAgent(o) {
   const opts = { ...o, tools: grantTools(o.phase, o.tools) };
+  const pics = onlyImages(o.images);
+  if (pics.length && agentKind() !== 'openai' && opts.tools !== 'none') opts.prompt += IMG_NOTE(pics.length) + '\n图是这个项目文件夹里的文件，先用读文件的工具逐张打开看：\n' + pics.map((im) => im.file).join('\n');
   const run = startAgent(opts);
   const set = RUNS.get(opts.cwd) ?? new Set();
   RUNS.set(opts.cwd, set.add(run));
@@ -4399,7 +4401,7 @@ let modesCache = null; // { envKey, expiresAt, settingsFp, wajoFp, agent, hasWaj
 let modesInflight = null;
 async function availableModesAsync() {
   const envAgent = String(process.env.VIBE_LEARNING_AGENT || '').toLowerCase();
-  const hasFastKey = Boolean(process.env.VIBE_LEARNING_FAST_KEY);
+  const hasFastKey = Boolean(process.env.VIBE_LEARNING_FAST_KEY && process.env.VIBE_LEARNING_FAST_BASE);
   const envWajo = String(process.env.VIBE_LEARNING_WAJO_KEY || '').trim();
   const envKey = `${envAgent}\0${hasFastKey ? '1' : '0'}\0${envWajo ? '1' : '0'}`;
   const now = Date.now();
@@ -4524,7 +4526,7 @@ function startWajo({ prompt, images: atts = [], onDelta = () => {}, onStatus = (
       if (killed) return { error: 'cancelled', text: '' };
       diag.cause = e && (e.cause?.code || e.name);
       if (e && (e.status === 401 || e.status === 403)) return { error: 'session_expired', message: String(e.message), text: '' };
-      return { error: errorCode(e && (e.cause?.code || e.message)), message: String(e && e.message || e), text: '' };
+      return { error: e?.vlCode || errorCode(e && (e.cause?.code || e.message)), message: String(e && e.message || e), text: '' };
     } finally {
       if (sid) wajoCall('delete_session', { sessionId: sid }).catch(() => {});
     }
@@ -4559,7 +4561,8 @@ function startOpenAI({ prompt, images: atts = [], onDelta = () => {}, onStatus =
     try {
       // 快速模式的模型能看图：原图直接发；深度模式看不了：先转成文字接在问题后面
       let user = prompt;
-      if (images.length && m0 === 'fast') user = imageUser(prompt, images);
+      const seesImages = images.length > 0 && (m0 === 'fast' || !availableModes().includes('fast'));
+      if (seesImages) user = imageUser(prompt, images);
       else if (images.length) {
         onStatus('在看图（' + images.length + ' 张）');
         diag.step = 'describe_images';
@@ -4584,6 +4587,7 @@ function startOpenAI({ prompt, images: atts = [], onDelta = () => {}, onStatus =
       if (!r.ok || !r.body) {
         const body = await r.text().catch(() => '');
         diag.error_body_head = body.slice(0, 1000);
+        if (seesImages && [400, 404, 415, 422].includes(r.status)) return { error: 'no_vision', message: 'HTTP ' + r.status + ' ' + body.slice(0, 300), text: '' };
         return { error: r.status === 401 || r.status === 403 ? 'session_expired' : r.status === 429 ? 'rate_limited' : errorCode(body), message: 'HTTP ' + r.status + ' ' + body.slice(0, 300), text: '' };
       }
       const dec = new TextDecoder();
@@ -4631,7 +4635,7 @@ function startOpenAI({ prompt, images: atts = [], onDelta = () => {}, onStatus =
       if (killed) return { error: 'cancelled', text };
       diag.cause = e && (e.cause?.code || e.cause?.name || e.name);
       if (e && e.cause) diag.cause_message = String(e.cause.message || e.cause).slice(0, 300);
-      return { error: errorCode(e && (e.cause?.code || e.message)), message: String(e && e.message || e), text };
+      return { error: e?.vlCode || errorCode(e && (e.cause?.code || e.message)), message: String(e && e.message || e), text };
     }
   })();
   return { done, diag, kill: () => { killed = true; ctl.abort(); } };
