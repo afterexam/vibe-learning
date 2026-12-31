@@ -347,3 +347,224 @@ setTimeout(() => {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+const STEPPER_LAYER_SVG =
+  '<svg viewBox="0 0 720 260">' +
+  '<g data-step="1" data-focus="dim">' +
+    '<rect x="24" y="24" width="180" height="90" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="114" y="74" text-anchor="middle" font-size="14">步骤一：初始化</text>' +
+  '</g>' +
+  '<g data-step="2">' +
+    '<rect x="260" y="24" width="180" height="90" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="350" y="74" text-anchor="middle" font-size="14">步骤二：中间变换</text>' +
+  '</g>' +
+  '<g data-step="3">' +
+    '<rect x="496" y="24" width="190" height="90" rx="10" style="fill:var(--sheet);stroke:var(--accent)"/>' +
+    '<text x="591" y="74" text-anchor="middle" font-size="14">步骤三：输出结果</text>' +
+  '</g>' +
+  '<text data-say="1" x="360" y="220" text-anchor="middle" font-size="14">第1步旁白说明</text>' +
+  '<text data-say="2" x="360" y="220" text-anchor="middle" font-size="14">第2步旁白说明</text>' +
+  '<text data-say="3" x="360" y="220" text-anchor="middle" font-size="14">第3步旁白说明</text>' +
+  '</svg>';
+
+test('template.html: 分步图灯箱保留 .st-off/.st-dim/data-say 作用域并支持灯箱内双向切步同步', { skip: !CHROME }, () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-tpl-step-lb-'));
+  try {
+    const dir = path.join(tmp, 't-stepper');
+    fs.mkdirSync(path.join(dir, 'data', 'qa'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'topic.json'), JSON.stringify({
+      title: '分步图灯箱同步测试',
+      scope: '验证分步图灯箱样式作用域与双向切步',
+      modes: ['deep', 'fast', 'balanced'],
+    }));
+    const qas = [
+      {
+        id: 'q-step',
+        at: '2026-12-01T10:00:00Z',
+        q: '分步演示一下这个过程',
+        blocks: [
+          {
+            t: 'view',
+            kind: 'steps',
+            title: '三步演进图',
+            alt: '三步演进图',
+            svg: STEPPER_LAYER_SVG,
+            steps: [
+              { say: '第1步旁白说明' },
+              { say: '第2步旁白说明' },
+              { say: '第3步旁白说明' },
+            ],
+          },
+          {
+            t: 'view',
+            kind: 'draw',
+            title: '普通单图',
+            alt: '普通单图',
+            svg: SAMPLE_SVG,
+          },
+        ],
+      },
+    ];
+    const baseHtml = renderTopic(dir).replaceAll('"/_vendor/', '"' + VENDOR_URL);
+    const probe = `<script>window.__VL_DATA = ${JSON.stringify({ qa: qas }).replace(/</g, '\\u003c')}; window.__E = []; addEventListener('error', (e) => __E.push(String(e.message)));</script>`;
+    const runner = `<script>
+setTimeout(() => {
+  const st = document.querySelector('#main .st.layer');
+  const inlineNext = st.querySelector('[data-stmove="1"]');
+  const stepZoomBtn = st.querySelector('.st-pic .vl-svg-zoom-btn');
+  const plainZoomBtn = [...document.querySelectorAll('#main .vl-svg-zoom-btn')].find((b) => !b.closest('.st'));
+
+  const activeStepIndex = () => [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on'));
+  const readModalStepState = (modal) => {
+    const canvas = modal.querySelector('.vl-svg-stage-canvas');
+    const svg = canvas.querySelector(':scope > svg');
+    const stepVis = {};
+    svg.querySelectorAll('[data-step]').forEach((el) => {
+      const cs = getComputedStyle(el);
+      stepVis[el.getAttribute('data-step')] = {
+        visibility: cs.visibility,
+        opacity: Number(parseFloat(cs.opacity).toFixed(2)),
+        off: el.classList.contains('st-off'),
+        dim: el.classList.contains('st-dim'),
+      };
+    });
+    const sayVis = {};
+    svg.querySelectorAll('[data-say]').forEach((el) => {
+      const cs = getComputedStyle(el);
+      sayVis[el.getAttribute('data-say')] = {
+        visibility: cs.visibility,
+        opacity: Number(parseFloat(cs.opacity).toFixed(2)),
+        off: el.classList.contains('st-off'),
+      };
+    });
+    return {
+      canvasHasStPic: canvas.classList.contains('st-pic'),
+      stepVis,
+      sayVis,
+    };
+  };
+
+  // 先在行内切到第 2 步
+  inlineNext.click();
+  setTimeout(() => {
+    const res = {};
+    res.inlineStepBeforeOpen = activeStepIndex();
+    stepZoomBtn.click();
+    const modal = document.getElementById('vl-svg-modal');
+    const stepCtrls = modal.querySelector('[data-role="step-ctrls"]');
+    const stepInd = modal.querySelector('[data-role="step-ind"]');
+    const prevBtn = modal.querySelector('[data-act="prev-step"]');
+    const nextBtn = modal.querySelector('[data-act="next-step"]');
+    const btnIn = modal.querySelector('[data-act="in"]');
+
+    // 等待过渡完成后读取第 2 步灯箱状态
+    setTimeout(() => {
+      res.openStep2 = readModalStepState(modal);
+      res.stepCtrlsVisible = !!stepCtrls && !stepCtrls.hidden;
+      res.stepIndAt2 = stepInd ? stepInd.textContent.trim() : '';
+      res.prevDisabledAt2 = prevBtn.disabled;
+      res.nextDisabledAt2 = nextBtn.disabled;
+      res.modalOverflowX = modal.scrollWidth > modal.clientWidth + 1;
+      res.prevBtnHeight = Math.round(prevBtn.getBoundingClientRect().height);
+      res.nextBtnHeight = Math.round(nextBtn.getBoundingClientRect().height);
+
+      // 放大后在灯箱内点「下一步」到第 3 步
+      btnIn.click();
+      res.scaleBeforeStep = window.VLSvgViewer.getState().scale;
+      nextBtn.click();
+      setTimeout(() => {
+        res.stepIndAt3 = stepInd.textContent.trim();
+        res.prevDisabledAt3 = prevBtn.disabled;
+        res.nextDisabledAt3 = nextBtn.disabled;
+        res.inlineStepAt3 = activeStepIndex();
+        res.scaleAfterNext = window.VLSvgViewer.getState().scale;
+        res.openStep3 = readModalStepState(modal);
+
+        // 再在灯箱内点「上一步」回到第 2 步
+        prevBtn.click();
+        setTimeout(() => {
+          res.stepIndBack2 = stepInd.textContent.trim();
+          res.nextDisabledBack2 = nextBtn.disabled;
+          res.inlineStepBack2 = activeStepIndex();
+          res.scaleAfterPrev = window.VLSvgViewer.getState().scale;
+          res.openBack2 = readModalStepState(modal);
+
+          // 关闭灯箱并打开普通单图，确认切步控件隐藏且 .st-pic 已移除
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          const canvas = modal.querySelector('.vl-svg-stage-canvas');
+          res.closedCanvasHasStPic = canvas.classList.contains('st-pic');
+          res.closedStepCtrlsHidden = stepCtrls.hidden;
+
+          plainZoomBtn.click();
+          res.plainStepCtrlsHidden = stepCtrls.hidden;
+          res.plainCanvasHasStPic = canvas.classList.contains('st-pic');
+          res.errors = window.__E;
+
+          const pre = document.createElement('pre');
+          pre.id = 'test-result';
+          pre.textContent = JSON.stringify(res);
+          document.body.appendChild(pre);
+        }, 450);
+      }, 450);
+    }, 450);
+  }, 450);
+}, 900);
+</script>`;
+
+    const file = path.join(tmp, 'stepper-lightbox.html');
+    fs.writeFileSync(
+      file,
+      baseHtml
+        .replace('<div class="app"', probe + '\n<div class="app"')
+        .replace(/<\/html>\s*$/, runner + '\n</html>\n'),
+    );
+
+    for (const [w, h] of [[375, 812], [320, 568]]) {
+      const r = runChromeDump(tmp, file, w, h);
+      assert.deepEqual(r.errors, [], `${w}x${h} has no runtime errors`);
+      assert.equal(r.inlineStepBeforeOpen, 1, `${w}x${h} inline stepper starts on step 2 (index 1)`);
+      assert.equal(r.openStep2.canvasHasStPic, true, `${w}x${h} canvas has .st-pic for .st.layer`);
+      assert.equal(r.openStep2.stepVis['1'].visibility, 'visible', `${w}x${h} step 1 visible on step 2`);
+      assert.ok(r.openStep2.stepVis['1'].opacity < 0.85, `${w}x${h} step 1 dimmed by .st-dim: ${r.openStep2.stepVis['1'].opacity}`);
+      assert.equal(r.openStep2.stepVis['2'].visibility, 'visible', `${w}x${h} step 2 visible`);
+      assert.equal(r.openStep2.stepVis['3'].visibility, 'hidden', `${w}x${h} step 3 hidden on step 2`);
+      assert.equal(r.openStep2.sayVis['1'].visibility, 'hidden', `${w}x${h} covered data-say="1" hidden on step 2`);
+      assert.equal(r.openStep2.sayVis['2'].visibility, 'visible', `${w}x${h} active data-say="2" visible on step 2`);
+      assert.equal(r.openStep2.sayVis['3'].visibility, 'hidden', `${w}x${h} future data-say="3" hidden on step 2`);
+
+      assert.equal(r.stepCtrlsVisible, true, `${w}x${h} lightbox step controls visible`);
+      assert.equal(r.stepIndAt2, '2 / 3', `${w}x${h} indicator shows 2 / 3`);
+      assert.equal(r.prevDisabledAt2, false, `${w}x${h} prev enabled on step 2`);
+      assert.equal(r.nextDisabledAt2, false, `${w}x${h} next enabled on step 2`);
+      assert.equal(r.modalOverflowX, false, `${w}x${h} modal has no horizontal overflow`);
+      assert.ok(r.prevBtnHeight >= 40, `${w}x${h} prev step button height >= 40px, got ${r.prevBtnHeight}`);
+      assert.ok(r.nextBtnHeight >= 40, `${w}x${h} next step button height >= 40px, got ${r.nextBtnHeight}`);
+
+      assert.ok(r.scaleBeforeStep > 1.2, `${w}x${h} zoomed in before stepping`);
+      assert.equal(r.stepIndAt3, '3 / 3', `${w}x${h} indicator updates to 3 / 3`);
+      assert.equal(r.prevDisabledAt3, false, `${w}x${h} prev enabled on step 3`);
+      assert.equal(r.nextDisabledAt3, true, `${w}x${h} next disabled on last step`);
+      assert.equal(r.inlineStepAt3, 2, `${w}x${h} inline stepper synced to step 3`);
+      assert.equal(r.scaleAfterNext, r.scaleBeforeStep, `${w}x${h} zoom scale preserved after next step`);
+      assert.equal(r.openStep3.stepVis['3'].visibility, 'visible', `${w}x${h} step 3 visible after next`);
+      assert.equal(r.openStep3.sayVis['1'].visibility, 'hidden', `${w}x${h} data-say="1" hidden on step 3`);
+      assert.equal(r.openStep3.sayVis['2'].visibility, 'hidden', `${w}x${h} data-say="2" hidden on step 3`);
+      assert.equal(r.openStep3.sayVis['3'].visibility, 'visible', `${w}x${h} data-say="3" visible on step 3`);
+
+      assert.equal(r.stepIndBack2, '2 / 3', `${w}x${h} indicator returns to 2 / 3`);
+      assert.equal(r.nextDisabledBack2, false, `${w}x${h} next re-enabled after prev`);
+      assert.equal(r.inlineStepBack2, 1, `${w}x${h} inline stepper synced back to step 2`);
+      assert.equal(r.scaleAfterPrev, r.scaleBeforeStep, `${w}x${h} zoom scale preserved after prev step`);
+      assert.equal(r.openBack2.stepVis['3'].visibility, 'hidden', `${w}x${h} step 3 hidden again on step 2`);
+      assert.equal(r.openBack2.sayVis['2'].visibility, 'visible', `${w}x${h} data-say="2" visible again on step 2`);
+      assert.equal(r.openBack2.sayVis['3'].visibility, 'hidden', `${w}x${h} data-say="3" hidden again on step 2`);
+
+      assert.equal(r.closedCanvasHasStPic, false, `${w}x${h} .st-pic removed on close`);
+      assert.equal(r.closedStepCtrlsHidden, true, `${w}x${h} step controls hidden on close`);
+      assert.equal(r.plainStepCtrlsHidden, true, `${w}x${h} step controls hidden for plain single .dw`);
+      assert.equal(r.plainCanvasHasStPic, false, `${w}x${h} .st-pic absent for plain single .dw`);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

@@ -575,8 +575,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .st.layer .st-pic { grid-area: 2 / 1; }
 .st.layer .st-bar { grid-area: 3 / 1; }
 /* 声明式动效基础规则（@keyframes st-pulse、[data-anim]、[data-motion]、.st-draw、.st-off）由 vendor/vl-svg.css 提供 */
-.st-pic .st-dim:not(.st-off):not([opacity]) { opacity: .72; }
-.st-pic .st-focus { filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 45%, transparent)); }
+.st-pic .st-dim:not(.st-off):not([opacity]),
+.vl-svg-stage-canvas .st-dim:not(.st-off):not([opacity]) { opacity: .72; }
+.st-pic .st-focus,
+.vl-svg-stage-canvas .st-focus { filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 45%, transparent)); }
 .st-frame.st-replay-reset {
   opacity: 0 !important;
   transition: none !important;
@@ -602,8 +604,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .st.says .st-frame { display: none; }
 .st.says .st-pic { grid-area: 1 / 1; }
 .st.says .st-bar { grid-area: 2 / 1; }
-.st-pic [data-say] { transition: opacity var(--st-dur, .35s) ease var(--st-delay, 0s), visibility 0s linear 0s; }
-.st-pic .st-said:not(.st-off):not([opacity]) { opacity: .75; }
+.st-pic [data-say],
+.vl-svg-stage-canvas [data-say] { transition: opacity var(--st-dur, .35s) ease var(--st-delay, 0s), visibility 0s linear 0s; }
+.st-pic .st-said:not(.st-off):not([opacity]),
+.vl-svg-stage-canvas .st-said:not(.st-off):not([opacity]) { opacity: .75; }
 /* 顶栏：预习、学、复习，和视频 */
 .parts-nav { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 9px; background: var(--paper); }
 .parts-nav button { border: 0; background: none; padding: 4px 12px; border-radius: 7px; font-size: 13.5px; color: var(--ink-2); cursor: pointer; }
