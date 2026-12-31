@@ -54,7 +54,7 @@ ${process.execPath} ${at('app')}/serve.mjs run >/dev/null 2>&1 &
 echo $! > ${at('pid')}\n`);
 
   // 现在线上的一版。busy 改成看一个文件，好模拟「正在回答」
-  build(at('deploy', 'releases', 'first'), (edit) => edit('serve.mjs', 'busy: LIVE_ASKS.size > 0', `busy: fs.existsSync(${JSON.stringify(at('answering'))})`));
+  build(at('deploy', 'releases', 'first'), (edit) => edit('serve.mjs', 'busy: isBusy()', `busy: fs.existsSync(${JSON.stringify(at('answering'))})`));
   fs.symlinkSync(at('deploy', 'releases', 'first'), at('app'));
   execFileSync('sh', [at('restart.sh')], { env, stdio: 'ignore' });
   const vl = async () => { try { return await (await fetch(base + '/__vl')).json(); } catch { return null; } };

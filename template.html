@@ -2091,7 +2091,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       } catch { /* 开不了新叶子就照旧问在开头那一页 */ }
     }
     // 底部提问框附的图跟着这一问走（备注卡片里不带图）
-    const imgs = opt.card ? [] : S.imgs.slice();
+    const imgs = opt.card ? [] : arr(opt.imgs || S.imgs).slice();
     if (imgs.some((x) => !x.name)) { toast('附件还在上传，等一下再问。'); return; }
     if (!question && imgs.length) question = imgs.some((x) => x.file) ? '看看这' + (imgs.length > 1 ? '几个' : '个') + '附件' : '看看这' + (imgs.length > 1 ? '几' : '') + '张图';
     if (!question || !ready(t)) return;
@@ -2331,7 +2331,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (isSplit()) {
       renderToc();
       navigate(LEAVES()[0].t);
-      for (const lf of LEAVES()) askLeaf(lf.t, true);
+      const imgs = S.imgs;
+      S.imgs = [];
+      renderImgs();
+      for (const lf of LEAVES()) askLeaf(lf.t, true, imgs);
       return;
     }
     renderStream();
@@ -4147,10 +4150,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function renderBack() { $('btn-back').title = backTarget().title; }
   // retell：进的是一页还没说第一句的复述，它复述的是哪个回答
   // 叶子页打开时还没答过：把这个小问题问出去
-  function askLeaf(t, bg) {
+  function askLeaf(t, bg, imgs) {
     const lf = leafOf(t);
     if (!lf || (!bg && S.page !== t) || pageQAs(t).length || pendOf(t) || liveOn(t) || !S.sample) return;
-    ask(lf.q, { t, leaf: true, bg: t !== S.page });
+    ask(lf.q, { t, leaf: true, bg: t !== S.page, imgs });
   }
   // 记下停在哪一页（存在服务上，换台设备点开也接着这一页）
   let atTimer = 0;
@@ -6350,14 +6353,15 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   setInterval(() => { const L = liveOn(S.page); const el = $('live-status'); if (L && el) el.textContent = liveStatus(L); }, 1000);
   function askFromHome() {
     const sp = new URLSearchParams(location.search);
-    const q = sp.get('ask');
+    const first = TOPIC.first && str(TOPIC.first.q) ? TOPIC.first : null;
+    const q = sp.get('ask') || (first && first.q);
     if (!q) return;
-    try { history.replaceState(history.state, '', location.pathname + location.hash); } catch { /* 本地文件打开时不改地址 */ }
+    if (sp.has('ask')) try { history.replaceState(history.state, '', location.pathname + location.hash); } catch { /* 本地文件打开时不改地址 */ }
     if (S.qas.length || S.page || S.pends.size) return;
     // 首页附的图（已挪进项目的 media/）：放进底部提问框，第一问带上
-    const homeImgs = String(sp.get('img') || '').split(',').filter((n) => UP_RE.test(n)).slice(0, IMG_MAX);
+    const homeImgs = (first ? arr(first.images) : String(sp.get('img') || '').split(',')).filter((n) => UP_RE.test(n)).slice(0, IMG_MAX);
     let homeFn = {};
-    try { homeFn = JSON.parse(sp.get('fn') || '{}') || {}; } catch { /* 没带原名就用随机名 */ }
+    try { homeFn = (first ? first.fnames : JSON.parse(sp.get('fn') || '{}')) || {}; } catch { /* 没带原名就用随机名 */ }
     if (homeImgs.length) { S.imgs = homeImgs.map((n) => IMG_RE.test(n) ? { id: newId(), src: 'media/' + n, name: n } : { id: newId(), src: '', name: n, file: true, fname: typeof homeFn[n] === 'string' ? homeFn[n] : n }); renderImgs(); }
     if (!TOPIC.probeDone && (TOPIC.probing || arr(TOPIC.probe).length)) {
       S.homeQ = q;
@@ -6382,7 +6386,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     } catch { /* 下一轮再说 */ }
   }
   function pageChanged() {
-    const typing = $('ask-input').value.trim();
+    const typing = $('ask-input').value.trim() || S.imgs.length || S.homeQ || S.splitWait || str(S.fbDraft) || Object.values(S.inputs).some(str);
     if (!S.pends.size && !typing) location.reload();
     else toast('学习页更新了。手上的事做完后刷新页面，就能看到新版本。');
   }
