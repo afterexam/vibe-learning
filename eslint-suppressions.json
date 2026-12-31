@@ -4,6 +4,11 @@
       "count": 1
     }
   },
+  "eval/visual-eval.mjs": {
+    "max-lines-per-function": {
+      "count": 2
+    }
+  },
   "serve.mjs": {
     "max-lines-per-function": {
       "count": 2
@@ -14,6 +19,141 @@
   },
   "test-home-index.mjs": {
     "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "test/incremental-dom-cache.test.mjs": {
+    "max-lines-per-function": {
+      "count": 1
+    },
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "test/incremental-md-katex-lru.test.mjs": {
+    "max-lines-per-function": {
+      "count": 2
+    }
+  },
+  "test/incremental-snapshot-sig-cache.test.mjs": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "test/math-pipeline-hardening.test.mjs": {
+    "max-lines-per-function": {
+      "count": 1
+    },
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "test/step-motion.test.mjs": {
+    "max-lines-per-function": {
+      "count": 2
+    }
+  },
+  "test/steps-motion-batch-perf.test.mjs": {
+    "max-lines-per-function": {
+      "count": 1
+    },
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "test/streaming-scanner.test.mjs": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "test/streaming-svg-throttle.test.mjs": {
+    "max-lines-per-function": {
+      "count": 4
+    }
+  },
+  "test/svg-math-inline-mixed.test.mjs": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "test/svg-math-theme-bbox.test.mjs": {
+    "max-lines-per-function": {
+      "count": 2
+    }
+  },
+  "test/svg-policy-smil-telemetry.test.mjs": {
+    "no-unused-vars": {
+      "count": 3
+    }
+  },
+  "test/svg-text-alignment.test.mjs": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "test/svg-wcag-contrast-guard.test.mjs": {
+    "max-lines-per-function": {
+      "count": 3
+    }
+  },
+  "test/template-math.test.mjs": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "test/unified-math-pipeline.test.mjs": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "test/upload-pool.test.mjs": {
+    "max-lines-per-function": {
+      "count": 2
+    }
+  },
+  "test/view-schema.test.mjs": {
+    "max-lines-per-function": {
+      "count": 2
+    }
+  },
+  "test/visual-validator.test.mjs": {
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "test/vl-a11y.test.mjs": {
+    "max-lines-per-function": {
+      "count": 2
+    }
+  },
+  "test/vl-contrast.test.mjs": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "test/vl-svg-shared.test.mjs": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "vendor/vl-math.js": {
+    "max-lines-per-function": {
+      "count": 3
+    },
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "vendor/vl-svg-viewer.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "vendor/vl-svg.js": {
+    "max-lines-per-function": {
+      "count": 3
+    },
+    "no-unused-vars": {
       "count": 1
     }
   },

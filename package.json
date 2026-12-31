@@ -13,7 +13,7 @@
     "setup": "node setup.mjs",
     "check": "node check.mjs",
     "lint": "bash scripts/check-syntax.sh",
-    "lint:code": "eslint \"*.mjs\"",
+    "lint:code": "eslint \"*.mjs\" \"eval/*.mjs\" \"mac/*.mjs\" \"scripts/*.mjs\" \"test/*.mjs\" \"vendor/vl-*.js\"",
     "hooks:install": "git config core.hooksPath .githooks",
     "test": "node --test --import ./scripts/unique-test-ports.mjs"
   },
