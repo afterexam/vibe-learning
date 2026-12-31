@@ -23,11 +23,10 @@ test('关了页面、后台答完、还没再打开过的回答：连接的应�
   fs.writeFileSync(path.join(home, 't1', 'topic.json'), JSON.stringify({ slug: 't1', title: '后台', scope: '', brief: '', starters: [] }));
   fs.writeFileSync(path.join(qa, 'q1.json'), JSON.stringify({ id: 'q1', q: '问', at: '2026-01-01T00:00:00.000Z', raw: '{"t":"text","md":"后台答完的话"}\n{"t":"view","kind":"draw","title":"一张图","alt":"说明","svg":"<svg></svg>"}' }));
   const { createMcpRead } = await import('../mcp-read.mjs');
+  const { readMcpQasDirAsync } = await import('../serve.mjs');
   const src = fs.readFileSync(path.join(REPO, 'serve.mjs'), 'utf8');
-  const provider = /\n {2}qas: (async \(slug\) => [\s\S]*?),\n\}\);/.exec(src)[1];
-  const rawBlocks = /function rawBlocks\(raw\) \{[\s\S]*?\n\}/.exec(src)?.[0] || '';
-  const listColAsync = async (dir, col) => fs.readdirSync(path.join(dir, col)).map((f) => ({ data: JSON.parse(fs.readFileSync(path.join(dir, col, f), 'utf8')) }));
-  const qas = new Function('listColAsync', 'path', 'ROOT', 'fixEscapes', rawBlocks + '\nreturn ' + provider)(listColAsync, path, home, (s) => s);
+  assert.match(src, /\n {2}qas:\s*readMcpQasAsync,\n\}\);/);
+  const qas = (slug) => readMcpQasDirAsync(path.join(home, slug, 'data', 'qa'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
   const read = createMcpRead({ root: home, version: '1', profile: async () => ({}), dream: async () => null, qas, topics: async () => [{ slug: 't1', title: '后台', scope: '', count: 1, at: '2026-01-01T00:00:00.000Z' }] });
   const r = await read({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_project', arguments: { project: 't1', full: true } } });

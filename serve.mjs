@@ -3222,7 +3222,7 @@ function projectMcpBlock(b) {
 
 function projectMcpQa(doc) {
   if (!doc || typeof doc !== 'object') return null;
-  const raw = !Array.isArray(doc.blocks) && typeof doc.raw === 'string' ? rawBlocks(doc.raw) : doc.blocks;
+  const raw = (!Array.isArray(doc.blocks) || !doc.blocks.length) && typeof doc.raw === 'string' ? rawBlocks(doc.raw) : doc.blocks;
   const blocks = [];
   if (Array.isArray(raw)) {
     for (const b of raw) {
