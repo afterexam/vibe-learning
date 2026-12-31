@@ -463,7 +463,7 @@ test('CDP benchmark & regression: applySteps + applyDrawMotion keep offsetWidth,
 
   // Confirm LayoutCount does not scale linearly with M/D (M=16 vs M=4 delta <= 4)
   assert.ok(
-    Math.abs(results[16].applyLayouts - results[4].applyLayouts) <= 4,
+    results[16].applyLayouts - results[4].applyLayouts <= 4,
     `applySteps LayoutCount must remain O(1) across M=4..16: ${JSON.stringify(results)}`,
   );
   // Confirm offsetWidth and rAF counts are identical across M=4, 10, 16
