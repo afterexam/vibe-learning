@@ -1326,7 +1326,7 @@ async function tidyRun(req, res, dir) {
       clearTimeout(timer);
       if (job.state !== 'running') break;
       const out = parseLooseObject(r.text);
-      if (out && Array.isArray(out.chapters)) { job.plan = out; job.model = r.model || mode; job.state = 'done'; break; }
+      if (out && Array.isArray(out.chapters) && out.chapters.length) { job.plan = out; job.model = r.model || mode; job.state = 'done'; break; }
       try { fs.writeFileSync(path.join(ROOT, 'tidy-fail.txt'), new Date().toISOString() + ' ' + path.basename(dir) + ' ' + mode + ' ' + (r.error || '') + ' ' + (r.message || '') + '\n' + String(r.text || '')); } catch { /* 记不下就算了 */ }
       console.error(new Date().toISOString(), '整理目录没拿到 JSON', path.basename(dir), mode, timedOut ? 'timeout' : r.error || '', '第 ' + (k + 1) + ' 次', String(r.message || r.text || '').slice(0, 200));
       if (timedOut) report('整理目录超时', { level: 'error', tags: { phase: 'tidy', mode, model: r.model, error_code: 'timeout' }, extra: { slug: path.basename(dir), attempt: k + 1, timeout_ms: TIDY_MS, duration_ms: Date.now() - job.started, output_chars: String(r.text || '').length }, fingerprint: ['tidy-timeout', mode] });
@@ -1654,6 +1654,11 @@ function viewText(o) {
   const head = '【图' + (kind ? '(' + kind + ')' : '') + (title ? '：' + title : '') + '】';
   return kind || title || parts.length ? head + parts.join('；').slice(0, 3000) : '';
 }
+function rawBlocks(raw) {
+  return raw.split('\n').map((line) => line.trim()).filter((s) => s.startsWith('{')).map((s) => {
+    try { return JSON.parse(s); } catch { try { return JSON.parse(fixEscapes(s)); } catch { return null; } }
+  }).filter((o) => o && typeof o === 'object');
+}
 function qaAnswerText(d) {
   const out = [];
   const take = (o) => {
@@ -1667,15 +1672,7 @@ function qaAnswerText(d) {
     }
   };
   if (Array.isArray(d.blocks)) d.blocks.forEach(take);
-  else if (typeof d.raw === 'string') {
-    for (const line of d.raw.split('\n')) {
-      const s = line.trim();
-      if (!s.startsWith('{')) continue;
-      let o = null;
-      try { o = JSON.parse(s); } catch { try { o = JSON.parse(fixEscapes(s)); } catch { /* 坏行跳过 */ } }
-      take(o);
-    }
-  }
+  else if (typeof d.raw === 'string') rawBlocks(d.raw).forEach(take);
   return out.join('\n').replace(/<svg[\s\S]*?<\/svg>/gi, '').replace(/<figure[\s\S]*?<\/figure>/gi, '').replace(/\n{3,}/g, '\n\n').trim();
 }
 // 这个项目答完了的问答（不含还在答的、课程预先放好的笔记），按时间排；只留 id、时间、文件改动时间。opts.asks 时多带问题和它是怎么问出来的
@@ -2519,7 +2516,7 @@ const mcpRead = createMcpRead({
   profile: profileView,
   topics: async () => (await getHomeSnapshot()).data.topics,
   dream: async (slug) => (await readTopicMetaAsync(path.join(ROOT, slug)))?.topicMeta?.dream,
-  qas: async (slug) => (await listColAsync(path.join(ROOT, slug, 'data'), 'qa', 'at')).map((d) => d.data),
+  qas: async (slug) => (await listColAsync(path.join(ROOT, slug, 'data'), 'qa', 'at')).map(({ data }) => (data && !Array.isArray(data.blocks) && typeof data.raw === 'string' ? { ...data, blocks: rawBlocks(data.raw) } : data)),
 });
 async function mcpRoute(req, res) {
   if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return json(res, 405, { error: 'method' }); }
@@ -2641,7 +2638,7 @@ function writeJsonAsync(f, v) {
 
 // 按集合目录缓存完整快照（已解析文档、mtimeMs 映射、目录 mtimeMs、按 orderBy 预序列化响应体及 ETag），
 // 合并并发扫描，代际号防旧快照回填；目录 watcher + 短 TTL 兼顾 0 次重扫与外部写入及时同步
-const COL_CACHE_MAX_DIRS = 32;
+const COL_CACHE_MAX_DIRS = 6;
 const COL_TTL_MS = (() => {
   const raw = process.env.VIBE_LEARNING_COL_TTL_MS;
   if (raw == null || raw === '') return 2000;

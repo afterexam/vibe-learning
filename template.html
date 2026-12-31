@@ -2822,8 +2822,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   async function undoTidy() {
     const t = TOPIC.tidy;
     if (!t) return;
+    const placed = new Set();
+    const walk = (x) => { placed.add(x.t); arr(x.kids).forEach(walk); };
+    for (const c of arr(t.chapters)) arr(c.items).forEach(walk);
+    arr(t.archive).forEach(walk);
+    const titles = Object.assign(Object.fromEntries(Object.entries(TITLES()).filter(([k]) => !placed.has(k))), t.prevTitles);
     try {
-      const r = await fetch('api/tidysave', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tidy: t.prevTidy || null, titles: t.prevTitles || {} }) });
+      const r = await fetch('api/tidysave', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tidy: t.prevTidy || null, titles }) });
       const j = await r.json().catch(() => null);
       if (!r.ok || !j || !j.topic) { toast('没撤销成功，再点一次试试。'); return; }
       TOPIC = j.topic;
@@ -6058,9 +6063,19 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   // ---------- 本机服务 ----------
   function connectLocal() {
     if (!/^https?:$/.test(location.protocol)) return Promise.resolve(null);
-    return fetch('api/rev', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json().then((first) => ({ first, etag: r.headers.get('etag') || '' })) : null))
-      .then((res) => (res && res.first && res.first.docs ? makeService(res.first, res.etag) : null), () => null);
+    const connect = async (left) => {
+      try {
+        const r = await fetch('api/rev', { cache: 'no-store' });
+        if (!(r.status >= 500)) {
+          const first = r.ok ? await r.json() : null;
+          return first && first.docs ? makeService(first, r.headers.get('etag') || '') : null;
+        }
+      } catch { /* 服务正在重启，或网还没好：再试 */ }
+      if (!left) return null;
+      await new Promise((ok) => setTimeout(ok, 2000));
+      return connect(left - 1);
+    };
+    return connect(30);
   }
   function makeService(first, initialEtag) {
     S.modes = Array.isArray(first.modes) && first.modes.length ? first.modes : ['deep'];

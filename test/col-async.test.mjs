@@ -247,7 +247,7 @@ test('listColAsync enforces cache directory cap (LRU eviction) without unbounded
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-col-lru-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-  const totalDirs = 36; // exceeds COL_CACHE_MAX_DIRS (32)
+  const totalDirs = 8; // 超过上限 6：一份就可能有几 MB，留多了内存超红线
   const dirs = [];
   for (let i = 0; i < totalDirs; i++) {
     const d = seedTopic(tmp, `topic-${String(i).padStart(2, '0')}`, { qaCount: 1 });
