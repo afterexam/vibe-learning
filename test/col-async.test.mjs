@@ -5,10 +5,16 @@ import fsp from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
-import { fileURLToPath } from 'node:url';
-import { listColAsync, invalidateColCache } from '../serve.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  listColAsync,
+  invalidateColCache,
+  loadColSnapshot,
+  getColSerialized,
+  snapshotVariant,
+} from '../serve.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVE = path.join(REPO, 'serve.mjs');
@@ -496,4 +502,149 @@ test('500 QA docs (~11.8 KB each): cold listColAsync keeps event loop responsive
   );
   assert.ok(warmMs < coldMs, `Expected warm read (${warmMs.toFixed(2)}ms) < cold read (${coldMs.toFixed(2)}ms)`);
   assert.ok(partialMs < coldMs, `Expected partial read (${partialMs.toFixed(2)}ms) < cold read (${coldMs.toFixed(2)}ms)`);
+});
+
+test('getColSerialized whitelists orderBy ("" and "at"), keeps non-whitelisted sorting accurate, and snapshotVariant releases body', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-col-orderby-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const dir = seedTopic(tmp, 'orderby-topic', { qaCount: 0 });
+  const qaDir = path.join(dir, 'data', 'qa');
+  writeJson(path.join(qaDir, 'b.json'), { id: 'b', at: '2026-01-02T00:00:00.000Z', q: 'Alpha', blocks: [] });
+  writeJson(path.join(qaDir, 'a.json'), { id: 'a', at: '2026-01-01T00:00:00.000Z', q: 'Charlie', blocks: [] });
+  writeJson(path.join(qaDir, 'c.json'), { id: 'c', at: '2026-01-03T00:00:00.000Z', q: 'Bravo', blocks: [] });
+  invalidateColCache(qaDir);
+
+  const snap = await loadColSnapshot(qaDir);
+  const sDefault = getColSerialized(snap, '');
+  const sAt = getColSerialized(snap, 'at');
+  assert.equal(snap.serialized.size, 2);
+  assert.ok(Buffer.isBuffer(sDefault.raw));
+  assert.equal(sDefault.body, undefined, 'getColSerialized must not retain JSON body string');
+  assert.ok(Buffer.isBuffer(sAt.raw));
+  assert.equal(sAt.body, undefined);
+  assert.deepEqual(JSON.parse(sAt.raw.toString('utf8')).docs.map((d) => d.id), ['a', 'b', 'c']);
+  // Re-reading whitelisted keys returns cached reference
+  assert.equal(getColSerialized(snap, 'at'), sAt);
+
+  // Non-whitelisted orderBy keys must still sort accurately but never grow snap.serialized
+  for (let i = 0; i < 10; i++) {
+    const key = i === 0 ? 'q' : `custom_${i}`;
+    const res = getColSerialized(snap, key);
+    assert.ok(Buffer.isBuffer(res.raw));
+    assert.equal(res.body, undefined);
+    assert.ok(res.etag.startsWith('"') && res.etag.endsWith('"'));
+    if (key === 'q') {
+      assert.deepEqual(JSON.parse(res.raw.toString('utf8')).docs.map((d) => d.id), ['b', 'c', 'a']);
+    }
+  }
+  assert.equal(snap.serialized.size, 2, 'Non-whitelisted orderBy must not grow snap.serialized');
+
+  // snapshotVariant converts snap.body to snap.raw and releases snap.body = null
+  const jsonSnap = { body: JSON.stringify({ ok: true, pad: 'x'.repeat(2048) }), etag: '"v1"' };
+  const v1 = snapshotVariant({ headers: { 'accept-encoding': 'br, gzip' } }, jsonSnap);
+  assert.ok(Buffer.isBuffer(jsonSnap.raw));
+  assert.equal(jsonSnap.body, null, 'snapshotVariant must clear snap.body after materializing snap.raw');
+  assert.equal(v1.enc, 'br');
+  assert.equal(v1.etag, '"v1-br"');
+  const v2 = snapshotVariant({ headers: { 'accept-encoding': 'gzip' } }, jsonSnap);
+  assert.equal(v2.enc, 'gzip');
+  assert.equal(v2.etag, '"v1-gzip"');
+});
+
+test('COL_CACHE enforces total byte budget via LRU eviction, closes watchers, accounts compressed buffers, and bypasses oversized dirs', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-col-bytes-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  // Deterministic pseudo-random incompressible payload (~3 KB JSON file -> ~9.3 KB estimated baseBytes)
+  let seed = 1337;
+  const nextChar = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return String.fromCharCode(33 + (seed % 90));
+  };
+  const padSmall = Array.from({ length: 2800 }, nextChar).join('');
+  const padHuge = 'B'.repeat(15000); // ~15 KB JSON file -> ~45 KB estimated baseBytes > 25 KB budget
+  const dirs = [];
+  for (let i = 0; i < 3; i++) {
+    const d = seedTopic(tmp, `small-${i}`, { qaCount: 0 });
+    writeJson(path.join(d, 'data', 'qa', 'q0.json'), { id: 'q0', at: '2026-01-01T00:00:00Z', q: `Q${i}`, blocks: [{ t: 'text', md: padSmall }] });
+    dirs.push(path.join(d, 'data', 'qa'));
+  }
+  const hugeDir = seedTopic(tmp, 'huge-0', { qaCount: 0 });
+  writeJson(path.join(hugeDir, 'data', 'qa', 'q0.json'), { id: 'q0', at: '2026-01-01T00:00:00Z', q: 'Huge', blocks: [{ t: 'text', md: padHuge }] });
+  const hugeQaDir = path.join(hugeDir, 'data', 'qa');
+
+  const serveUrl = pathToFileURL(SERVE).href;
+  const script = `
+    import assert from 'node:assert/strict';
+    import path from 'node:path';
+    import {
+      loadColSnapshot,
+      getColSerialized,
+      getCompressedCached,
+      invalidateColCache,
+      COL_CACHE,
+      COL_WATCHERS,
+    } from ${JSON.stringify(serveUrl)};
+
+    const dirs = ${JSON.stringify(dirs)}.map((d) => path.resolve(d));
+    const hugeQaDir = path.resolve(${JSON.stringify(hugeQaDir)});
+
+    // 1. Load dir0 and dir1 (~9.3 KB + ~9.3 KB = ~18.6 KB <= 25 KB budget)
+    const s0 = await loadColSnapshot(dirs[0]);
+    const s1 = await loadColSnapshot(dirs[1]);
+    assert.equal(COL_CACHE.has(dirs[0]), true);
+    assert.equal(COL_CACHE.has(dirs[1]), true);
+    assert.equal(COL_WATCHERS.has(dirs[0]), true);
+
+    // 2. Loading dir2 pushes total (~27.9 KB) > 25 KB -> evicts oldest dir0 and closes its watcher
+    const s2 = await loadColSnapshot(dirs[2]);
+    assert.equal(COL_CACHE.has(dirs[0]), false, 'Oldest dir should be evicted by byte budget');
+    assert.equal(COL_WATCHERS.has(dirs[0]), false, 'Evicted dir watcher must be closed');
+    assert.equal(COL_CACHE.has(dirs[1]), true);
+    assert.equal(COL_CACHE.has(dirs[2]), true);
+
+    // 3. Serializing s2 fits (~21.6 KB <= 25 KB), then compressing br + gzip pushes over 25 KB and evicts s1
+    const ser2 = getColSerialized(s2, 'at');
+    assert.equal(COL_CACHE.has(dirs[1]), true, 's1 still fits before compressed buffers are added');
+    const beforeCompBytes = s2.serializedBytes;
+    const [brBuf, gzBuf] = await Promise.all([
+      getCompressedCached(ser2, 'br'),
+      getCompressedCached(ser2, 'gzip'),
+    ]);
+    assert.ok(brBuf.length > 0 && gzBuf.length > 0);
+    assert.equal(s2.serializedBytes, beforeCompBytes + brBuf.length + gzBuf.length, 'Compressed buffers must be accounted in serializedBytes');
+    assert.equal(COL_CACHE.has(dirs[1]), false, 's1 should be evicted after s2 compressed buffers exceed byte budget');
+    assert.equal(COL_WATCHERS.has(dirs[1]), false, 'Evicted s1 watcher must be closed');
+    assert.equal(COL_CACHE.has(dirs[2]), true);
+
+    // 4. Oversized single directory (> 25 KB) returns snapshot without caching or leaving a watcher
+    const sHuge = await loadColSnapshot(hugeQaDir);
+    assert.equal(sHuge.docs.length, 1);
+    assert.equal(COL_CACHE.has(hugeQaDir), false, 'Oversized dir must bypass COL_CACHE');
+    assert.equal(COL_WATCHERS.has(hugeQaDir), false, 'Oversized dir must not retain watcher');
+    assert.equal(COL_CACHE.has(dirs[2]), true, 'Existing cached dir remains intact when oversized dir bypasses cache');
+
+    // 5. Evicting a snapshot and reloading must not corrupt budget accounting
+    invalidateColCache(dirs[2]);
+    assert.equal(COL_CACHE.size, 0);
+    const s0Again = await loadColSnapshot(dirs[0]);
+    assert.equal(COL_CACHE.has(dirs[0]), true);
+    assert.equal(s0Again.docs.length, 1);
+
+    // Clean up watchers so subprocess exits immediately
+    for (const k of [...COL_CACHE.keys()]) invalidateColCache(k);
+  `;
+
+  const proc = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: REPO,
+    env: {
+      ...process.env,
+      VIBE_LEARNING_COL_CACHE_MAX_BYTES: '25000',
+      VIBE_LEARNING_DREAM: 'off',
+    },
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(proc.status, 0, `Byte budget child test failed:\nSTDOUT:\n${proc.stdout}\nSTDERR:\n${proc.stderr}`);
 });

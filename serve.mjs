@@ -922,7 +922,11 @@ async function getCompressedCached(entry, enc) {
     if (entry.br) return entry.br;
     if (!entry.brPromise) {
       entry.brPromise = compressBufferAsync(entry.raw, 'br')
-        .then((out) => { entry.br = out; return out; })
+        .then((out) => {
+          entry.br = out;
+          if (typeof entry.onCompressed === 'function') entry.onCompressed('br', out);
+          return out;
+        })
         .finally(() => { entry.brPromise = null; });
     }
     return entry.brPromise;
@@ -931,7 +935,11 @@ async function getCompressedCached(entry, enc) {
     if (entry.gzip) return entry.gzip;
     if (!entry.gzipPromise) {
       entry.gzipPromise = compressBufferAsync(entry.raw, 'gzip')
-        .then((out) => { entry.gzip = out; return out; })
+        .then((out) => {
+          entry.gzip = out;
+          if (typeof entry.onCompressed === 'function') entry.onCompressed('gzip', out);
+          return out;
+        })
         .finally(() => { entry.gzipPromise = null; });
     }
     return entry.gzipPromise;
@@ -939,7 +947,10 @@ async function getCompressedCached(entry, enc) {
   return entry.raw;
 }
 function snapshotVariant(req, snap) {
-  if (!snap.raw) snap.raw = Buffer.from(snap.body, 'utf8');
+  if (!snap.raw) {
+    snap.raw = Buffer.from(snap.body, 'utf8');
+    snap.body = null;
+  }
   const enc = snap.raw.length >= COMPRESS_MIN_BYTES ? pickEncoding(req?.headers?.['accept-encoding']) : '';
   return { enc, etag: variantEtag(snap.etag, enc) };
 }
@@ -2733,6 +2744,15 @@ function writeJsonAsync(f, v) {
 // 按集合目录缓存完整快照（已解析文档、mtimeMs 映射、目录 mtimeMs、按 orderBy 预序列化响应体及 ETag），
 // 合并并发扫描，代际号防旧快照回填；目录 watcher + 短 TTL 兼顾 0 次重扫与外部写入及时同步
 const COL_CACHE_MAX_DIRS = 6;
+const COL_CACHE_MAX_BYTES = (() => {
+  const raw = process.env.VIBE_LEARNING_COL_CACHE_MAX_BYTES;
+  if (raw == null || raw === '') return 24 * 1024 * 1024;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 24 * 1024 * 1024;
+})();
+const COL_PARSED_BYTES_MULTIPLIER = 3;
+const COL_CACHEABLE_ORDER_BY = new Set(['', 'at']);
+const COL_SERIALIZED_MAX_ENTRIES = 2;
 const COL_TTL_MS = (() => {
   const raw = process.env.VIBE_LEARNING_COL_TTL_MS;
   if (raw == null || raw === '') return 2000;
@@ -2749,6 +2769,78 @@ const COL_CACHE = new Map(); // resolved colDir -> snapshot object
 const COL_INFLIGHT = new Map(); // resolved colDir -> Promise<snapshot>
 const COL_GEN = new Map(); // resolved colDir -> number
 const COL_WATCHERS = new Map(); // resolved colDir -> FSWatcher
+let colCacheTotalBytes = 0;
+
+function estimateColEntryBytes(entry) {
+  if (!entry) return 0;
+  return Math.ceil((entry.size || 0) * COL_PARSED_BYTES_MULTIPLIER);
+}
+
+function calcColSnapBytes(snap) {
+  if (!snap) return 0;
+  return (snap.baseBytes || 0) + (snap.serializedBytes || 0) + (snap.inlineBytes || 0);
+}
+
+function removeColCacheEntry(key) {
+  const existing = COL_CACHE.get(key);
+  if (existing) {
+    colCacheTotalBytes = Math.max(0, colCacheTotalBytes - (existing.accountedBytes || 0));
+    existing.accountedBytes = 0;
+    COL_CACHE.delete(key);
+  }
+  closeColWatcher(key);
+}
+
+function evictColCacheIfNeeded() {
+  while (
+    COL_CACHE.size > COL_CACHE_MAX_DIRS ||
+    (COL_CACHE.size > 0 && colCacheTotalBytes > COL_CACHE_MAX_BYTES)
+  ) {
+    const oldestKey = COL_CACHE.keys().next().value;
+    removeColCacheEntry(oldestKey);
+  }
+}
+
+function syncColSnapBytes(snap) {
+  if (!snap || !snap.key || COL_CACHE.get(snap.key) !== snap) return;
+  const nextBytes = calcColSnapBytes(snap);
+  const prevBytes = snap.accountedBytes || 0;
+  if (nextBytes !== prevBytes) {
+    colCacheTotalBytes = Math.max(0, colCacheTotalBytes + (nextBytes - prevBytes));
+    snap.accountedBytes = nextBytes;
+  }
+  if (colCacheTotalBytes > COL_CACHE_MAX_BYTES) {
+    evictColCacheIfNeeded();
+  }
+}
+
+function clearColSnapDerived(snap) {
+  snap.serialized.clear();
+  snap.serializedBytes = 0;
+  snap.inlineCache = undefined;
+  snap.inlineBytes = 0;
+  syncColSnapBytes(snap);
+}
+
+function putColCacheEntry(key, snap) {
+  const prev = COL_CACHE.get(key);
+  if (prev) {
+    colCacheTotalBytes = Math.max(0, colCacheTotalBytes - (prev.accountedBytes || 0));
+    prev.accountedBytes = 0;
+    COL_CACHE.delete(key);
+  }
+  const bytes = calcColSnapBytes(snap);
+  if (COL_CACHE_MAX_BYTES <= 0 || bytes > COL_CACHE_MAX_BYTES) {
+    closeColWatcher(key);
+    return false;
+  }
+  snap.accountedBytes = bytes;
+  colCacheTotalBytes += bytes;
+  COL_CACHE.set(key, snap);
+  attachColWatcher(key);
+  evictColCacheIfNeeded();
+  return COL_CACHE.get(key) === snap;
+}
 
 function closeColWatcher(key) {
   const w = COL_WATCHERS.get(key);
@@ -2774,8 +2866,7 @@ function attachColWatcher(key) {
       const snap = COL_CACHE.get(key);
       if (snap) {
         snap.dirty = true;
-        snap.serialized.clear();
-        snap.inlineCache = undefined;
+        clearColSnapDerived(snap);
       }
     });
     w.on('close', () => {
@@ -2797,17 +2888,18 @@ function invalidateColCache(colDir, fileName, { keepEntries = false } = {}) {
   const snap = COL_CACHE.get(key);
   if (!snap) return;
   if (fileName) {
-    snap.entries?.delete(fileName);
+    const removed = snap.entries?.get(fileName);
+    if (removed) {
+      snap.entries.delete(fileName);
+      snap.baseBytes = Math.max(0, (snap.baseBytes || 0) - estimateColEntryBytes(removed));
+    }
     snap.dirty = true;
-    snap.serialized.clear();
-    snap.inlineCache = undefined;
+    clearColSnapDerived(snap);
   } else if (keepEntries) {
     snap.dirty = true;
-    snap.serialized.clear();
-    snap.inlineCache = undefined;
+    clearColSnapDerived(snap);
   } else {
-    COL_CACHE.delete(key);
-    closeColWatcher(key);
+    removeColCacheEntry(key);
   }
 }
 
@@ -2821,13 +2913,13 @@ async function scanColDirAsync(colDir, prevEntries) {
   try {
     dirSt = await fsp.stat(colDir);
   } catch {
-    return { exists: false, dirMtimeMs: null, entries: new Map(), docs: [] };
+    return { exists: false, dirMtimeMs: null, entries: new Map(), docs: [], baseBytes: 0 };
   }
   let names;
   try {
     names = await fsp.readdir(colDir);
   } catch {
-    return { exists: false, dirMtimeMs: null, entries: new Map(), docs: [] };
+    return { exists: false, dirMtimeMs: null, entries: new Map(), docs: [], baseBytes: 0 };
   }
   const jsonNames = names.filter((n) => n.endsWith('.json'));
   const items = await homeMapLimit(jsonNames, REV_STAT_CONCURRENCY, async (n) => {
@@ -2856,14 +2948,16 @@ async function scanColDirAsync(colDir, prevEntries) {
   });
   const nextEntries = new Map();
   const docs = [];
+  let baseBytes = 0;
   for (const item of items) {
     if (!item) continue;
     nextEntries.set(item.name, item.entry);
+    baseBytes += estimateColEntryBytes(item.entry);
     if (item.entry.data && typeof item.entry.data === 'object') {
       docs.push({ id: item.entry.id, data: item.entry.data });
     }
   }
-  return { exists: true, dirMtimeMs: dirSt.mtimeMs, entries: nextEntries, docs };
+  return { exists: true, dirMtimeMs: dirSt.mtimeMs, entries: nextEntries, docs, baseBytes };
 }
 
 async function isColSnapshotFreshAsync(key, cached, wantGen) {
@@ -2907,12 +3001,17 @@ async function loadColSnapshot(colDir) {
     const startGen = COL_GEN.get(key) || 0;
     const prevEntries = COL_CACHE.get(key)?.entries;
     const p = scanColDirAsync(key, prevEntries)
-      .then(({ exists, dirMtimeMs, entries, docs }) => {
+      .then(({ exists, dirMtimeMs, entries, docs, baseBytes }) => {
         const snap = {
+          key,
           exists,
           dirMtimeMs,
           entries,
           docs,
+          baseBytes,
+          serializedBytes: 0,
+          inlineBytes: 0,
+          accountedBytes: 0,
           gen: startGen,
           scannedAt: Date.now(),
           dirty: false,
@@ -2921,22 +3020,14 @@ async function loadColSnapshot(colDir) {
         };
         if ((COL_GEN.get(key) || 0) === startGen) {
           if (exists) {
-            COL_CACHE.delete(key);
-            COL_CACHE.set(key, snap);
-            attachColWatcher(key);
-            while (COL_CACHE.size > COL_CACHE_MAX_DIRS) {
-              const oldestKey = COL_CACHE.keys().next().value;
-              COL_CACHE.delete(oldestKey);
-              closeColWatcher(oldestKey);
-            }
+            putColCacheEntry(key, snap);
             if (COL_GEN.size > COL_CACHE_MAX_DIRS * 4) {
               for (const k of COL_GEN.keys()) {
                 if (!COL_CACHE.has(k) && !COL_INFLIGHT.has(k)) COL_GEN.delete(k);
               }
             }
           } else {
-            COL_CACHE.delete(key);
-            closeColWatcher(key);
+            removeColCacheEntry(key);
           }
         }
         return snap;
@@ -2956,14 +3047,39 @@ async function loadColSnapshot(colDir) {
 
 function getColSerialized(snap, orderBy) {
   const orderKey = orderBy || '';
-  const hit = snap.serialized.get(orderKey);
-  if (hit) return hit;
+  const cacheable = COL_CACHEABLE_ORDER_BY.has(orderKey);
+  if (cacheable) {
+    const hit = snap.serialized.get(orderKey);
+    if (hit) return hit;
+  }
   const docs = snap.docs.map((d) => ({ id: d.id, data: d.data }));
   if (orderKey) docs.sort((a, b) => String(a.data[orderKey] ?? '').localeCompare(String(b.data[orderKey] ?? '')));
-  const body = JSON.stringify({ docs });
-  const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
-  const out = { body, etag };
+  const raw = Buffer.from(JSON.stringify({ docs }), 'utf8');
+  const etag = '"' + crypto.createHash('sha256').update(raw).digest('base64url') + '"';
+  if (!cacheable) {
+    return { raw, etag };
+  }
+  const out = {
+    raw,
+    etag,
+    onCompressed: (_enc, buf) => {
+      if (snap.serialized.get(orderKey) !== out) return;
+      snap.serializedBytes += buf.length;
+      syncColSnapBytes(snap);
+    },
+  };
+  while (snap.serialized.size >= COL_SERIALIZED_MAX_ENTRIES) {
+    const oldestOrderKey = snap.serialized.keys().next().value;
+    const evicted = snap.serialized.get(oldestOrderKey);
+    snap.serialized.delete(oldestOrderKey);
+    if (evicted) {
+      const evictedBytes = (evicted.raw?.length || 0) + (evicted.br?.length || 0) + (evicted.gzip?.length || 0);
+      snap.serializedBytes = Math.max(0, snap.serializedBytes - evictedBytes);
+    }
+  }
   snap.serialized.set(orderKey, out);
+  snap.serializedBytes += raw.length;
+  syncColSnapBytes(snap);
   return out;
 }
 
@@ -2988,6 +3104,8 @@ function getInlineHydrateData(snap) {
   const bytes = Buffer.byteLength(embed(payload), 'utf8');
   const result = bytes <= INLINE_HYDRATE_MAX_BYTES ? payload : null;
   snap.inlineCache = result;
+  snap.inlineBytes = result ? bytes : 0;
+  syncColSnapBytes(snap);
   return result;
 }
 
@@ -3352,15 +3470,42 @@ const REV_FULL_VERIFY_MS = (() => {
   const n = Number(raw);
   return Number.isFinite(n) && n >= 0 ? n : 30_000;
 })();
+const REV_CACHE_MAX_DIRS = (() => {
+  const raw = process.env.VIBE_LEARNING_REV_CACHE_MAX_DIRS;
+  if (raw == null || raw === '') return 64;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 64;
+})();
 const REV_CACHE = new Map(); // resolved dir -> { snap, body, etag, fp, fullVerifyAt, gen }
 const REV_INFLIGHT = new Map(); // resolved dir -> Promise<{ entry, gen }>
 const REV_GEN = new Map(); // resolved dir -> number
+
+function pruneRevGen() {
+  if (REV_GEN.size > Math.max(REV_CACHE_MAX_DIRS, 1) * 4) {
+    for (const k of REV_GEN.keys()) {
+      if (!REV_CACHE.has(k) && !REV_INFLIGHT.has(k)) REV_GEN.delete(k);
+    }
+  }
+}
+
+function putRevCache(key, entry) {
+  REV_CACHE.delete(key);
+  if (REV_CACHE_MAX_DIRS > 0) {
+    REV_CACHE.set(key, entry);
+    while (REV_CACHE.size > REV_CACHE_MAX_DIRS) {
+      const oldestKey = REV_CACHE.keys().next().value;
+      REV_CACHE.delete(oldestKey);
+    }
+  }
+  pruneRevGen();
+}
 
 function invalidateRevCache(dir) {
   if (!dir) return;
   const key = path.resolve(dir);
   REV_GEN.set(key, (REV_GEN.get(key) || 0) + 1);
   REV_CACHE.delete(key);
+  pruneRevGen();
 }
 
 async function statRevFingerprint(dir) {
@@ -3473,6 +3618,10 @@ async function getRevEntry(dir) {
     ]);
     if ((REV_GEN.get(key) || 0) === wantGen && sameRevFingerprint(cached.fp, fp)) {
       if (cached.snap.page === page && sameStringArray(cached.snap.modes, modes)) {
+        if (REV_CACHE.get(key) === cached) {
+          REV_CACHE.delete(key);
+          REV_CACHE.set(key, cached);
+        }
         return cached;
       }
       const updated = buildRevEntry(
@@ -3481,7 +3630,7 @@ async function getRevEntry(dir) {
         wantGen,
         cached.fullVerifyAt,
       );
-      if ((REV_GEN.get(key) || 0) === wantGen) REV_CACHE.set(key, updated);
+      if ((REV_GEN.get(key) || 0) === wantGen) putRevCache(key, updated);
       return updated;
     }
   }
@@ -3491,7 +3640,7 @@ async function getRevEntry(dir) {
       .then(({ snap, fp }) => {
         const entry = buildRevEntry(snap, fp, startGen, Date.now() + REV_FULL_VERIFY_MS);
         if ((REV_GEN.get(key) || 0) === startGen) {
-          REV_CACHE.set(key, entry);
+          putRevCache(key, entry);
         }
         return { entry, gen: startGen };
       })
@@ -4937,6 +5086,14 @@ export {
   invalidateRevCache,
   listColAsync,
   invalidateColCache,
+  loadColSnapshot,
+  getColSerialized,
+  snapshotVariant,
+  getCompressedCached,
+  COL_CACHE,
+  COL_WATCHERS,
+  REV_CACHE,
+  REV_GEN,
   dreamSlugs,
   doneQAs,
   topicDreamGate,
