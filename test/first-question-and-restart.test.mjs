@@ -136,3 +136,19 @@ test('页面更新时，备注卡片里打了一半的字不能被刷新冲掉',
   assert.equal(at({ imgs: [{}] }), 0);
   assert.equal(at({ homeQ: '在选基础' }), 0);
 });
+
+test('页面：还在出题时自己重拉话题，不靠版本号轮询（快速模型几秒出完题，早于页面连上服务）', async () => {
+  const S = { qas: [], page: '', pends: new Map(), imgs: [] };
+  let pulls = 0;
+  const env = {
+    S, arr, str, location: { search: '' }, TOPIC: { first: { q: '第一句', images: [], fnames: {} }, probing: true },
+    UP_RE: /^\w+\.\w+$/, IMG_RE: /\.jpg$/, IMG_MAX: 10, newId: () => 'i', renderStream: () => {}, startHome: () => assert.fail('出题时不该直接开答'),
+    sleep: () => Promise.resolve(), setTimeout: () => 0,
+  };
+  env.topicChanged = async () => { pulls++; env.TOPIC = { ...env.TOPIC, probing: false, probe: [{ q: '学过吗', options: ['是', '否'] }] }; };
+  run(fnSrc('  function askFromHome() {'), 'askFromHome', env)();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(pulls, 1);
+  assert.equal(S.homeQ, '第一句');
+  assert.equal(env.TOPIC.probe.length, 1);
+});

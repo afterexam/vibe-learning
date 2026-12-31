@@ -5,9 +5,9 @@ import fsp from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { revAsync, listFilesAsync, invalidateRevCache } from '../serve.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -788,4 +788,58 @@ test('template.html poll() retries failed subscriptions (s.sig === null) on 304 
   // Poll #3: rev returns 304 again, and since s.sig now matches sigOf(s), fire(s) should not refire
   await harness.triggerPoll();
   assert.equal(docCall, 2, 'Up-to-date subscription should not refire on subsequent 304');
+});
+
+test('REV_CACHE enforces LRU cap via VIBE_LEARNING_REV_CACHE_MAX_DIRS and prunes stale REV_GEN keys', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-rev-lru-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const dirs = [];
+  for (let i = 0; i < 20; i++) {
+    dirs.push(seedTopic(tmp, `rev-lru-${String(i).padStart(2, '0')}`, { filesCount: 1, qaCount: 1 }));
+  }
+
+  const serveUrl = pathToFileURL(SERVE).href;
+  const script = `
+    import assert from 'node:assert/strict';
+    import path from 'node:path';
+    import { revAsync, invalidateRevCache, REV_CACHE, REV_GEN } from ${JSON.stringify(serveUrl)};
+
+    const dirs = ${JSON.stringify(dirs)}.map((d) => path.resolve(d));
+
+    // Fill cache to max capacity (4)
+    for (let i = 0; i < 4; i++) await revAsync(dirs[i]);
+    assert.equal(REV_CACHE.size, 4);
+
+    // Hit dirs[0] to refresh its LRU position so dirs[1] becomes oldest
+    await revAsync(dirs[0]);
+
+    // Loading dirs[4] should evict dirs[1] while keeping dirs[0] and dirs[4]
+    await revAsync(dirs[4]);
+    assert.equal(REV_CACHE.size, 4);
+    assert.equal(REV_CACHE.has(dirs[1]), false, 'Least recently used dir (dirs[1]) must be evicted');
+    assert.equal(REV_CACHE.has(dirs[0]), true, 'Recently touched dir (dirs[0]) must stay cached');
+    assert.equal(REV_CACHE.has(dirs[4]), true, 'Newly loaded dir (dirs[4]) must be cached');
+
+    // Invalidate and load all 20 dirs so REV_GEN exceeds 4 * 4 = 16 and triggers pruning
+    for (const d of dirs) {
+      await revAsync(d);
+      invalidateRevCache(d);
+    }
+    await revAsync(dirs[19]);
+    assert.ok(REV_CACHE.size <= 4, \`Expected REV_CACHE.size <= 4, got \${REV_CACHE.size}\`);
+    assert.ok(REV_GEN.size <= 16, \`Expected REV_GEN.size <= 16 after pruning, got \${REV_GEN.size}\`);
+  `;
+
+  const proc = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: REPO,
+    env: {
+      ...process.env,
+      VIBE_LEARNING_REV_CACHE_MAX_DIRS: '4',
+      VIBE_LEARNING_DREAM: 'off',
+    },
+    encoding: 'utf8',
+    timeout: 15000,
+  });
+  assert.equal(proc.status, 0, `REV_CACHE LRU child test failed:\nSTDOUT:\n${proc.stdout}\nSTDERR:\n${proc.stderr}`);
 });

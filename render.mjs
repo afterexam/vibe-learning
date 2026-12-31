@@ -201,7 +201,28 @@ function readQAs(root, slug) {
       .map((n) => readJson(path.join(root, slug, 'data', 'qa', n))).filter((q) => q && str(q.q));
   } catch { return []; /* 还没有问答 */ }
 }
-function buildTopicSummary(slug, topic, qas) {
+function extractTopicMeta(slug, topic) {
+  const raw = topic || {};
+  return {
+    title: str(raw.title) ? raw.title : slug,
+    scope: str(raw.scope) ? raw.scope : '',
+    subject: str(raw.dream?.digest?.subject) ? raw.dream.digest.subject : '',
+    createdAt: raw.createdAt || '',
+    preparing: !!raw.preparing,
+    // 课程项目：属于哪门课、第几集。首页把同一门课的几集收成一张卡片，点进去是这门课的页
+    course: raw.course && str(raw.course.name)
+      ? {
+          id: str(raw.course.id) ? raw.course.id : raw.course.name,
+          name: raw.course.name,
+          no: raw.course.no,
+          total: raw.course.total,
+          teacher: raw.course.teacher || '',
+          duration: raw.course.duration || '',
+        }
+      : null,
+  };
+}
+function buildTopicSummaryFromMeta(slug, topicMeta, qas) {
   const sorted = [...qas].sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')));
   // 复述页里说的话不算问题；什么时候用过，复述也算。课程项目里预先放好的笔记（带 lesson）不算问题
   const retold = new Set(sorted.filter((q) => q.retell && q.thread).map((q) => q.thread));
@@ -209,25 +230,51 @@ function buildTopicSummary(slug, topic, qas) {
   const last = asked[asked.length - 1];
   return {
     slug,
-    title: str(topic.title) ? topic.title : slug,
-    scope: str(topic.scope) ? topic.scope : '',
-    subject: str(topic.dream?.digest?.subject) ? topic.dream.digest.subject : '',
+    title: topicMeta.title,
+    scope: topicMeta.scope,
+    subject: topicMeta.subject,
     count: asked.length,
     last: last ? last.q : '',
-    at: sorted[sorted.length - 1]?.at || topic.createdAt || '',
-    preparing: !!topic.preparing,
-    // 课程项目：属于哪门课、第几集。首页把同一门课的几集收成一张卡片，点进去是这门课的页
-    course: topic.course && str(topic.course.name) ? { id: str(topic.course.id) ? topic.course.id : topic.course.name, name: topic.course.name, no: topic.course.no, total: topic.course.total, teacher: topic.course.teacher || '', duration: topic.course.duration || '' } : null,
+    at: sorted[sorted.length - 1]?.at || topicMeta.createdAt || '',
+    preparing: topicMeta.preparing,
+    course: topicMeta.course,
+  };
+}
+function buildTopicSummary(slug, topic, qas) {
+  return buildTopicSummaryFromMeta(slug, extractTopicMeta(slug, topic), qas);
+}
+function extractQaKeptModels(qa) {
+  const out = [];
+  arr(qa.blocks).forEach((b, i) => {
+    if (b?.t !== 'view' || b.kind !== 'draw' || !str(b.kept) || !str(b.svg)) return;
+    out.push({ qa: qa.id, thread: qa.thread || '', i, title: str(b.title) ? b.title : '', alt: str(b.alt) ? b.alt : '', svg: b.svg, at: b.kept });
+  });
+  return out.length ? out : null;
+}
+function extractQaMeta(qStat, qa) {
+  if (!qa || !str(qa.q)) {
+    return { mtimeMs: qStat.mtimeMs, size: qStat.size, valid: false };
+  }
+  return {
+    mtimeMs: qStat.mtimeMs,
+    size: qStat.size,
+    valid: true,
+    id: qa.id,
+    at: qa.at ?? '',
+    q: qa.q,
+    thread: qa.thread || '',
+    retell: Boolean(qa.retell),
+    lesson: Boolean(qa.lesson),
+    models: extractQaKeptModels(qa),
   };
 }
 function extractTopicModels(slug, topic, qas) {
   const out = [];
   const project = str(topic.title) ? topic.title : slug;
   for (const qa of qas) {
-    arr(qa.blocks).forEach((b, i) => {
-      if (b?.t !== 'view' || b.kind !== 'draw' || !str(b.kept) || !str(b.svg)) return;
-      out.push({ slug, project, qa: qa.id, thread: qa.thread || '', i, title: str(b.title) ? b.title : '', alt: str(b.alt) ? b.alt : '', svg: b.svg, at: b.kept });
-    });
+    const kept = extractQaKeptModels(qa);
+    if (!kept) continue;
+    for (const m of kept) out.push({ slug, project, ...m });
   }
   return out;
 }
@@ -299,15 +346,54 @@ export async function loadTopicAsync(root, slug, opts = {}) {
   const fileConcurrency = opts.fileConcurrency ?? 4;
   const fp = opts.fp ?? await statTopicFingerprint(root, slug, fileConcurrency);
   if (!fp) return null;
-  const topic = (await readJsonAsync(path.join(root, slug, 'topic.json'))) ?? {};
+  const prev = opts.prev;
+  const sameTopicFile = Boolean(
+    prev?.topicMeta
+    && prev?.fp?.topic
+    && prev.fp.topic.mtimeMs === fp.topic.mtimeMs
+    && prev.fp.topic.size === fp.topic.size
+  );
+  const topicMeta = sameTopicFile
+    ? prev.topicMeta
+    : extractTopicMeta(slug, (await readJsonAsync(path.join(root, slug, 'topic.json'))) ?? {});
   const qaDir = path.join(root, slug, 'data', 'qa');
-  const qas = (await mapLimit(fp.qas, fileConcurrency, (q) => readJsonAsync(path.join(qaDir, q.name))))
-    .filter((q) => q && str(q.q));
+  const prevQaMeta = prev?.qaMeta instanceof Map ? prev.qaMeta : null;
+  const toRead = [];
+  const reused = new Map();
+  for (const qStat of fp.qas) {
+    const cachedMeta = prevQaMeta?.get(qStat.name);
+    if (cachedMeta && cachedMeta.mtimeMs === qStat.mtimeMs && cachedMeta.size === qStat.size) {
+      reused.set(qStat.name, cachedMeta);
+    } else {
+      toRead.push(qStat);
+    }
+  }
+  const freshEntries = await mapLimit(toRead, fileConcurrency, async (qStat) => {
+    const qa = await readJsonAsync(path.join(qaDir, qStat.name));
+    return [qStat.name, extractQaMeta(qStat, qa)];
+  });
+  const fresh = new Map(freshEntries);
+  const qaMeta = new Map();
+  const validQas = [];
+  const models = [];
+  const project = topicMeta.title;
+  for (const qStat of fp.qas) {
+    const meta = reused.get(qStat.name) ?? fresh.get(qStat.name);
+    if (!meta) continue;
+    qaMeta.set(qStat.name, meta);
+    if (!meta.valid) continue;
+    validQas.push(meta);
+    if (meta.models) {
+      for (const m of meta.models) models.push({ slug, project, ...m });
+    }
+  }
   return {
     slug,
-    topic: buildTopicSummary(slug, topic, qas),
-    models: extractTopicModels(slug, topic, qas),
+    topic: buildTopicSummaryFromMeta(slug, topicMeta, validQas),
+    models,
     fp,
+    topicMeta,
+    qaMeta,
   };
 }
 export async function loadWorkspaceAsync(root, opts = {}) {
