@@ -426,6 +426,8 @@ const origBr = zlib.brotliCompress;
 const origGz = zlib.gzip;
 const origBrSync = zlib.brotliCompressSync;
 const origGzSync = zlib.gzipSync;
+const origCreateBr = zlib.createBrotliCompress;
+const origCreateGz = zlib.createGzip;
 
 zlib.brotliCompress = function wrappedBr(buf, opts, cb) {
   record('br');
@@ -444,6 +446,48 @@ zlib.gzip = function wrappedGz(buf, opts, cb) {
   if (delayMs > 0) setTimeout(run, delayMs);
   else run();
 };
+Object.defineProperty(zlib, 'createBrotliCompress', {
+  configurable: true,
+  enumerable: true,
+  writable: true,
+  value: function wrappedCreateBr(opts) {
+    record('br');
+    const stream = origCreateBr.call(this, opts);
+    if (shouldFailOnce()) {
+      const origEnd = stream.end.bind(stream);
+      stream.end = (...args) => {
+        process.nextTick(() => stream.destroy(new Error('injected brotli error')));
+        return origEnd(...args);
+      };
+      return stream;
+    }
+    if (delayMs > 0) {
+      const origEnd = stream.end.bind(stream);
+      stream.end = (...args) => {
+        setTimeout(() => { if (!stream.destroyed) origEnd(...args); }, delayMs);
+        return stream;
+      };
+    }
+    return stream;
+  },
+});
+Object.defineProperty(zlib, 'createGzip', {
+  configurable: true,
+  enumerable: true,
+  writable: true,
+  value: function wrappedCreateGz(opts) {
+    record('gzip');
+    const stream = origCreateGz.call(this, opts);
+    if (delayMs > 0) {
+      const origEnd = stream.end.bind(stream);
+      stream.end = (...args) => {
+        setTimeout(() => { if (!stream.destroyed) origEnd(...args); }, delayMs);
+        return stream;
+      };
+    }
+    return stream;
+  },
+});
 zlib.brotliCompressSync = function wrappedBrSync(...args) {
   record('brSync');
   return origBrSync.apply(this, args);

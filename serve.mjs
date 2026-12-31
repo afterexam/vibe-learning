@@ -18,7 +18,7 @@ import crypto from 'node:crypto';
 import { pipeline } from 'node:stream';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { HERE, SLUG, embed, renderTopicAsync, codeRevAsync, listTopicSlugsAsync, statTopicLightFingerprint, sameLightFingerprint, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
+import { HERE, SLUG, embed, compileShellSegments, renderTopicAsync, codeRevAsync, listTopicSlugsAsync, statTopicLightFingerprint, sameLightFingerprint, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
 import { SVG_POLICY, createGateMap, fixEscapes, hasNonFenceResidual, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, appendMathErrorTelemetry, summarizeTelemetry, isAskBack } from './visual-validator.mjs';
 import { HOST, UPLOAD_NAME, createAccess, randomToken, validAppToken, COMPRESS_MIN_BYTES, pickEncoding, compressBufferAsync, variantEtag, sendCompressed } from './access.mjs';
 import { appRule, createPermissions, grantTools, isPathInsideDir, topicFile } from './permissions.mjs';
@@ -163,7 +163,9 @@ async function versionTopicShellAsync(baseShell) {
       p2: baseShell.p2 !== null ? applyVendorVersions(baseShell.p2, verMap) : null,
       p3: baseShell.p3 !== null ? applyVendorVersions(baseShell.p3, verMap) : null,
       raw: baseShell.raw !== null ? applyVendorVersions(baseShell.raw, verMap) : null,
+      segs: null,
     };
+    compileShellSegments(shell);
     topicVendorShellCache = { baseShell, rels: topicVendorShellCache.rels, vendorKey: key, shell };
     return shell;
   }
@@ -179,7 +181,9 @@ async function versionTopicShellAsync(baseShell) {
     p2: baseShell.p2 !== null ? applyVendorVersions(baseShell.p2, verMap) : null,
     p3: baseShell.p3 !== null ? applyVendorVersions(baseShell.p3, verMap) : null,
     raw: baseShell.raw !== null ? applyVendorVersions(baseShell.raw, verMap) : null,
+    segs: null,
   };
+  compileShellSegments(shell);
   topicVendorShellCache = { baseShell, rels, vendorKey: key, shell };
   return shell;
 }
@@ -363,7 +367,7 @@ async function handle(req, res) {
         readJsonAsync(path.join(dir, 'last.json')),
       ]);
       return o && at && typeof at.t === 'string' ? Object.assign({}, o, { lastPage: at.t }) : o;
-    }, initDataPromise, versionTopicShellAsync));
+    }, initDataPromise, versionTopicShellAsync, { segments: true }));
   }
   // 课程项目：截图在项目的 media/ 里；视频是 topic.json 里 course.video 写的那一个文件，字幕走同目录或显式配置的 .vtt
   if (req.method === 'GET' && parts[1] === 'media' && parts.length === 3) return sendMedia(req, res, dir, parts[2]);
@@ -2652,10 +2656,64 @@ const INLINE_HYDRATE_MAX_BYTES = (() => {
   const n = Number(raw);
   return Number.isFinite(n) && n >= 0 ? n : 2 * 1024 * 1024;
 })();
+const INLINE_CACHE_MAX_BYTES = (() => {
+  const raw = process.env.VIBE_LEARNING_INLINE_CACHE_MAX_BYTES;
+  if (raw == null || raw === '') return 16 * 1024 * 1024;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 16 * 1024 * 1024;
+})();
 const COL_CACHE = new Map(); // resolved colDir -> snapshot object
 const COL_INFLIGHT = new Map(); // resolved colDir -> Promise<snapshot>
 const COL_GEN = new Map(); // resolved colDir -> number
 const COL_WATCHERS = new Map(); // resolved colDir -> FSWatcher
+const INLINE_CACHE_LRU = new Map(); // snapshot -> cached UTF-8 Buffer byteLength
+let inlineCacheTotalBytes = 0;
+
+function clearSnapInlineCache(snap) {
+  if (!snap) return;
+  const prevBytes = INLINE_CACHE_LRU.get(snap);
+  if (prevBytes !== undefined) {
+    INLINE_CACHE_LRU.delete(snap);
+    inlineCacheTotalBytes -= prevBytes;
+  }
+  snap.inlineCache = undefined;
+}
+
+function touchSnapInlineCache(snap) {
+  if (!snap) return;
+  const bytes = INLINE_CACHE_LRU.get(snap);
+  if (bytes === undefined) return;
+  INLINE_CACHE_LRU.delete(snap);
+  INLINE_CACHE_LRU.set(snap, bytes);
+}
+
+function storeSnapInlineCache(snap, entry) {
+  clearSnapInlineCache(snap);
+  if (!entry) {
+    if (snap.cached) snap.inlineCache = null;
+    return null;
+  }
+  if (snap.cached && INLINE_CACHE_MAX_BYTES > 0 && entry.bytes <= INLINE_CACHE_MAX_BYTES) {
+    snap.inlineCache = entry;
+    INLINE_CACHE_LRU.set(snap, entry.bytes);
+    inlineCacheTotalBytes += entry.bytes;
+    while (inlineCacheTotalBytes > INLINE_CACHE_MAX_BYTES && INLINE_CACHE_LRU.size > 0) {
+      const [oldestSnap, oldestBytes] = INLINE_CACHE_LRU.entries().next().value;
+      INLINE_CACHE_LRU.delete(oldestSnap);
+      inlineCacheTotalBytes -= oldestBytes;
+      oldestSnap.inlineCache = undefined;
+    }
+  }
+  return entry;
+}
+
+function getInlineCacheStats() {
+  return {
+    entries: INLINE_CACHE_LRU.size,
+    totalBytes: inlineCacheTotalBytes,
+    maxBytes: INLINE_CACHE_MAX_BYTES,
+  };
+}
 
 function closeColWatcher(key) {
   const w = COL_WATCHERS.get(key);
@@ -2682,7 +2740,7 @@ function attachColWatcher(key) {
       if (snap) {
         snap.dirty = true;
         snap.serialized.clear();
-        snap.inlineCache = undefined;
+        clearSnapInlineCache(snap);
       }
     });
     w.on('close', () => {
@@ -2707,12 +2765,14 @@ function invalidateColCache(colDir, fileName, { keepEntries = false } = {}) {
     snap.entries?.delete(fileName);
     snap.dirty = true;
     snap.serialized.clear();
-    snap.inlineCache = undefined;
+    clearSnapInlineCache(snap);
   } else if (keepEntries) {
     snap.dirty = true;
     snap.serialized.clear();
-    snap.inlineCache = undefined;
+    clearSnapInlineCache(snap);
   } else {
+    snap.cached = false;
+    clearSnapInlineCache(snap);
     COL_CACHE.delete(key);
     closeColWatcher(key);
   }
@@ -2808,6 +2868,7 @@ async function loadColSnapshot(colDir) {
   if (await isColSnapshotFreshAsync(key, cached, wantGen)) {
     COL_CACHE.delete(key);
     COL_CACHE.set(key, cached);
+    touchSnapInlineCache(cached);
     return cached;
   }
   const startScan = () => {
@@ -2823,16 +2884,28 @@ async function loadColSnapshot(colDir) {
           gen: startGen,
           scannedAt: Date.now(),
           dirty: false,
+          cached: false,
           serialized: new Map(),
           inlineCache: undefined,
         };
         if ((COL_GEN.get(key) || 0) === startGen) {
+          const prevSnap = COL_CACHE.get(key);
+          if (prevSnap) {
+            prevSnap.cached = false;
+            clearSnapInlineCache(prevSnap);
+          }
           if (exists) {
+            snap.cached = true;
             COL_CACHE.delete(key);
             COL_CACHE.set(key, snap);
             attachColWatcher(key);
             while (COL_CACHE.size > COL_CACHE_MAX_DIRS) {
               const oldestKey = COL_CACHE.keys().next().value;
+              const oldestSnap = COL_CACHE.get(oldestKey);
+              if (oldestSnap) {
+                oldestSnap.cached = false;
+                clearSnapInlineCache(oldestSnap);
+              }
               COL_CACHE.delete(oldestKey);
               closeColWatcher(oldestKey);
             }
@@ -2881,7 +2954,10 @@ async function sendCol(req, res, data, col, orderBy) {
 
 function getInlineHydrateData(snap) {
   if (!snap) return null;
-  if (snap.inlineCache !== undefined) return snap.inlineCache;
+  if (snap.inlineCache !== undefined) {
+    touchSnapInlineCache(snap);
+    return snap.inlineCache;
+  }
   const qa = [];
   const revs = {};
   for (const entry of snap.entries.values()) {
@@ -2892,10 +2968,11 @@ function getInlineHydrateData(snap) {
   }
   qa.sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')));
   const payload = { qa, revs };
-  const bytes = Buffer.byteLength(embed(payload), 'utf8');
-  const result = bytes <= INLINE_HYDRATE_MAX_BYTES ? payload : null;
-  snap.inlineCache = result;
-  return result;
+  const jsonStr = embed(payload);
+  const bytes = Buffer.byteLength(jsonStr, 'utf8');
+  if (bytes > INLINE_HYDRATE_MAX_BYTES) return storeSnapInlineCache(snap, null);
+  const buf = Buffer.from(jsonStr, 'utf8');
+  return storeSnapInlineCache(snap, { buf, bytes: buf.length });
 }
 
 async function listColAsync(data, col, orderBy) {
@@ -4843,6 +4920,9 @@ export {
   listFilesAsync,
   invalidateRevCache,
   listColAsync,
+  loadColSnapshot,
+  getInlineHydrateData,
+  getInlineCacheStats,
   invalidateColCache,
   dreamSlugs,
   doneQAs,

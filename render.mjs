@@ -30,6 +30,9 @@ async function mapLimit(items, limit, fn) {
 // 嵌进 <script> 里的 JSON：转义 <，避免内容里的 </script> 提前结束脚本
 export const embed = (v) => JSON.stringify(v).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 export const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+export const SCRIPT_SLOT = Symbol.for('vibe-learning.script-nonce-slot');
+export const HTML_SEGMENTS = Symbol.for('vibe-learning.html-segments');
+const NULL_BUF = Buffer.from('null', 'utf8');
 
 const TEMPLATE_PATH = path.join(HERE, 'template.html');
 const SPEC_PATH = path.join(HERE, 'answer-spec.md');
@@ -42,6 +45,34 @@ function sameStaticVersion(entry, tplSt, specSt) {
     entry.tplSize === tplSt.size &&
     entry.specMtimeMs === specSt.mtimeMs &&
     entry.specSize === specSt.size;
+}
+
+function splitScriptSlots(str, atLineStart) {
+  const parts = [];
+  const re = /^<script>$/gm;
+  let last = 0;
+  let m;
+  while ((m = re.exec(str)) !== null) {
+    if (m.index === 0 && !atLineStart) continue;
+    if (m.index > last) parts.push(Buffer.from(str.slice(last, m.index), 'utf8'));
+    parts.push(SCRIPT_SLOT);
+    last = m.index + m[0].length;
+  }
+  if (last < str.length) parts.push(Buffer.from(str.slice(last), 'utf8'));
+  return parts;
+}
+
+export function compileShellSegments(shell) {
+  if (!shell || shell.p0 === null) return null;
+  if (shell.segs) return shell.segs;
+  const segs = {
+    p0: splitScriptSlots(shell.p0, true),
+    p1: splitScriptSlots(shell.p1, false),
+    p2: splitScriptSlots(shell.p2, false),
+    p3: shell.p3 !== null ? splitScriptSlots(shell.p3, false) : null,
+  };
+  shell.segs = segs;
+  return segs;
 }
 
 function buildStaticShell(template, spec) {
@@ -61,6 +92,7 @@ function buildStaticShell(template, spec) {
         p2: withStatic.slice(topicIdx + '__TOPIC_JSON__'.length, initIdx),
         p3: withStatic.slice(initIdx + '__INIT_DATA_JSON__'.length),
         raw: null,
+        segs: null,
       };
     }
     return {
@@ -69,15 +101,22 @@ function buildStaticShell(template, spec) {
       p2: withStatic.slice(topicIdx + '__TOPIC_JSON__'.length),
       p3: null,
       raw: null,
+      segs: null,
     };
   }
-  return { p0: null, p1: null, p2: null, p3: null, raw: withStatic };
+  return { p0: null, p1: null, p2: null, p3: null, raw: withStatic, segs: null };
 }
 
 function fillStaticShell(shell, topic, initData = null) {
   const title = escapeHtml(topic.title || 'Vibe Learning');
   const topicJson = embed(topic);
-  const initJson = initData != null ? embed(initData) : 'null';
+  const initJson = Buffer.isBuffer(initData?.buf)
+    ? initData.buf.toString('utf8')
+    : Buffer.isBuffer(initData)
+      ? initData.toString('utf8')
+      : initData != null
+        ? embed(initData)
+        : 'null';
   if (shell.p0 !== null) {
     if (shell.p3 !== null) {
       return shell.p0 + title + shell.p1 + topicJson + shell.p2 + initJson + shell.p3;
@@ -88,6 +127,25 @@ function fillStaticShell(shell, topic, initData = null) {
     .replace('__TITLE__', () => title)
     .replace('__TOPIC_JSON__', () => topicJson)
     .replace('__INIT_DATA_JSON__', () => initJson);
+}
+
+function fillStaticShellSegments(shell, topic, initData = null) {
+  const segs = compileShellSegments(shell);
+  if (!segs) return fillStaticShell(shell, topic, initData);
+  const titleBuf = Buffer.from(escapeHtml(topic.title || 'Vibe Learning'), 'utf8');
+  const topicBuf = Buffer.from(embed(topic), 'utf8');
+  const parts = [...segs.p0, titleBuf, ...segs.p1, topicBuf, ...segs.p2];
+  if (segs.p3 !== null) {
+    const initBuf = Buffer.isBuffer(initData?.buf)
+      ? initData.buf
+      : Buffer.isBuffer(initData)
+        ? initData
+        : initData != null
+          ? Buffer.from(embed(initData), 'utf8')
+          : NULL_BUF;
+    parts.push(initBuf, ...segs.p3);
+  }
+  return { [HTML_SEGMENTS]: true, parts };
 }
 
 function getStaticShellSync() {
@@ -156,7 +214,7 @@ export function renderTopic(dir, serve = (t) => t, initData = null) {
   return fillStaticShell(getStaticShellSync(), topic, initData);
 }
 
-export async function renderTopicAsync(dir, serve = (t) => t, initData = null, transformShell = null) {
+export async function renderTopicAsync(dir, serve = (t) => t, initData = null, transformShell = null, options = null) {
   const [rawTopic, baseShell, resolvedInit] = await Promise.all([
     readJsonAsync(path.join(dir, 'topic.json')),
     getStaticShellAsync(),
@@ -167,7 +225,9 @@ export async function renderTopicAsync(dir, serve = (t) => t, initData = null, t
     typeof transformShell === 'function' ? transformShell(baseShell) : baseShell,
   ]);
   if (!topic) return null;
-  return fillStaticShell(shell, topic, resolvedInit);
+  return options?.segments
+    ? fillStaticShellSegments(shell, topic, resolvedInit)
+    : fillStaticShell(shell, topic, resolvedInit);
 }
 
 // 页面代码最后改动的时间：模板、回答格式或 SVG 白名单契约改了，开着的页面就刷新

@@ -63,6 +63,10 @@ function buildPageCsp(nonce, frameAncestors) {
 export const COMPRESS_MIN_BYTES = 1024;
 const BROTLI_OPTS = { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } };
 const GZIP_OPTS = { level: 6 };
+const DYNAMIC_BROTLI_QUALITY = 1;
+const DYNAMIC_GZIP_OPTS = { level: 4 };
+const SCRIPT_SLOT = Symbol.for('vibe-learning.script-nonce-slot');
+const HTML_SEGMENTS = Symbol.for('vibe-learning.html-segments');
 const brotliCompressAsync = promisify(zlib.brotliCompress);
 const gzipAsync = promisify(zlib.gzip);
 
@@ -116,6 +120,103 @@ export async function compressBufferAsync(buf, enc) {
 export function variantEtag(baseEtag, enc) {
   if (!enc || !baseEtag) return baseEtag;
   return baseEtag.endsWith('"') ? baseEtag.slice(0, -1) + '-' + enc + '"' : baseEtag + '-' + enc;
+}
+
+function writeBuffers(res, bufs) {
+  let lastIdx = -1;
+  for (let i = bufs.length - 1; i >= 0; i--) {
+    if (bufs[i].length) { lastIdx = i; break; }
+  }
+  if (lastIdx === -1) {
+    res.end();
+    return;
+  }
+  const canCork = typeof res.cork === 'function' && typeof res.uncork === 'function';
+  if (canCork) res.cork();
+  for (let i = 0; i < lastIdx; i++) {
+    if (bufs[i].length) res.write(bufs[i]);
+  }
+  res.end(bufs[lastIdx]);
+  if (canCork) res.uncork();
+}
+
+function compressSegmentsAsync(bufs, enc, totalBytes, res) {
+  return new Promise((resolve, reject) => {
+    const stream = enc === 'br'
+      ? zlib.createBrotliCompress({
+        params: {
+          [zlib.constants.BROTLI_PARAM_QUALITY]: DYNAMIC_BROTLI_QUALITY,
+          [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+          [zlib.constants.BROTLI_PARAM_SIZE_HINT]: totalBytes,
+        },
+      })
+      : zlib.createGzip(DYNAMIC_GZIP_OPTS);
+    const outChunks = [];
+    let outLen = 0;
+    let settled = false;
+    const cleanup = () => {
+      if (typeof res?.off === 'function') res.off('close', onClose);
+    };
+    const onClose = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      stream.destroy();
+      resolve(null);
+    };
+    if (typeof res?.once === 'function') res.once('close', onClose);
+    stream.on('data', (chunk) => {
+      if (settled) return;
+      outChunks.push(chunk);
+      outLen += chunk.length;
+    });
+    stream.on('end', () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ chunks: outChunks, length: outLen });
+    });
+    stream.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    });
+    for (let i = 0; i < bufs.length; i++) {
+      if (settled) return;
+      if (bufs[i].length) stream.write(bufs[i]);
+    }
+    if (!settled) stream.end();
+  });
+}
+
+export function sendCompressedSegments(res, code, headers, bufs, totalBytes) {
+  const enc = totalBytes >= COMPRESS_MIN_BYTES ? pickEncoding(res.req?.headers?.['accept-encoding']) : '';
+  const isHead = res.req?.method === 'HEAD';
+  if (isHead || !enc) {
+    if (res.destroyed || res.writableEnded || res.headersSent) return;
+    const h = { ...headers, Vary: 'Accept-Encoding' };
+    if (enc) h['Content-Encoding'] = enc;
+    if (!isHead) h['Content-Length'] = totalBytes;
+    res.writeHead(code, h);
+    if (isHead) res.end();
+    else writeBuffers(res, bufs);
+    return;
+  }
+  return compressSegmentsAsync(bufs, enc, totalBytes, res).then(
+    (out) => {
+      if (!out || res.destroyed || res.writableEnded || res.headersSent) return;
+      const h = { ...headers, Vary: 'Accept-Encoding', 'Content-Encoding': enc, 'Content-Length': out.length };
+      res.writeHead(code, h);
+      writeBuffers(res, out.chunks);
+    },
+    () => {
+      if (res.destroyed || res.writableEnded || res.headersSent) return;
+      const h = { ...headers, Vary: 'Accept-Encoding', 'Content-Length': totalBytes };
+      res.writeHead(code, h);
+      writeBuffers(res, bufs);
+    },
+  );
 }
 
 export function sendCompressed(res, code, headers, rawBuf) {
@@ -859,8 +960,21 @@ export function createAccess({ root, port, here, json, agentKind }) {
   function html(res, body) {
     const nonce = crypto.randomBytes(16).toString('base64');
     const { frameAncestors, xFrameOptions } = framePolicy();
+    const headers = htmlHeaders({ csp: buildPageCsp(nonce, frameAncestors), xFrameOptions });
+    if (body && typeof body === 'object' && body[HTML_SEGMENTS] === true && Array.isArray(body.parts)) {
+      const scriptTagBuf = Buffer.from(`<script nonce="${nonce}">`, 'utf8');
+      const bufs = new Array(body.parts.length);
+      let totalBytes = 0;
+      for (let i = 0; i < body.parts.length; i++) {
+        const part = body.parts[i];
+        const b = part === SCRIPT_SLOT ? scriptTagBuf : part;
+        bufs[i] = b;
+        totalBytes += b.length;
+      }
+      return sendCompressedSegments(res, 200, headers, bufs, totalBytes);
+    }
     const content = String(body ?? '').replace(/^<script>$/gm, `<script nonce="${nonce}">`);
-    return sendCompressed(res, 200, htmlHeaders({ csp: buildPageCsp(nonce, frameAncestors), xFrameOptions }), Buffer.from(content, 'utf8'));
+    return sendCompressed(res, 200, headers, Buffer.from(content, 'utf8'));
   }
 
   // 返回 'app'（插件，凭口令）、'mcp'（Claude 这些连上的应用，凭只读通行证）、'page'（页面和接口）；没让进的已经回过了，返回 null
