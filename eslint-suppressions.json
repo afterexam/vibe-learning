@@ -22,6 +22,11 @@
       "count": 1
     }
   },
+  "test/home-models-pagination.test.mjs": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
   "test/incremental-dom-cache.test.mjs": {
     "max-lines-per-function": {
       "count": 1
