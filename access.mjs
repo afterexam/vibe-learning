@@ -424,6 +424,7 @@ const DCR_GLOBAL_LIMIT = 200;
 const DCR_MAP_MAX = 5000;
 function createRegistered(file, inUse) {
   const read = () => { try { const { clients } = JSON.parse(fs.readFileSync(file, 'utf8')); return Array.isArray(clients) ? clients : []; } catch { return []; } };
+  const isPending = (c) => typeof c.exp === 'number' && !inUse(c.id);
   const expiredPending = (c, now) => typeof c.exp === 'number' && c.exp <= now && !inUse(c.id);
   const oldestIndex = (clients, pred) => {
     let best = -1;
@@ -451,14 +452,14 @@ function createRegistered(file, inUse) {
       { id, redirects, ...(secret ? { secret: sha256(secret) } : {}), at: now, exp: now + DCR_PENDING_MS, ...(ipHash ? { ip: ipHash } : {}) },
     ];
     // 先按来源 IP 隔离未换通行证的待授权记录：超出单 IP 上限时只淘汰同 IP 最早的待授权记录
-    const sameIpPending = (c) => !inUse(c.id) && (c.ip || '') === ipHash;
+    const sameIpPending = (c) => (c.ip || '') === ipHash && isPending(c);
     while (clients.filter(sameIpPending).length > DCR_PENDING_MAX_PER_IP) {
       const i = oldestIndex(clients, sameIpPending);
       if (i < 0) break;
       clients.splice(i, 1);
     }
-    // 全部待授权记录整体超出全局上限时，再按创建时间淘汰最早的未授权记录；已换通行证的始终保留
-    const anyPending = (c) => !inUse(c.id);
+    // 全部待授权记录整体超出全局上限时，再按创建时间淘汰最早的未授权记录；已换通行证或已保留的始终保留
+    const anyPending = (c) => isPending(c);
     while (clients.filter(anyPending).length > DCR_MAX) {
       const i = oldestIndex(clients, anyPending);
       if (i < 0) break;
