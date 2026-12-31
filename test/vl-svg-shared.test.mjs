@@ -388,7 +388,7 @@ test('headless Chrome verifies all 5 SVG scenarios on home.html and parity with 
   // 3. Text collision & viewBox expansion + overflow: hidden + no horizontal scrollbar
   assert.equal(homeRes.layout.overflow, 'hidden', 'home.html .dw > svg computed overflow must be hidden');
   assert.equal(homeRes.layout.maxHeight, '420px', 'home.html .dw > svg must keep relaxed max-height: 420px');
-  assert.equal(homeRes.layout.minWidthInline, '', 'home.html card SVG must not enable enforceSvgMinWidth');
+  assert.match(homeRes.layout.minWidthInline, /^\d+px$/, 'home.html card SVG computes --vl-svg-min-w for narrow-screen readability');
   assert.ok(homeRes.layout.dwScrollW <= homeRes.layout.dwClientW + 1, `home.html card .dw must not have horizontal overflow (${homeRes.layout.dwScrollW} vs ${homeRes.layout.dwClientW})`);
   assert.match(homeRes.layout.overlapTransform, /translate\(0,/, 'Overlapping label should be nudged vertically');
   assert.ok(homeRes.layout.verticalOverlap <= 1, `Overlapping labels should no longer overlap vertically (got ${homeRes.layout.verticalOverlap})`);

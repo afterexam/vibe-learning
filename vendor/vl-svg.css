@@ -203,3 +203,305 @@
     animation: none !important;
   }
 }
+
+/* ---------- 共享 SVG 横向溢出提示、看大图入口与全屏缩放灯箱（vendor/vl-svg-viewer.js） ---------- */
+
+.vl-dw-wrap {
+  position: relative;
+  min-width: 0;
+}
+
+.dw {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+/* 横向可滚动时在对应边缘叠加柔和渐变遮罩，同时适配浅/深色主题 */
+.dw.vl-dw-overflow.vl-dw-can-right:not(.vl-dw-can-left) {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+.dw.vl-dw-overflow.vl-dw-can-left:not(.vl-dw-can-right) {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 28px);
+  mask-image: linear-gradient(to right, transparent, #000 28px);
+}
+.dw.vl-dw-overflow.vl-dw-can-left.vl-dw-can-right {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+
+.vl-dw-hint {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--ink-3);
+  user-select: none;
+  pointer-events: none;
+}
+.vl-dw-hint[hidden] {
+  display: none;
+}
+
+/* 轻量「看大图」触发按钮：桌面端低干扰，移动端易发现、易点中 */
+.vl-svg-zoom-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border: 1px solid var(--rule-ui);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sheet) 92%, transparent);
+  color: var(--ink-2);
+  font: 500 12px/1.3 var(--f-body);
+  cursor: pointer;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .08);
+  transition: color .14s, border-color .14s, background-color .14s, opacity .14s, transform .14s;
+}
+.vl-svg-zoom-ico {
+  flex: none;
+  font-size: 13px;
+  line-height: 1;
+}
+.vl-svg-zoom-btn:hover {
+  color: var(--accent);
+  border-color: var(--border-interactive-hover);
+  background: var(--sheet);
+}
+.vl-svg-zoom-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 避让无标题图上的局部暂停动画按钮（.vl-fig-motion-btn） */
+.view-fig.vl-fig-no-title.vl-fig-motion-host .vl-dw-wrap > .vl-svg-zoom-btn {
+  right: 40px;
+}
+
+/* 首页思维模型卡片：按钮作为 .model 的兄弟元素挂在 .mw 右上角 */
+.mw.vl-svg-zoom-host > .vl-svg-zoom-btn {
+  top: 10px;
+  right: 10px;
+}
+.mw.vl-svg-zoom-host.vl-fig-motion-host > .vl-svg-zoom-btn {
+  right: 44px;
+}
+.mw.vl-svg-zoom-host:hover > .vl-svg-zoom-btn {
+  transform: translateY(-1px);
+}
+
+/* 折叠中的侧栏备注预览卡片不显示图区浮层按钮与提示，点开后正常显示 */
+.card:not(.on) .vl-svg-zoom-btn,
+.card:not(.on) .vl-dw-hint {
+  display: none;
+}
+
+@media (hover: none), (pointer: coarse), (max-width: 720px) {
+  .vl-svg-zoom-btn {
+    min-height: 32px;
+    padding: 5px 10px;
+    font-size: 12.5px;
+  }
+}
+
+/* ---------- 全屏 SVG 缩放查看器 Modal ---------- */
+html.vl-svg-modal-open {
+  overflow: hidden;
+}
+
+.vl-svg-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  background: color-mix(in srgb, var(--paper) 96%, var(--ink) 4%);
+  color: var(--ink);
+  font-family: var(--f-body);
+}
+.vl-svg-modal[hidden] {
+  display: none;
+}
+
+.vl-svg-dialog {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.vl-svg-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: max(10px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) 10px max(14px, env(safe-area-inset-left, 0px));
+  border-bottom: 1px solid var(--rule);
+  background: var(--sheet);
+}
+
+.vl-svg-title {
+  flex: 1 1 140px;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vl-svg-ctrls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.vl-svg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 36px;
+  padding: 6px 11px;
+  border: 1px solid var(--rule-ui);
+  border-radius: 8px;
+  background: var(--sheet);
+  color: var(--ink);
+  font: 500 13.5px/1.2 var(--f-body);
+  cursor: pointer;
+  transition: color .12s, border-color .12s, background-color .12s;
+}
+.vl-svg-btn:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--border-interactive-hover);
+}
+.vl-svg-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.vl-svg-btn:disabled {
+  opacity: .42;
+  cursor: default;
+}
+.vl-svg-pct {
+  min-width: 56px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+.vl-svg-close {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.vl-svg-close:hover:not(:disabled) {
+  color: var(--accent-ink);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 88%, var(--ink));
+}
+
+.vl-svg-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 16px;
+  padding-bottom: max(16px, env(safe-area-inset-bottom, 0px));
+  background: var(--paper);
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+.vl-svg-stage.is-dragging {
+  cursor: grabbing;
+}
+.vl-svg-stage:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -4px;
+}
+
+.vl-svg-stage-canvas {
+  transform-origin: center center;
+  will-change: transform;
+  padding: 14px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r, 10px);
+  background: var(--sheet);
+  box-shadow: var(--shadow);
+}
+
+/* 保留 SVG 主题继承与 KaTeX foreignObject 公式排版规则 */
+.vl-svg-stage-canvas > svg {
+  display: block;
+  overflow: visible;
+  color: var(--ink);
+  fill: var(--ink);
+  font-family: var(--f-body);
+  font-size: 14px;
+}
+.vl-svg-stage-canvas > svg foreignObject.vlm-fo {
+  overflow: visible;
+  pointer-events: none;
+}
+.vl-svg-stage-canvas > svg .vlm-box {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  overflow: visible;
+}
+.vl-svg-stage-canvas > svg .vlm .katex {
+  font-size: 1.08em;
+}
+.vl-svg-stage-canvas > svg .vlm {
+  flex: 0 0 auto;
+  pointer-events: auto;
+  line-height: normal;
+  display: inline-block;
+  vertical-align: baseline;
+}
+
+@media (max-width: 640px) {
+  .vl-svg-bar {
+    padding: max(8px, env(safe-area-inset-top, 0px)) 10px 8px;
+    gap: 6px 8px;
+  }
+  .vl-svg-title {
+    flex: 1 0 100%;
+    font-size: 14px;
+  }
+  .vl-svg-ctrls {
+    width: 100%;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .vl-svg-btn {
+    min-width: 44px;
+    min-height: 40px;
+    padding: 6px 8px;
+    font-size: 13px;
+  }
+  .vl-svg-stage {
+    padding: 10px;
+  }
+  .vl-svg-stage-canvas {
+    padding: 8px;
+  }
+}
