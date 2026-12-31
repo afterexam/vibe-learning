@@ -19,7 +19,7 @@ import { pipeline } from 'node:stream';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopicAsync, codeRevAsync, listTopicSlugsAsync, statTopicLightFingerprint, sameLightFingerprint, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
-import { SVG_POLICY, createGateMap, fixEscapes, hasNonFenceResidual, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, appendMathErrorTelemetry, summarizeTelemetry, isAskBack } from './visual-validator.mjs';
+import { SVG_POLICY, createGateMap, fixEscapes, hasNonFenceResidual, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, appendMathErrorTelemetry, summarizeTelemetry, telemetryFilePath, isAskBack } from './visual-validator.mjs';
 import { HOST, UPLOAD_NAME, createAccess, randomToken, validAppToken, COMPRESS_MIN_BYTES, pickEncoding, compressBufferAsync, variantEtag, sendCompressed } from './access.mjs';
 import { appRule, createPermissions, grantTools, isPathInsideDir, topicFile } from './permissions.mjs';
 import { repairAnswer } from './answer-repair.mjs';
@@ -2647,13 +2647,34 @@ async function profileView() {
   return (await getProfileSnapshot()).data;
 }
 // 给 Claude、Antigravity、Gemini 读的口子：通行证 access.mjs 已经验过，这里递进去的都是只读的
+const withBlocks = (data) => (data && !Array.isArray(data.blocks) && typeof data.raw === 'string' ? { ...data, blocks: rawBlocks(data.raw) } : data);
+// 一个回答的检查记录（写在 data/telemetry/ 里）：只看文件最后 1 MB，同一个回答有几条时取最后一条
+const TELEMETRY_TAIL = 1 << 20;
+async function answerRecord(slug, id) {
+  let fh;
+  try {
+    fh = await fsp.open(telemetryFilePath(path.join(ROOT, slug)), 'r');
+    const { size } = await fh.stat();
+    const buf = Buffer.alloc(Math.min(size, TELEMETRY_TAIL));
+    await fh.read(buf, 0, buf.length, size - buf.length);
+    for (const line of buf.toString('utf8').split('\n').reverse()) {
+      if (!line.includes(id)) continue;
+      try { const r = JSON.parse(line); if (r?.qaId === id) return r; } catch { /* 开头那行可能只有半截 */ }
+    }
+  } catch { /* 没有记录 */ } finally { await fh?.close(); }
+  return null;
+}
 const mcpRead = createMcpRead({
   root: ROOT,
   version: JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')).version,
   profile: profileView,
   topics: async () => (await getHomeSnapshot()).topics,
   dream: async (slug) => (await readTopicMetaAsync(path.join(ROOT, slug)))?.topicMeta?.dream,
-  qas: async (slug) => (await listColAsync(path.join(ROOT, slug, 'data'), 'qa', 'at')).map(({ data }) => (data && !Array.isArray(data.blocks) && typeof data.raw === 'string' ? { ...data, blocks: rawBlocks(data.raw) } : data)),
+  qas: async (slug) => (await listColAsync(path.join(ROOT, slug, 'data'), 'qa', 'at')).map(({ data }) => withBlocks(data)),
+  qa: async (slug, id) => (ID.test(id) ? withBlocks(await readJsonAsync(path.join(ROOT, slug, 'data', 'qa', id + '.json'))) : null),
+  made: async (slug, id) => ({ record: await answerRecord(slug, id), vote: (await readReactions(ROOT, slug)).get(id) }),
+  theme: fs.readFileSync(path.join(HERE, 'vendor', 'vl-theme.css'), 'utf8'),
+  svgTags: SVG_POLICY.allowedTags,
 });
 async function mcpRoute(req, res) {
   if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return json(res, 405, { error: 'method' }); }
