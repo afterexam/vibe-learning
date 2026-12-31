@@ -33,7 +33,7 @@ const stop = (code, s) => { say(s); process.exitCode = code; };
 const get = (p, headers = {}) => fetch(BASE + p, { headers, redirect: 'manual', signal: AbortSignal.timeout(15000) });
 const status = async () => { try { return await (await get('/__vl')).json(); } catch { return null; } };
 // 和 serve.mjs 的 CODE 同一个算法：用来确认跑着的就是这一版，不是没重启成的旧版
-const codeOf = (dir) => String(Math.max(...['serve.mjs', 'render.mjs', 'access.mjs', 'permissions.mjs'].map((f) => fs.statSync(path.join(dir, f)).mtimeMs)));
+const codeOf = (dir) => String(Math.max(...['serve.mjs', 'render.mjs', 'access.mjs', 'permissions.mjs', 'visual-validator.mjs', 'view-schema.mjs', 'answer-repair.mjs', 'mastery.mjs', 'profile.mjs', 'feedback.mjs', 'mcp-read.mjs', 'sentry.mjs'].filter((f) => fs.existsSync(path.join(dir, f))).map((f) => fs.statSync(path.join(dir, f)).mtimeMs)));
 
 // 网站正常就返回空字符串，否则返回哪里不对
 async function problem(dir) {

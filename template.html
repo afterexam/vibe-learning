@@ -801,6 +801,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     rate_limited_api: '这个模式的接口太忙，或者额度用完了。过一会儿再问，或者换个模式。',
     network_api: '连不上这个模式的接口。过一会儿再问，或者换个模式。',
     app_not_open: '没有人来答：在 Antigravity 2.0 里打开 Vibe Learning 面板（插件里的 Vibe Learning），再问一次。',
+    no_vision: '这个模型看不了图。把图里的内容打成字再问，或者换个模式。',
+    timeout: '等太久了，这次没答完。换个更具体的问题，或者换个模式再问。',
+    visual_validation_failed: '模型这次没给出回答。再问一次试试。',
     network_agy: '连不上 Antigravity。先看看终端里的 agy 能不能用；上网要开代理的话，打开代理再问一次。',
   };
 
@@ -2091,7 +2094,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       } catch { /* 开不了新叶子就照旧问在开头那一页 */ }
     }
     // 底部提问框附的图跟着这一问走（备注卡片里不带图）
-    const imgs = opt.card ? [] : S.imgs.slice();
+    const imgs = opt.card ? [] : arr(opt.imgs || S.imgs).slice();
     if (imgs.some((x) => !x.name)) { toast('附件还在上传，等一下再问。'); return; }
     if (!question && imgs.length) question = imgs.some((x) => x.file) ? '看看这' + (imgs.length > 1 ? '几个' : '个') + '附件' : '看看这' + (imgs.length > 1 ? '几' : '') + '张图';
     if (!question || !ready(t)) return;
@@ -2170,14 +2173,16 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         parsedCount,
       });
     } catch (e) {
-      const code = (e && e.code) || 'upstream_error';
+      let code = (e && e.code) || 'upstream_error';
       const blocks = toBlocks(parseObjects((e && e.text) || p.text), '');
       // 手机锁屏、切后台、网络抖一下，流会断，可服务端照样接着答（页面断开后台接着答）。
       // 先问一下服务端：这一问它收着了（还在答，或已经存好），就别把问题塞回提问框、也别报错，等它自己出现
-      const kept = !blocks.length && code !== 'cancelled' && code !== 'busy' && await serverKept(p.qid);
-      if (kept) {
+      const kept = !!(e && e.broken) && await serverKept(p, e.code !== 'service_down');
+      if (p.ctl.signal.aborted) code = 'cancelled';
+      if (kept && code !== 'cancelled') {
         dropP();
         renderStream();
+        if (S.db && S.db.resync) S.db.resync();
         toast('连接断了一下，回答还在后台接着写，好了会自己出来。');
         return;
       }
@@ -2203,16 +2208,25 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     }
   }
   // 流断了以后：服务端是不是还收着这一问（在答，或回答已经存下了）
-  async function serverKept(qid) {
+  async function serverKept(p, waitForNetwork) {
+    const qid = p && p.qid;
     if (!qid) return false;
-    await new Promise((r) => setTimeout(r, 2000)); // 服务端断开 1.5 秒后才转成后台接着答
-    try {
-      const r = await fetch('api/rev', { cache: 'no-store' });
-      if (!r.ok) return false;
-      const j = await r.json();
-      const lives = Array.isArray(j.lives) ? j.lives : j.live ? [j.live] : [];
-      return lives.some((L) => L && L.id === qid) || !!(j.docs && j.docs['qa/' + qid]);
-    } catch { return false; }
+    for (let n = 0; n < 30; n++) {
+      await new Promise((r) => setTimeout(r, 2000)); // 服务端断开 1.5 秒后才转成后台接着答
+      if (p.ctl.signal.aborted) return false;
+      try {
+        const r = await fetch('api/rev', { cache: 'no-store' });
+        if (r.ok) {
+          const j = await r.json();
+          const lives = Array.isArray(j.lives) ? j.lives : j.live ? [j.live] : [];
+          return lives.some((L) => L && L.id === qid && !L.done) || !!(j.docs && j.docs['qa/' + qid]);
+        }
+      } catch { /* 网还没回来，或服务正在重启 */ }
+      if (!waitForNetwork) return false;
+      p.status = '连接断了，正在重连';
+      renderPendingStatus(p);
+    }
+    return false;
   }
   async function settle(p, blocks, interrupted, dropped, meta) {
     clearPendingPreview(p);
@@ -2320,7 +2334,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (isSplit()) {
       renderToc();
       navigate(LEAVES()[0].t);
-      for (const lf of LEAVES()) askLeaf(lf.t, true);
+      const imgs = S.imgs;
+      S.imgs = [];
+      renderImgs();
+      for (const lf of LEAVES()) askLeaf(lf.t, true, imgs);
       return;
     }
     renderStream();
@@ -4141,10 +4158,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function renderBack() { $('btn-back').title = backTarget().title; }
   // retell：进的是一页还没说第一句的复述，它复述的是哪个回答
   // 叶子页打开时还没答过：把这个小问题问出去
-  function askLeaf(t, bg) {
+  function askLeaf(t, bg, imgs) {
     const lf = leafOf(t);
     if (!lf || (!bg && S.page !== t) || pageQAs(t).length || pendOf(t) || liveOn(t) || !S.sample) return;
-    ask(lf.q, { t, leaf: true, bg: t !== S.page });
+    ask(lf.q, { t, leaf: true, bg: t !== S.page, imgs });
   }
   // 记下停在哪一页（存在服务上，换台设备点开也接着这一页）
   let atTimer = 0;
@@ -4400,10 +4417,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     renderAskModes();
     const mp = pendOf(S.page); // 底部提问框问的是现在打开的这条分支
     const busy = !!mp;
+    const live = !busy && liveOn(S.page);
     const off = !S.sample;
     $('btn-send').disabled = busy || off;
-    $('btn-send').hidden = busy;
-    $('btn-stop').hidden = !busy;
+    $('btn-send').hidden = busy || !!live;
+    $('btn-stop').hidden = !busy && !live;
     $('ask-input').disabled = off;
     // 这里只放状态（连接中、连不上、正在回答），不放操作说明；每秒计时放进 aria-hidden 的旁支，避免刷屏播报
     const baseMsg = S.sample === undefined ? '正在连接本机服务…'
@@ -5776,10 +5794,20 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   });
   $('btn-stop').addEventListener('click', () => {
     const p = pendOf(S.page);
-    if (!p) return;
+    if (!p) { stopLive(liveOn(S.page)); return; }
     try { if (p.qid && /^https?:$/.test(location.protocol)) fetch('api/cancel?id=' + encodeURIComponent(p.qid), { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {}); } catch { /* 照样停 */ }
     p.ctl.abort();
   });
+  async function stopLive(L) {
+    if (!L) return;
+    const page = S.page;
+    try {
+      const r = await fetch('api/cancel?id=' + encodeURIComponent(L.id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      if (!r.ok) throw new Error('cancel');
+    } catch { toast('没停下来，再点一次试试。'); return; }
+    if (S.page === page && !$('ask-input').value) { $('ask-input').value = L.q; autosize(); }
+    if (S.db && S.db.resync) S.db.resync();
+  }
   $('btn-map').addEventListener('click', openMap);
   // 返回：开着地图就先关上地图；不然退回上一步
   $('btn-back').addEventListener('click', goBack);
@@ -5939,6 +5967,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       };
       svc.db.collection('qa').orderBy('at').onSnapshot((s) => {
         if (S.pends.size) { missedSnap = true; return; }
+        if (!first && !missedSnap && s.changes && s.changes.full && !s.changes.changed.length && !s.changes.deleted.length) return;
         const prevIds = S.qas.map((q) => q.id);
         const prevById = new Map(S.qas.map((q) => [q.id, q]));
         const rawFixedIds = [];
@@ -5952,7 +5981,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           return fixed;
         });
         invalidateQAIndex();
-        const draftCleared = !!(S.draft && S.draft.retell && pageQAs(S.draft.t).length);
+        const draftCleared = !!(S.draft && pageQAs(S.draft.t).length);
         if (draftCleared) S.draft = null;
         if (first) {
           first = false;
@@ -6094,6 +6123,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       return tKeys.every((k) => k.startsWith(pre) && dRevs[k] === target[k]);
     };
     async function fire(s) {
+      s.busy = (s.busy || 0) + 1;
       const target = colRevsOf(s.key);
       const targetSig = Object.keys(target).sort().map((k) => k + ':' + target[k]).join(',');
       s.sig = targetSig;
@@ -6162,7 +6192,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           }
         }
         emitSnap(s, { full: false, changed: finalChanged, deleted: finalDeleted });
-      } catch { s.sig = null; }
+      } catch { s.sig = null; } finally { s.busy--; }
     }
     let polling = false;
     let pollAgain = false;
@@ -6235,6 +6265,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     setInterval(() => { if (document.visibilityState !== 'hidden') poll(); }, 2000);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') poll(); });
     const db = {
+      resync: async () => { await poll(); for (const s of subs) if (s.loaded && !s.busy && !S.pends.size) emitSnap(s, { full: true, changed: [], deleted: [] }); },
       doc: (key) => ({
         set: (data) => call('api/doc?path=' + q(key), body('PUT', data)).then((x) => { poll(); return x; }),
         delete: () => call('api/doc?path=' + q(key), { method: 'DELETE' }).then((x) => { poll(); return x; }),
@@ -6268,7 +6299,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       try { localStorage.setItem('vl-custom-last-raw', JSON.stringify({ at: now(), q: opts.qa && opts.qa.q, text: out.text })); } catch { /* 太大或存不了 */ }
       say('在检查格式');
       let r;
-      try { r = await fetch('api/submit', Object.assign({ cache: 'no-store' }, body('POST', { qa: opts.qa, text: out.text }))); } catch { throw fail('service_down', { text: '' }); }
+      try { r = await fetch('api/submit', Object.assign({ cache: 'no-store' }, body('POST', { qa: opts.qa, text: out.text }))); } catch { throw fail('service_down', { text: '', broken: true }); }
       if (!r.ok) {
         const j = await r.json().catch(() => null);
         if (r.status === 422) throw fail('custom_format', { text: '', userMsg: '回答格式不对：' + ((j && j.message) || '解析不了') + '。原文留在这个浏览器里了，可以再问一次。' });
@@ -6301,7 +6332,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       let r;
       try {
         r = await fetch('api/ask', Object.assign(body('POST', { turns, mode: askMode, qa: opts.qa, images: opts.images }), { signal: opts.signal }));
-      } catch { throw fail(aborted() ? 'cancelled' : 'service_down', { text }); }
+      } catch { throw fail(aborted() ? 'cancelled' : 'service_down', { text, broken: true }); }
       if (r.status === 409) throw fail('busy', { text });
       if (!r.ok || !r.body) throw fail('upstream_error', { text });
       const reader = r.body.getReader();
@@ -6327,8 +6358,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
             } else end = m;
           }
         }
-      } catch { throw fail(aborted() ? 'cancelled' : 'upstream_error', { text }); }
-      if (!end) throw fail('upstream_error', { text });
+      } catch { throw fail(aborted() ? 'cancelled' : 'upstream_error', { text, broken: true }); }
+      if (!end) throw fail('upstream_error', { text, broken: true });
       if (end.error) throw fail(end.error, { text: end.text || text, message: end.message });
       // 服务端定向修过图：end.text 是拼好的整段；修不好去掉的块数在 droppedBlocks
       return { text: end.text || text, dropped: Number(end.droppedBlocks) || 0 };
@@ -6340,14 +6371,15 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   setInterval(() => { const L = liveOn(S.page); const el = $('live-status'); if (L && el) el.textContent = liveStatus(L); }, 1000);
   function askFromHome() {
     const sp = new URLSearchParams(location.search);
-    const q = sp.get('ask');
+    const first = TOPIC.first && str(TOPIC.first.q) ? TOPIC.first : null;
+    const q = sp.get('ask') || (first && first.q);
     if (!q) return;
-    try { history.replaceState(history.state, '', location.pathname + location.hash); } catch { /* 本地文件打开时不改地址 */ }
+    if (sp.has('ask')) try { history.replaceState(history.state, '', location.pathname + location.hash); } catch { /* 本地文件打开时不改地址 */ }
     if (S.qas.length || S.page || S.pends.size) return;
     // 首页附的图（已挪进项目的 media/）：放进底部提问框，第一问带上
-    const homeImgs = String(sp.get('img') || '').split(',').filter((n) => UP_RE.test(n)).slice(0, IMG_MAX);
+    const homeImgs = (first ? arr(first.images) : String(sp.get('img') || '').split(',')).filter((n) => UP_RE.test(n)).slice(0, IMG_MAX);
     let homeFn = {};
-    try { homeFn = JSON.parse(sp.get('fn') || '{}') || {}; } catch { /* 没带原名就用随机名 */ }
+    try { homeFn = (first ? first.fnames : JSON.parse(sp.get('fn') || '{}')) || {}; } catch { /* 没带原名就用随机名 */ }
     if (homeImgs.length) { S.imgs = homeImgs.map((n) => IMG_RE.test(n) ? { id: newId(), src: 'media/' + n, name: n } : { id: newId(), src: '', name: n, file: true, fname: typeof homeFn[n] === 'string' ? homeFn[n] : n }); renderImgs(); }
     if (!TOPIC.probeDone && (TOPIC.probing || arr(TOPIC.probe).length)) {
       S.homeQ = q;
@@ -6372,7 +6404,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     } catch { /* 下一轮再说 */ }
   }
   function pageChanged() {
-    const typing = $('ask-input').value.trim();
+    const typing = $('ask-input').value.trim() || S.imgs.length || S.homeQ || S.splitWait || str(S.fbDraft) || Object.values(S.inputs).some(str);
     if (!S.pends.size && !typing) location.reload();
     else toast('学习页更新了。手上的事做完后刷新页面，就能看到新版本。');
   }
