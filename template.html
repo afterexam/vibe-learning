@@ -284,7 +284,6 @@ tspan.cm.on { fill: var(--accent); }
 .view-fig.keepable:hover .keep, .keep:focus-visible, .keep.on { opacity: 1; }
 .keep.on svg { fill: var(--accent); }
 .keep.on svg .k-plus { stroke: var(--accent-ink); }
-@media (hover: none) { .rt, .keep, .undo { opacity: 1; } }
 /* 回答下面的赞 / 踩：小、淡，不抢回答的眼；点过的亮起来。点完可以顺手写一句原因（可选） */
 .fb { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin: 6px 0 0 6px; }
 .fb-b { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--ink-3); cursor: pointer; transition: color .12s, background-color .12s; }
@@ -627,6 +626,56 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   .q { font-size: 18px; }
   .dw { overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
 }
+@media (hover: none) {
+  .rt, .keep, .undo { opacity: 1; }
+}
+@media (max-width: 720px) {
+  .rt, .keep, .undo { opacity: 1; }
+  .a { padding-top: 48px; }
+  .ico {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    border: 0;
+    background: transparent;
+  }
+  .ico::before {
+    content: "";
+    grid-area: 1 / 1;
+    width: 28px;
+    height: 28px;
+    border: 1px solid var(--rule-ui);
+    border-radius: 50%;
+    background: var(--sheet);
+    box-sizing: border-box;
+    transition: border-color .12s, background-color .12s;
+  }
+  .ico svg {
+    grid-area: 1 / 1;
+    position: relative;
+    z-index: 1;
+  }
+  .ico:hover::before { border-color: var(--border-interactive-hover); }
+  .ico.on { background: transparent; }
+  .ico.on::before { border-color: var(--border-interactive-active); background: var(--accent-soft); }
+  .rt { top: 4px; right: 4px; }
+  .undo { top: 4px; right: 52px; }
+  .undo.solo { right: 4px; }
+  .keep { top: -8px; right: 0; }
+  .view-fig.keepable > .vt { padding-right: 48px; }
+  .view-fig.keepable.vl-fig-motion-host > .vl-fig-motion-btn { right: 48px; }
+  .view-fig.keepable.vl-fig-motion-host > .vt { padding-right: 84px; }
+  .fb { gap: 4px; margin: 4px 0 0 2px; }
+  .fb-b {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    border-radius: 10px;
+  }
+  .fb-b svg { width: 17px; height: 17px; }
+}
 @media (max-width: 640px) {
   .top { position: relative; gap: 8px; padding-right: calc(max(16px, env(safe-area-inset-right, 0px)) + 44px); }
   .top .btn:not(.home, .vl-theme-btn) { padding-left: 9px; padding-right: 9px; }
@@ -635,6 +684,41 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   button.crumb { flex: 0 1 auto; min-width: 44px; min-height: 28px; padding: 2px 6px; line-height: 24px; text-align: left; }
   .crumb-up { max-width: 42%; }
   .mode-badge { margin-left: 0; }
+  .ask-row {
+    display: grid;
+    grid-template-columns: auto auto 1fr auto;
+    grid-template-rows: auto auto;
+    align-items: center;
+    row-gap: 6px;
+    column-gap: 8px;
+    padding: 8px 10px 8px 12px;
+  }
+  #ask-input {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    width: 100%;
+    padding: 4px 2px;
+  }
+  .attach {
+    grid-column: 1;
+    grid-row: 2;
+    margin-left: 0;
+  }
+  .modesel {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: start;
+  }
+  .modesel-menu {
+    left: 0;
+    right: auto;
+    max-width: calc(100vw - 32px);
+  }
+  .send {
+    grid-column: 4;
+    grid-row: 2;
+    justify-self: end;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
@@ -700,6 +784,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 <script src="/_vendor/vl-math.js"></script>
 <script src="/_vendor/vl-svg.js"></script>
 <script src="/_vendor/vl-overlay.js"></script>
+<script src="/_vendor/vl-svg-viewer.js"></script>
 <script src="/_vendor/vl-custom-api.js"></script>
 <script src="/_vendor/vl-a11y.js"></script>
 <script src="/_vendor/vl-upload.js"></script>
@@ -1335,6 +1420,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       for (const it of items) VLS.enhanceDrawing(it.svg, it.options);
     }
     for (const it of items) syncSmilMotion(it.svg);
+    if (!streamingPreview && window.VLSvgViewer && window.VLSvgViewer.sync) window.VLSvgViewer.sync(root);
   }
   // 带容量上限的 LRU 缓存：按不可变内容签名缓存单块与单条 QA 的 HTML，避免重复 Markdown/KaTeX/SVG 净化
   function createLRU(limit) {
@@ -4487,7 +4573,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
       acceptNode(n) {
         if (n.nodeType === 1) {
-          return n.classList && n.classList.contains('katex-mathml')
+          return (n.classList && n.classList.contains('katex-mathml')) || (n.hasAttribute && n.hasAttribute('data-vl-ui'))
             ? NodeFilter.FILTER_REJECT
             : NodeFilter.FILTER_SKIP;
         }
@@ -5155,6 +5241,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
             if (e.activeFrame) syncDrawIn(e.activeFrame, true);
           }
         }
+        if (window.VLSvgViewer && window.VLSvgViewer.refreshOverflow) window.VLSvgViewer.refreshOverflow(root);
       }); // 刚画进页面时量不到位置，下一帧跨图统一再量一次
     }
     applyDrawMotion(root);
