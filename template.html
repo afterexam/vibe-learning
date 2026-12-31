@@ -466,7 +466,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .ca-n { border: 1.5px solid var(--ink-3); border-radius: 8px; padding: 8px 12px; background: var(--sheet); }
 .ca-arrow { align-self: center; font-size: 12px; color: var(--r-causes); padding: 3px 0; }
 .ca-flip { margin-top: 10px; border: 1.5px dashed var(--ink-3); border-radius: 8px; padding: 8px 12px; color: var(--ink-2); }
-.ca-flip span, .an-b span { display: block; font-size: 11.5px; letter-spacing: .06em; color: var(--ink-3); }
+.ca-flip > .ca-flip-label, .an-b > .an-b-label { display: block; font-size: 11.5px; letter-spacing: .06em; color: var(--ink-3); }
 
 /* analogy：类比 */
 .an { display: grid; grid-template-columns: minmax(0, 1fr) 32px minmax(0, 1fr); gap: 6px 0; align-items: stretch; }
@@ -1143,13 +1143,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     cause(v) {
       const chain = objArr(v.chain, 8);
       return '<div class="ca">' + chain.map((c, i) => (i ? '<div class="ca-arrow">↓ 所以</div>' : '') + '<div class="ca-n">' + mathText(c.text) + '</div>').join('') + '</div>' +
-        (v.flip ? '<div class="ca-flip"><span>反过来想</span>' + mathText(String(v.flip).replace(/^反过来想[：:，,]?\s*/, '')) + '</div>' : '');
+        (v.flip ? '<div class="ca-flip"><span class="ca-flip-label">反过来想</span>' + mathText(String(v.flip).replace(/^反过来想[：:，,]?\s*/, '')) + '</div>' : '');
     },
     analogy(v) {
       const pairs = objArr(v.pairs, 8);
       return '<div class="an"><div class="an-h">这里</div><div></div><div class="an-h">' + mathText(v.source ? '像' + v.source + '里的' : '像') + '</div>' +
         pairs.map((p) => '<div class="an-r">' + mathText(p.real) + '</div><div class="an-x">⟷</div><div class="an-l">' + mathText(p.like) + '</div>').join('') + '</div>' +
-        (v.breaks ? '<div class="an-b"><span>哪里不像</span>' + mathText(v.breaks) + '</div>' : '');
+        (v.breaks ? '<div class="an-b"><span class="an-b-label">哪里不像</span>' + mathText(v.breaks) + '</div>' : '');
     },
     layers(v) {
       const ls = objArr(v.layers, 6);
