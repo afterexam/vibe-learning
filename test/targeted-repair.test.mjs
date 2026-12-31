@@ -10,7 +10,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { repairAnswer, scanAnswer, buildBlockRepairPrompt, buildMissingViewPrompt, inferExpectedBlockType } from '../answer-repair.mjs';
-import { validateAnswer, parseAnswerObjects, telemetryFilePath } from '../visual-validator.mjs';
+import { validateAnswer, validateViewBlock, parseAnswerObjects, telemetryFilePath } from '../visual-validator.mjs';
 import { resolveThreadRepairContext } from '../serve.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -929,6 +929,56 @@ test('api/ask: outer prose around broken view is repaired and stripped cleanly',
   assert.equal(tel[0].initialOk, false);
   assert.equal(tel[0].repairedBlocks, 1);
   assert.equal(tel[0].repairCalls, 1);
+});
+
+test('static SVG text overlap triggers validateViewBlock failure, injects spacing guidance in buildBlockRepairPrompt, and repairs via repairAnswer', async () => {
+  const overlapSvg =
+    "<svg viewBox='0 0 720 220'>" +
+    "<line x1='60' y1='110' x2='640' y2='110' style='stroke:var(--ink-2)'/>" +
+    "<circle cx='200' cy='110' r='14' style='fill:var(--accent-soft);stroke:var(--accent)'/>" +
+    "<text x='530' y='160' text-anchor='middle' font-size='13' style='fill:var(--ink)'>搬到 main 末尾重放</text>" +
+    "<text x='530' y='176' text-anchor='middle' font-size='13' style='fill:var(--ink)'>历史变成一条直线</text>" +
+    '</svg>';
+  const fixedSvg = overlapSvg.replace("y='176'", "y='184'");
+  const badView = { t: 'view', kind: 'draw', title: 'Rebase 重放', alt: '分支重放示意', svg: overlapSvg };
+  const fixedView = { ...badView, svg: fixedSvg };
+
+  const vRes = validateViewBlock(badView, { where: '第 1 张图' });
+  assert.equal(vRes.ok, false);
+  assert.equal(vRes.gates.svg_text_alignment, false);
+  assert.match(vRes.errors.join('\n'), /搬到 main 末尾重放/);
+  assert.match(vRes.errors.join('\n'), /历史变成一条直线/);
+
+  const prompt = buildBlockRepairPrompt({
+    question: 'git rebase 和 merge 有什么区别？',
+    before: TEXT1.md,
+    blockRaw: JSON.stringify(badView),
+    errors: vRes.errors,
+  });
+  assert.match(prompt, /静态文字重叠/);
+  assert.match(prompt, /搬到 main 末尾重放/);
+  assert.match(prompt, /历史变成一条直线/);
+  assert.match(prompt, /1\.5 \* fontSize/);
+  assert.match(prompt, /错开水平位置/);
+
+  const prompts = [];
+  const r = await repairAnswer({
+    text: L(TEXT1, badView, TEXT2),
+    question: 'git rebase 和 merge 有什么区别？',
+    run: async (p) => { prompts.push(p); return { text: JSON.stringify(fixedView) }; },
+  });
+  assert.equal(r.calls, 1);
+  assert.equal(prompts.length, 1);
+  assert.equal(r.repaired, 1);
+  assert.equal(r.dropped, 0);
+  assert.equal(r.validation.ok, true, r.validation.errors.join('; '));
+  assert.equal(r.validation.gates.svg_text_alignment, true);
+  assert.match(prompts[0], /搬到 main 末尾重放/);
+  assert.match(prompts[0], /1\.5 \* fontSize/);
+  const lines = r.text.split('\n');
+  assert.equal(lines[0], JSON.stringify(TEXT1));
+  assert.equal(lines[2], JSON.stringify(TEXT2));
+  assert.deepEqual(JSON.parse(lines[1]), fixedView);
 });
 
 

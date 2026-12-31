@@ -139,7 +139,7 @@ const RULES_VIEW_COMMON = [
   '- svg 是完整的 `<svg viewBox=\'0 0 宽 高\'>…</svg>`（写 viewBox，不写 width/height），体积小于 30KB，所有标签严格闭合。',
   '- 不用 `<style>`、`<script>`、`<image>`、`<foreignObject>`、`<a>`、外部链接和 onclick 之类的事件属性；带文字图形必须用语义色变量写在 style 里，严禁硬编码色值（hex/rgb/rgba）、color-mix(...) 或渐变（url(#...)）填充；推荐底色为 var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，fill:var(--marker) 必须配 fill:var(--marker-ink)，fill:var(--accent) 必须配 fill:var(--accent-ink)；--r-causes/--ok/--r-contrast/--err 仅限描边、箭头或文字本身，不可作实心文字框底色。',
   `- 用位置、包含、箭头和颜色表达结构：移除平铺的纯文字矩形卡片框，补充关系连线（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的嵌套包含结构；每个标签 \`<text>\` 不超过 ${MAX_LABEL_UNITS} 字（汉字逐字计、英文按词计），整图标签合计不超过 ${MAX_LABEL_TOTAL_UNITS} 字，不写成文字幻灯片。`,
-  '- 文本对齐与换行：位于 `<rect>` 等容器中心放置的标签必须显式写 `text-anchor="middle"`（SVG 默认 `start`，漏写会明显偏右甚至溢出容器）；多行使用 `<tspan dy="...">` 换行时必须显式写 `x` 与父 `<text>` 或首行对齐，严禁省略 `x`。',
+  '- 文本对齐、换行与防重叠：位于 `<rect>` 等容器中心放置的标签必须显式写 `text-anchor="middle"`（SVG 默认 `start`，漏写会明显偏右甚至溢出容器）；多行使用 `<tspan dy="...">` 换行时必须显式写 `x` 与父 `<text>` 或首行对齐，严禁省略 `x`；同一步可见的文本行严禁重叠，纵向行距建议不低于 `1.5 * fontSize` 或错开水平位置。',
 ];
 const RULES_VIEW_STEPS = [
   `- steps 图的话：写在 steps[].md，或按「话写在图里」每页一句短话包在 \`<g data-say>\` 里（每页不超过 ${MAX_SAY_UNITS_PER_STEP} 字），不堆段落。`,

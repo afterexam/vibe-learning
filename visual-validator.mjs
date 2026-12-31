@@ -152,7 +152,7 @@ export const QUALITY_GATE_HINTS = Object.freeze({
   svg_step_parity: '确保 steps 至少有 2 步，且每步的 svg 或 data-step/data-say 页码与 steps 长度一致；data-step/data-say 仅允许用于 kind: "steps" 视图，静态 draw 视图禁止使用。前面画好的东西要一直留着，不要翻一页就消失。',
   svg_text_density: '精简图内 <text> 标签字数，避免纯文字矩形卡片网格，并补充连线/箭头或非矩形图元等结构编码。',
   svg_highlight_contrast: '文字容器必须使用合法语义色令牌并通过浅色与暗色双主题 WCAG 对比度（常规文字 ≥ 4.5:1，大号文字 ≥ 3.0:1）：严禁在带文字图形上使用硬编码色值（hex/rgb/rgba）、color-mix(...) 或渐变（url(#...)）；推荐底色为 var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，fill:var(--marker) 必须配 style="fill:var(--marker-ink)"，fill:var(--accent) 必须配 style="fill:var(--accent-ink)"；--r-causes/--ok/--r-contrast/--err 仅限用于描边、箭头或文字本身，不可作实心文字框底色。',
-  svg_text_alignment: '修正 SVG 文本对齐与换行坐标：位于 <rect> 等容器中心放置的标签必须显式写 text-anchor="middle"（SVG 默认 start，漏写会明显偏右甚至溢出容器右缘）；多行使用 <tspan dy="..."> 换行时必须显式写 x 与父 <text> 或首行对齐，严禁省略 x；箭头不要从字上穿过去，字挪到线旁边。',
+  svg_text_alignment: '修正 SVG 文本对齐、换行坐标与静态文字重叠：位于 <rect> 等容器中心放置的标签必须显式写 text-anchor="middle"（SVG 默认 start，漏写会明显偏右甚至溢出容器右缘）；多行使用 <tspan dy="..."> 换行时必须显式写 x 与父 <text> 或首行对齐，严禁省略 x；箭头不要从字上穿过去，字挪到线旁边；同一步可见的文本行不要互相重叠，纵向行距建议不低于 1.5 * fontSize，或错开水平位置。',
   math_syntax: '修正 LaTeX 数学公式语法错误（检查未闭合花括号、未定义命令、公式内未转义 % 改写为 \\%，SVG 数学式内未转义 < 改写为 &lt;，且不要把单个公式拆分在多个 <tspan> 中）。',
 });
 
@@ -2424,6 +2424,7 @@ function mergeTextLines(entry, segments) {
         estWidth: segW,
         hasMath: segHasMath,
         fontSize: seg.fontSize,
+        explicitX: !!seg.explicitX,
         stepStart: seg.stepStart,
         stepEnd: seg.stepEnd,
       });
@@ -2509,6 +2510,96 @@ function arrowsOverText(connectors, textEntries, solidShapes) {
           && isPointInTransformedShape((box.left + box.right) / 2, (box.top + box.bottom) / 2, sh));
       });
       if (hit) hits.push(line.text.slice(0, 20));
+    }
+  }
+  return hits;
+}
+
+// 规则 D：同页可见静态文本行包围盒重叠。按 CJK/拉丁混排字体的实际行盒（上行部 1.08em + 下行部 0.36em = 1.44em）
+// 估算根坐标系包围盒：检出 13px/dy=16 与 15px/dy=20 等真实碰撞，同时放行基线纵距 >= 1.45 * fontSize 的正常多行排版。
+const TEXT_BOX_ASCENT_RATIO = 1.08;
+const TEXT_BOX_DESCENT_RATIO = 0.36;
+const TEXT_OVERLAP_MIN_X = 2;
+const TEXT_OVERLAP_MIN_Y = 1;
+
+function overlappingTextLines(textEntries, solidShapes) {
+  const boxes = [];
+  for (const entry of textEntries) {
+    if (entry.unparseableTransform || entry.fillAlpha === 0) continue;
+    const [a, b, c, d] = entry.matrix || IDENTITY_MATRIX;
+    if (!(a > 0) || !(d > 0) || Math.abs(b) > 0.01 || Math.abs(c) > 0.01) continue;
+    const segments = Array.isArray(entry.segments) && entry.segments.length
+      ? entry.segments
+      : [{
+          text: String(entry.raw || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+          x: entry.x,
+          y: entry.y,
+          fontSize: entry.fontSize ?? 14,
+          isBold: !!entry.isBold,
+          textAnchor: entry.textAnchor ?? null,
+          explicitX: true,
+          stepStart: entry.stepStart,
+          stepEnd: entry.stepEnd,
+        }];
+    for (const line of mergeTextLines(entry, segments)) {
+      if (!line.text || line.hasMath || line.stepStart > line.stepEnd) continue;
+      const w = line.estWidth * a;
+      const fsY = line.fontSize * d;
+      if (!(w > 0) || !(fsY > 0)) continue;
+      const anchor = line.textAnchor || 'start';
+      const left = line.x - (anchor === 'middle' ? w / 2 : anchor === 'end' ? w : 0);
+      boxes.push({
+        text: line.text,
+        x: line.x,
+        y: line.y,
+        left,
+        right: left + w,
+        top: line.y - fsY * TEXT_BOX_ASCENT_RATIO,
+        bottom: line.y + fsY * TEXT_BOX_DESCENT_RATIO,
+        stepStart: line.stepStart,
+        stepEnd: line.stepEnd,
+        order: entry.order,
+        entry,
+        explicitX: !!line.explicitX,
+        inDataSay: !!entry.inDataSay,
+        sayStep: entry.sayStep || 0,
+      });
+    }
+  }
+  const hits = [];
+  for (let i = 0; i < boxes.length; i++) {
+    const ba = boxes[i];
+    for (let j = i + 1; j < boxes.length; j++) {
+      const bb = boxes[j];
+      if (ba.entry === bb.entry && (!ba.explicitX || !bb.explicitX)) continue;
+      if (ba.stepStart > bb.stepEnd || bb.stepStart > ba.stepEnd) continue;
+      const interLeft = Math.max(ba.left, bb.left);
+      const interRight = Math.min(ba.right, bb.right);
+      const ox = interRight - interLeft;
+      if (ox <= TEXT_OVERLAP_MIN_X) continue;
+      const interTop = Math.max(ba.top, bb.top);
+      const interBottom = Math.min(ba.bottom, bb.bottom);
+      const oy = interBottom - interTop;
+      if (oy <= TEXT_OVERLAP_MIN_Y) continue;
+      // template.html 的 collectCoveredSays 会在不同步 data-say 旁白纵向重叠超 30% 时自动藏掉旧旁白，同位置只留最新一句
+      if (ba.inDataSay && bb.inDataSay && ba.sayStep > 0 && bb.sayStep > 0 && ba.sayStep !== bb.sayStep) {
+        const minH = Math.min(ba.bottom - ba.top, bb.bottom - bb.top);
+        if (oy > minH * 0.3) continue;
+      }
+      const loOrder = Math.min(ba.order, bb.order);
+      const hiOrder = Math.max(ba.order, bb.order);
+      const overlapStart = Math.max(ba.stepStart, bb.stepStart);
+      const overlapEnd = Math.min(ba.stepEnd, bb.stepEnd);
+      const cx = (interLeft + interRight) / 2;
+      const cy = (interTop + interBottom) / 2;
+      const masked = solidShapes.some(
+        (sh) => sh.fillAlpha >= MIN_SOLID_FILL_OPACITY && !sh.unparseableTransform
+          && sh.order > loOrder && sh.order < hiOrder
+          && sh.stepStart <= overlapStart && sh.stepEnd >= overlapEnd
+          && isPointInTransformedShape(cx, cy, sh),
+      );
+      if (masked) continue;
+      hits.push({ a: ba, b: bb });
     }
   }
   return hits;
@@ -2733,6 +2824,7 @@ export function validateSvgMarkup(svg, opts = {}) {
     const curDefsDepth = parentFrame ? parentFrame.defsDepth : 0;
     const curDataSayDepth = parentFrame ? parentFrame.dataSayDepth : 0;
     const curSayId = parentFrame ? parentFrame.sayId : 0;
+    const curSayStep = parentFrame ? parentFrame.sayStep : 0;
     const curOffset = parentFrame ? { dx: parentFrame.dx, dy: parentFrame.dy } : { dx: 0, dy: 0 };
     const curMatrix = parentFrame ? parentFrame.matrix : IDENTITY_MATRIX;
     const curUnparseableTransform = parentFrame ? parentFrame.unparseableTransform : false;
@@ -2954,11 +3046,15 @@ export function validateSvgMarkup(svg, opts = {}) {
         const nextDataSayDepth = curDataSayDepth + (hasDataSay ? 1 : 0);
         // 最外层 data-say 组定一页的话；嵌套的 data-say 归入外层组一起计数
         const nextSayId = curSayId || (hasDataSay ? ++saySeq : 0);
+        const ownSayAttr = hasDataSay ? attrs.find((a) => a.lower === 'data-say') : null;
+        const ownSayNum = ownSayAttr ? Number(/^\s*(\d+)\s*$/.exec(String(ownSayAttr.value || ''))?.[1]) : 0;
+        const nextSayStep = ownSayNum >= 1 ? ownSayNum : curSayStep;
         stack.push({
           lower: tok.lower,
           defsDepth: nextDefsDepth,
           dataSayDepth: nextDataSayDepth,
           sayId: nextSayId,
+          sayStep: nextSayStep,
           dx: curOffset.dx + ownShift.dx,
           dy: curOffset.dy + ownShift.dy,
           matrix: effectiveMatrix,
@@ -2985,6 +3081,7 @@ export function validateSvgMarkup(svg, opts = {}) {
             cursorPos: tok.end,
             inDataSay: nextDataSayDepth > 0,
             sayId: nextSayId,
+            sayStep: nextSayStep,
             x: initX,
             y: initY,
             curX: initX,
@@ -3063,6 +3160,7 @@ export function validateSvgMarkup(svg, opts = {}) {
           raw: src.slice(activeText.contentStart, tok.start),
           inDataSay: activeText.inDataSay,
           sayId: activeText.sayId,
+          sayStep: activeText.sayStep,
           x: rootPt.x,
           y: rootPt.y,
           fill: activeText.fill,
@@ -3573,7 +3671,7 @@ export function validateSvgMarkup(svg, opts = {}) {
   }
 
   // Gate: svg_text_alignment
-  // 规则 A：多行 <tspan dy="..."> 换行省略 x；规则 B：<rect> 容器中心放置文本漏写 text-anchor="middle" 导致右溢或明显右偏；规则 C：箭头压在字上
+  // 规则 A：多行 <tspan dy="..."> 换行省略 x；规则 B：<rect> 容器中心放置文本漏写 text-anchor="middle" 导致右溢或明显右偏；规则 C：箭头压在字上；规则 D：同页静态文本行包围盒重叠
   if (gates.svg_root_and_viewbox && textEntries.length > 0) {
     const alignmentViolations = [];
     const rectContainers = solidShapes.filter(
@@ -3660,6 +3758,17 @@ export function validateSvgMarkup(svg, opts = {}) {
     for (const text of arrowsOverText(connectors, textEntries, solidShapes)) {
       metrics.alignmentIssues++;
       alignmentViolations.push(`${prefix}箭头压住了文字「${text}」，字看不清；请把字挪到线的旁边（至少隔 6），或让箭头绕开、停在字的前面`);
+    }
+    // 规则 D：同页可见静态文本行包围盒重叠
+    for (const { a, b } of overlappingTextLines(textEntries, solidShapes)) {
+      metrics.alignmentIssues++;
+      const previewA = a.text.slice(0, 20);
+      const previewB = b.text.slice(0, 20);
+      const coordA = `(${Math.round(a.x)}, ${Math.round(a.y)})`;
+      const coordB = `(${Math.round(b.x)}, ${Math.round(b.y)})`;
+      alignmentViolations.push(
+        `${prefix}静态文字重叠：「${previewA}」${coordA} 与「${previewB}」${coordB} 包围盒相撞；请增大纵向行距（建议不低于 1.5 * fontSize）或错开水平位置`,
+      );
     }
     if (metrics.alignmentIssues > 0) {
       gates.svg_text_alignment = false;

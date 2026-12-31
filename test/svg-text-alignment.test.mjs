@@ -10,6 +10,7 @@ import {
   QUALITY_GATES,
   QUALITY_GATE_HINTS,
   validateSvgMarkup,
+  validateBlocks,
   validateAnswer,
   buildRepairPrompt,
 } from '../visual-validator.mjs';
@@ -233,6 +234,199 @@ test('Layer 2: visual-validator.mjs svg_text_alignment catches missing text-anch
   const rSup = validateSvgMarkup(superscriptSvg);
   assert.equal(rSup.ok, true, `Inline superscript should pass: ${rSup.errors.join('; ')}`);
   assert.equal(rSup.gates.svg_text_alignment, true);
+});
+
+test('Layer 2b: visual-validator.mjs svg_text_alignment Rule D catches static text overlap while allowing valid spacing, exclusive steps, and guardrails', () => {
+  assert.equal(QUALITY_GATES.length, 12, 'QUALITY_GATES must remain 12 gates');
+  assert.match(QUALITY_GATE_HINTS.svg_text_alignment, /1\.5 \* fontSize/);
+
+  const wrapView = (svg) => [
+    { t: 'text', md: '示例讲解。' },
+    { t: 'view', kind: 'draw', title: '示意图', alt: '示意图', svg },
+  ];
+
+  // 1. Run 52865556115 git-rebase-merge: 13px font, dy=16px ("搬到 main 末尾重放" vs "历史变成一条直线")
+  const rebaseOverlapSvg =
+    '<svg viewBox="0 0 720 240">' +
+    '<line x1="60" y1="120" x2="640" y2="120" style="stroke:var(--ink-2)"/>' +
+    '<circle cx="180" cy="120" r="14" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="530" y="180" text-anchor="middle" font-size="13" style="fill:var(--ink)">搬到 main 末尾重放</text>' +
+    '<text x="530" y="196" text-anchor="middle" font-size="13" style="fill:var(--ink)">历史变成一条直线</text>' +
+    '</svg>';
+  const rRebaseSvg = validateSvgMarkup(rebaseOverlapSvg);
+  assert.equal(rRebaseSvg.ok, false);
+  assert.equal(rRebaseSvg.gates.svg_text_alignment, false);
+  assert.ok(rRebaseSvg.metrics.alignmentIssues >= 1);
+  assert.match(rRebaseSvg.errors.join('\n'), /搬到 main 末尾重放/);
+  assert.match(rRebaseSvg.errors.join('\n'), /历史变成一条直线/);
+  assert.match(rRebaseSvg.errors.join('\n'), /\(530, 180\)/);
+  assert.match(rRebaseSvg.errors.join('\n'), /\(530, 196\)/);
+  const rRebaseBlocks = validateBlocks(wrapView(rebaseOverlapSvg));
+  assert.equal(rRebaseBlocks.ok, false);
+  assert.equal(rRebaseBlocks.gates.svg_text_alignment, false);
+
+  // 2. Run 52865556115 meta-case-detail: 15px font, dy=20px ("拼接" vs "MLP")
+  const metaOverlapSvg =
+    '<svg viewBox="0 0 720 240">' +
+    '<rect x="260" y="90" width="200" height="80" rx="10" style="fill:var(--paper);stroke:var(--rule)"/>' +
+    '<line x1="120" y1="130" x2="260" y2="130" style="stroke:var(--ink-2)"/>' +
+    '<text x="360" y="120" text-anchor="middle" font-size="15" style="fill:var(--ink)">拼接</text>' +
+    '<text x="360" y="140" text-anchor="middle" font-size="15" style="fill:var(--ink)">MLP</text>' +
+    '</svg>';
+  const rMetaSvg = validateSvgMarkup(metaOverlapSvg);
+  assert.equal(rMetaSvg.ok, false);
+  assert.equal(rMetaSvg.gates.svg_text_alignment, false);
+  assert.match(rMetaSvg.errors.join('\n'), /拼接/);
+  assert.match(rMetaSvg.errors.join('\n'), /MLP/);
+  const rMetaBlocks = validateBlocks(wrapView(metaOverlapSvg));
+  assert.equal(rMetaBlocks.ok, false);
+  assert.equal(rMetaBlocks.gates.svg_text_alignment, false);
+
+  // 3. Run 51861866179 git-rebase-merge: "feature 分支" vs "C"
+  const featureCOverlapSvg =
+    '<svg viewBox="0 0 720 220">' +
+    '<line x1="80" y1="140" x2="620" y2="140" style="stroke:var(--ink-2)"/>' +
+    '<circle cx="260" cy="140" r="14" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="260" y="90" text-anchor="middle" font-size="13" style="fill:var(--ink)">feature 分支</text>' +
+    '<text x="260" y="106" text-anchor="middle" font-size="13" style="fill:var(--ink)">C</text>' +
+    '</svg>';
+  const rFeatureSvg = validateSvgMarkup(featureCOverlapSvg);
+  assert.equal(rFeatureSvg.ok, false);
+  assert.equal(rFeatureSvg.gates.svg_text_alignment, false);
+  assert.match(rFeatureSvg.errors.join('\n'), /feature 分支/);
+  assert.match(rFeatureSvg.errors.join('\n'), /「C」/);
+  const rFeatureBlocks = validateBlocks(wrapView(featureCOverlapSvg));
+  assert.equal(rFeatureBlocks.ok, false);
+  assert.equal(rFeatureBlocks.gates.svg_text_alignment, false);
+
+  // 4. Normal CJK multi-line spacing (>= 1.45 * fontSize) passes cleanly
+  const validSpacingSvg =
+    '<svg viewBox="0 0 720 260">' +
+    '<rect x="40" y="30" width="280" height="190" rx="10" style="fill:var(--paper);stroke:var(--rule)"/>' +
+    '<line x1="320" y1="120" x2="460" y2="120" style="stroke:var(--ink-2)"/>' +
+    '<text x="180" y="70" text-anchor="middle" font-size="13" style="fill:var(--ink)">搬到 main 末尾重放</text>' +
+    '<text x="180" y="89" text-anchor="middle" font-size="13" style="fill:var(--ink)">历史变成一条直线</text>' +
+    '<text x="180" y="130" text-anchor="middle" font-size="15" style="fill:var(--ink)">拼接</text>' +
+    '<text x="180" y="152" text-anchor="middle" font-size="15" style="fill:var(--ink)">MLP</text>' +
+    '<text x="560" y="100" text-anchor="middle" font-size="16" style="fill:var(--ink)">' +
+    '<tspan x="560">正常多行首行</tspan>' +
+    '<tspan x="560" dy="24">正常多行次行</tspan>' +
+    '</text>' +
+    '</svg>';
+  const rValidSpacing = validateSvgMarkup(validSpacingSvg);
+  assert.equal(rValidSpacing.ok, true, `Valid spacing should pass: ${rValidSpacing.errors.join('; ')}`);
+  assert.equal(rValidSpacing.gates.svg_text_alignment, true);
+  assert.equal(rValidSpacing.metrics.alignmentIssues, 0);
+
+  // 5. Mutually exclusive data-step ("1-1" vs "2") at identical (x, y) passes (data-say without data-step persists at 0.75 opacity, so place separately)
+  const exclusiveStepsSvg =
+    '<svg viewBox="0 0 720 220">' +
+    '<line x1="80" y1="150" x2="620" y2="150" style="stroke:var(--ink-2)"/>' +
+    '<circle cx="240" cy="150" r="14" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<g data-step="1-1"><text x="240" y="90" text-anchor="middle" font-size="14" style="fill:var(--ink)">第一步旧标签</text></g>' +
+    '<g data-step="2"><text x="240" y="90" text-anchor="middle" font-size="14" style="fill:var(--ink)">第二步新标签</text></g>' +
+    '<g data-say="1"><text x="200" y="200" text-anchor="middle" font-size="13" style="fill:var(--ink)">第一页说明</text></g>' +
+    '<g data-say="2"><text x="520" y="200" text-anchor="middle" font-size="13" style="fill:var(--ink)">第二页说明</text></g>' +
+    '</svg>';
+  const rExclusiveSteps = validateBlocks([
+    { t: 'text', md: '分步演示。' },
+    { t: 'view', kind: 'steps', title: '分步替换', alt: '分步替换', steps: [{ md: '第一步' }, { md: '第二步' }], svg: exclusiveStepsSvg },
+  ]);
+  assert.equal(rExclusiveSteps.ok, true, `Exclusive step windows must pass: ${rExclusiveSteps.errors.join('; ')}`);
+  assert.equal(rExclusiveSteps.gates.svg_text_alignment, true);
+
+  // 6. Overlapping data-step windows ("1-2" vs "2") at identical (x, y) fail
+  const overlappingStepsSvg = exclusiveStepsSvg.replace('data-step="1-1"', 'data-step="1-2"');
+  const rOverlappingSteps = validateBlocks([
+    { t: 'text', md: '分步演示。' },
+    { t: 'view', kind: 'steps', title: '分步冲突', alt: '分步冲突', steps: [{ md: '第一步' }, { md: '第二步' }], svg: overlappingStepsSvg },
+  ]);
+  assert.equal(rOverlappingSteps.ok, false);
+  assert.equal(rOverlappingSteps.gates.svg_text_alignment, false);
+  assert.match(rOverlappingSteps.errors.join('\n'), /第一步旧标签/);
+
+  // 7. Guardrails: rotated text, math placeholder text, and opaque solidShapes occlusion do not false-positive
+  const guardrailsSvg =
+    '<svg viewBox="0 0 720 220">' +
+    '<line x1="80" y1="180" x2="640" y2="180" style="stroke:var(--ink-2)"/>' +
+    // Rotated text near another text
+    '<text x="120" y="100" font-size="14" transform="rotate(-90 120 100)" style="fill:var(--ink)">纵轴标题</text>' +
+    '<text x="120" y="100" font-size="14" style="fill:var(--ink)">基准标签</text>' +
+    // Math formula placeholder text
+    '<text x="320" y="100" text-anchor="middle" font-size="14" style="fill:var(--ink)">$x^2 + y^2$</text>' +
+    '<text x="320" y="114" text-anchor="middle" font-size="14" style="fill:var(--ink)">公式说明</text>' +
+    // Opaque solidShape masking lower text
+    '<text x="540" y="100" text-anchor="middle" font-size="14" style="fill:var(--ink)">底层文字</text>' +
+    '<rect x="460" y="70" width="160" height="56" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>' +
+    '<text x="540" y="104" text-anchor="middle" font-size="14" style="fill:var(--ink)">顶层浮卡文字</text>' +
+    '</svg>';
+  const rGuard = validateSvgMarkup(guardrailsSvg);
+  assert.equal(rGuard.ok, true, `Guardrail cases must not false-positive: ${rGuard.errors.join('; ')}`);
+  assert.equal(rGuard.gates.svg_text_alignment, true);
+
+  // 8. Error count remains capped at 5 alignment violations
+  const denseOverlapSvg =
+    '<svg viewBox="0 0 720 220">' +
+    '<line x1="40" y1="180" x2="680" y2="180" style="stroke:var(--ink-2)"/>' +
+    '<circle cx="100" cy="180" r="10" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="200" y="80" text-anchor="middle" font-size="14" style="fill:var(--ink)">重叠一</text>' +
+    '<text x="200" y="84" text-anchor="middle" font-size="14" style="fill:var(--ink)">重叠二</text>' +
+    '<text x="200" y="88" text-anchor="middle" font-size="14" style="fill:var(--ink)">重叠三</text>' +
+    '<text x="200" y="92" text-anchor="middle" font-size="14" style="fill:var(--ink)">重叠四</text>' +
+    '<text x="200" y="96" text-anchor="middle" font-size="14" style="fill:var(--ink)">重叠五</text>' +
+    '</svg>';
+  const rDense = validateSvgMarkup(denseOverlapSvg);
+  assert.equal(rDense.ok, false);
+  assert.equal(rDense.gates.svg_text_alignment, false);
+  assert.ok(rDense.metrics.alignmentIssues > 5);
+  assert.equal(rDense.errors.filter((e) => e.includes('静态文字重叠')).length, 5, `Alignment errors must be capped at 5, got ${rDense.errors.length}`);
+
+  // 9. Cross-step data-say captions in the same slot are auto-hidden by template.html collectCoveredSays,
+  // while same-step data-say overlaps and data-say-vs-label overlaps must still be flagged.
+  const crossStepDataSaySvg =
+    '<svg viewBox="0 0 720 220">' +
+    '<line x1="80" y1="120" x2="640" y2="120" style="stroke:var(--ink-2)"/>' +
+    '<g data-step="1"><circle cx="180" cy="120" r="14" style="fill:var(--accent-soft);stroke:var(--accent)"/><text data-say="1" x="360" y="190" text-anchor="middle" font-size="12" style="fill:var(--ink)">步骤 1：初始化节点</text></g>' +
+    '<g data-step="2"><circle cx="360" cy="120" r="14" style="fill:var(--ok-soft);stroke:var(--ok)"/><text data-say="2" x="360" y="192" text-anchor="middle" font-size="12" style="fill:var(--ink)">步骤 2：激活下一层</text></g>' +
+    '</svg>';
+  const rCrossSay = validateBlocks([
+    { t: 'text', md: '分步旁白替换演示。' },
+    { t: 'view', kind: 'steps', title: '跨步旁白替换', alt: '跨步旁白替换', steps: [{ md: '第一步' }, { md: '第二步' }], svg: crossStepDataSaySvg },
+  ]);
+  assert.equal(rCrossSay.ok, true, `Cross-step data-say captions auto-hidden by collectCoveredSays must pass: ${rCrossSay.errors.join('; ')}`);
+  assert.equal(rCrossSay.gates.svg_text_alignment, true);
+
+  const sameStepDataSaySvg =
+    '<svg viewBox="0 0 720 220">' +
+    '<line x1="80" y1="120" x2="640" y2="120" style="stroke:var(--ink-2)"/>' +
+    '<g data-step="1"><circle cx="180" cy="120" r="14" style="fill:var(--accent-soft);stroke:var(--accent)"/><text data-say="1" x="360" y="188" text-anchor="middle" font-size="13" style="fill:var(--ink)">同页旁白一</text><text data-say="1" x="360" y="192" text-anchor="middle" font-size="13" style="fill:var(--ink)">同页旁白二</text></g>' +
+    '<g data-step="2"><circle cx="360" cy="120" r="14" style="fill:var(--ok-soft);stroke:var(--ok)"/><text data-say="2" x="360" y="192" text-anchor="middle" font-size="13" style="fill:var(--ink)">第二步旁白</text></g>' +
+    '</svg>';
+  const rSameSay = validateBlocks([
+    { t: 'text', md: '同页旁白冲突演示。' },
+    { t: 'view', kind: 'steps', title: '同页旁白冲突', alt: '同页旁白冲突', steps: [{ md: '第一步' }, { md: '第二步' }], svg: sameStepDataSaySvg },
+  ]);
+  assert.equal(rSameSay.ok, false);
+  assert.equal(rSameSay.gates.svg_text_alignment, false);
+  assert.match(rSameSay.errors.join('\n'), /同页旁白一/);
+  assert.match(rSameSay.errors.join('\n'), /同页旁白二/);
+
+  const sayVsLabelSvg =
+    '<svg viewBox="0 0 720 220">' +
+    '<line x1="80" y1="120" x2="640" y2="120" style="stroke:var(--ink-2)"/>' +
+    '<circle cx="360" cy="120" r="14" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="360" y="190" text-anchor="middle" font-size="13" style="fill:var(--ink)">常驻节点标签</text>' +
+    '<g data-step="1"><text data-say="1" x="360" y="192" text-anchor="middle" font-size="13" style="fill:var(--ink)">压住标签的旁白</text></g>' +
+    '<g data-step="2"><text data-say="2" x="360" y="60" text-anchor="middle" font-size="13" style="fill:var(--ink)">第二步旁白</text></g>' +
+    '</svg>';
+  const rSayVsLabel = validateBlocks([
+    { t: 'text', md: '旁白与标签冲突演示。' },
+    { t: 'view', kind: 'steps', title: '旁白压标签', alt: '旁白压标签', steps: [{ md: '第一步' }, { md: '第二步' }], svg: sayVsLabelSvg },
+  ]);
+  assert.equal(rSayVsLabel.ok, false);
+  assert.equal(rSayVsLabel.gates.svg_text_alignment, false);
+  assert.match(rSayVsLabel.errors.join('\n'), /常驻节点标签/);
+  assert.match(rSayVsLabel.errors.join('\n'), /压住标签的旁白/);
 });
 
 test('Layer 3: vendor/vl-svg.js guardTextAlignmentBatch fixes legacy right-shifted SVGs before fitSvgViewBoxBatch', { skip: !CHROME }, async () => {
