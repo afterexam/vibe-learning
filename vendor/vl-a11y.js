@@ -186,17 +186,23 @@
 
   function getFigureTitle(svg, host) {
     const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+    const shown = (el) => {
+      if (!el || !el.querySelector || !el.querySelector('.katex-mathml')) return clean(el && el.textContent);
+      const copy = el.cloneNode(true);
+      copy.querySelectorAll('.katex-mathml').forEach((m) => m.remove());
+      return clean(copy.textContent);
+    };
     if (host) {
       if (host.classList && host.classList.contains('mw')) {
         const b = host.querySelector('.model b');
-        const bt = clean(b && b.textContent);
+        const bt = shown(b);
         if (bt) return bt;
         const link = host.querySelector('a.model');
         const lt = clean(link && link.getAttribute('title'));
         if (lt) return lt;
       }
       const cap = host.querySelector(':scope > .vt');
-      const ct = clean(cap && cap.textContent);
+      const ct = shown(cap);
       if (ct) return ct;
       const aria = clean(host.getAttribute && host.getAttribute('aria-label'));
       if (aria) return aria;

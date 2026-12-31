@@ -65,9 +65,9 @@ test('页面：流断了先问服务端，收着了就不把问题塞回提问�
   const src = fs.readFileSync(path.join(REPO, 'template.html'), 'utf8');
   const i = src.indexOf('async function ask(');
   const body = src.slice(i, src.indexOf('async function settle(', i));
-  const kept = body.indexOf('await serverKept(p.qid)');
+  const kept = body.indexOf('await serverKept(p,');
   const refill = body.indexOf("$('ask-input').value = question");
   assert.ok(kept > 0 && refill > kept, '先问服务端，再决定要不要塞回');
-  assert.match(body.slice(kept, refill), /if \(kept\) \{[\s\S]*?return;/);
-  assert.match(src, /async function serverKept\(qid\)[\s\S]*?api\/rev[\s\S]*?'qa\/' \+ qid/);
+  assert.match(body.slice(kept, refill), /if \(kept[^)]*\) \{[\s\S]*?return;/);
+  assert.match(src, /async function serverKept\(p, [\s\S]*?api\/rev[\s\S]*?'qa\/' \+ qid/);
 });
