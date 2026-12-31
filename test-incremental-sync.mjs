@@ -256,6 +256,8 @@ try {
   // 消费完 ask 响应流
   const askRes = await askPromise;
   await askRes.text();
+  // 没有页面来存这一问，服务端几秒后会补存；和这里要数的请求无关，先撤掉
+  await fetch(`${BASE}/${SLUG}/api/doc?path=qa/${liveId}`, { method: 'DELETE', headers: { Origin: BASE } });
 
   console.log(`[基准] GET api/rev (40KB live): legacy=${legacyKB.toFixed(2)} KB, excludeLive=${exKB.toFixed(2)} KB, observer steady=${obsSteadyKB.toFixed(2)} KB, observer delta=${obsDeltaKB.toFixed(2)} KB`);
   assert(legacyKB > 39, `legacy api/rev 应 > 39 KB，实际 ${legacyKB.toFixed(2)} KB`);
@@ -583,6 +585,8 @@ try {
     }
   }
   await (await ask2).text();
+  // 没有页面来存这一问，服务端几秒后会补存；和这里要数的请求无关，先撤掉
+  await fetch(`${BASE}/${SLUG}/api/doc?path=qa/${liveId2}`, { method: 'DELETE', headers: { Origin: BASE } });
   console.log('[测试 3f] 浏览器观察者实时流:', { sawOffsetParam, sawResetRendered });
   assert.equal(sawOffsetParam, true, '观察者标签页轮询应携带 liveOffsets 参数');
   assert.equal(sawResetRendered, true, '观察者标签页在 reset 后应干净替换缓冲并渲染新内容');

@@ -416,6 +416,7 @@ async function handle(req, res) {
       const body = await readBody(req, res);
       if (body === undefined) return;
       await writeJsonAsync(f, body);
+      settleUnsaved(f);
       return json(res, 200, { ok: true });
     }
     case 'DELETE doc': {
@@ -423,6 +424,7 @@ async function handle(req, res) {
       const f = docFile(data, p.get('path'));
       if (!f) return json(res, 400, { error: 'path' });
       const to = path.join(ROOT, '_deleted', slug + '-备注', path.relative(data, f));
+      settleUnsaved(f);
       await enqueuePathWrite(f, async () => {
         try {
           await fsp.mkdir(path.dirname(to), { recursive: true });
@@ -3671,8 +3673,23 @@ function cancelAsk(res, dir, id) {
   if (!ID.test(id)) return json(res, 400, { error: 'id' });
   const key = dir + '\0' + id;
   const run = LIVE_ASKS.get(key);
-  if (run) { CANCELLED.add(key); setTimeout(() => CANCELLED.delete(key), 60000); }
+  if (run) { CANCELLED.add(key); setTimeout(() => CANCELLED.delete(key), 60000).unref(); run.kill(); }
   return json(res, 200, { ok: true, live: !!run });
+}
+const UNSAVED = new Map();
+const UNSAVED_WAIT = 8000;
+function settleUnsaved(f) {
+  clearTimeout(UNSAVED.get(f));
+  UNSAVED.delete(f);
+}
+function saveIfPageDidNot(dir, f, doc) {
+  settleUnsaved(f);
+  UNSAVED.set(f, setTimeout(() => {
+    UNSAVED.delete(f);
+    if (fs.existsSync(f) || !fs.existsSync(path.join(dir, 'topic.json'))) return;
+    try { writeJson(f, doc); } catch (e) { return void capture(e, { tags: { phase: 'answer', error_code: e.code }, extra: { slug: path.basename(dir), node_id: doc.id }, fingerprint: ['save-answer-failed', e.code] }); }
+    console.log(new Date().toISOString(), '页面没存上，服务端补存', path.basename(dir), doc.id);
+  }, UNSAVED_WAIT).unref());
 }
 
 async function ask(req, res, dir) {
@@ -3731,6 +3748,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
   let finished = false;
   let detached = false;
   let cancelled = false;
+  let leaving = null;
   let activeRun = null;
   const activeRuns = new Set(); // 定向修图时可能几张图同时在修
   const controller = {
@@ -3744,8 +3762,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
   res.on('close', () => {
     if (finished) return;
     if (!qa) return controller.kill();
-    setTimeout(() => {
-      if (finished) return;
+    leaving = sleep(1500).then(() => {
       if (CANCELLED.has(key)) { CANCELLED.delete(key); return controller.kill(); }
       detached = true;
       const f = path.join(dir, 'data', 'qa', qa.id + '.json');
@@ -3753,7 +3770,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
         try { writeJson(f, { ...qa, pending: true, blocks: [{ t: 'text', md: '（还在回答。关了页面也会接着答完，答好了这里会自动换成回答。）' }] }); } catch { /* 项目被删了 */ }
       }
       console.log(new Date().toISOString(), '页面断开，后台接着答', path.basename(dir), qa.id);
-    }, 1500);
+    });
   });
 
   let finalResult = null;
@@ -3863,6 +3880,8 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
     }
   }
 
+  if (leaving) await leaving;
+  if (cancelled && !finalResult?.error) finalResult = { error: 'cancelled', text: '' };
   finished = true;
   if (live) {
     live.done = true;
@@ -3935,6 +3954,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
     console.log(new Date().toISOString(), '后台答完，已存', path.basename(dir), qa.id, r.error || (validationOk ? 'ok' : kept ? 'kept_with_issues' : 'validation_failed'), text.length + ' 字');
     return;
   }
+  if (qa && kept) saveIfPageDidNot(dir, path.join(dir, 'data', 'qa', qa.id + '.json'), { ...qa, raw: r.text, ...(dropped ? { dropped } : {}) });
   if (res.destroyed || res.writableEnded) return;
   if (r.error) {
     res.end(JSON.stringify({ error: r.error, message: r.message, text: r.text }) + '\n');
