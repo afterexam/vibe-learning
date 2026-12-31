@@ -17,7 +17,7 @@
 | 放到公网上，不能谁都进得来 | 密码门、登录限流、域名和来源校验、页面安全头；登录和权限各收在一个文件里，有测试守着 | [`access.mjs`](access.mjs)、[`permissions.mjs`](permissions.mjs) |
 | AI 画的图时好时坏 | 每个回答过 12 项检查（页数对不对、颜色看不看得清、箭头压没压到字、公式有没有写错……），不合格就把具体问题告诉模型，只让它重做出问题的那一块 | [`visual-validator.mjs`](visual-validator.mjs)、[`answer-repair.mjs`](answer-repair.mjs) |
 | 不想绑死一家 AI | 除了 Claude Code，还能接 OpenAI 兼容接口和 Antigravity | [`serve.mjs`](serve.mjs) 的 `startAgent()` |
-| 改一处坏一处 | 离线测试用会出错的假模型跑；另有真模型每天画图打分 | [`docs/ci.md`](docs/ci.md) |
+| 改一处坏一处 | 离线测试用会出错的假模型跑；有改动的日子，真模型每天画图打分 | [`docs/ci.md`](docs/ci.md) |
 | 上线靠手工，坏了没人知道 | 每天夜里自动上线：先备份，换上后检查网站，不正常就退回上一版；出错报到 Sentry | [`docs/deploy.md`](docs/deploy.md) |
 | 不知道哪些回答不好 | 每个回答能点赞点踩、写原因；照着踩改之前，必须先重现那个毛病 | [`feedback.mjs`](feedback.mjs)、[`AGENTS.md`](AGENTS.md) |
 | 学过的东西散在各处 | 定期整理成一份学习画像；还能授权 Claude、Gemini 只读地查 | [`profile.mjs`](profile.mjs)、[`mcp-read.mjs`](mcp-read.mjs) |
