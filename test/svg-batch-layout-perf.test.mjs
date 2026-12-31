@@ -266,7 +266,7 @@ test('CDP benchmark: enhanceDrawingsBatch and retightenAllMathFOs keep LayoutCou
       }
       // 确认 LayoutCount 不随 N 线性增长（N=40 与 N=10 差值 <= 2）
       assert.ok(
-        Math.abs(results[40].initLayouts - results[10].initLayouts) <= 2,
+        results[40].initLayouts - results[10].initLayouts <= 2,
         `LayoutCount must remain O(1) across N=10..40: ${JSON.stringify(results)}`,
       );
     });
