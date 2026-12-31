@@ -1,9 +1,10 @@
 // 定向修图：回答没过视觉校验时，不整段重答，只把出问题的那一块（或缺的那张图）交给模型重写，再拼回原位。
 // 已经写好的文字和合格的图原样留着（学习者一直看得到），整段回答也不会因为一张图坏了就丢掉。
 // 被 serve.mjs 用；零外部依赖，纯函数 + 一个可注入模型调用的 repairAnswer，方便用假模型测。
-import { fixEscapes, validateViewBlock, validateBlockMath, validateAnswer, MAX_LABEL_UNITS, MAX_LABEL_TOTAL_UNITS, MAX_SAY_UNITS_PER_STEP } from './visual-validator.mjs';
+import { fixEscapes, hasNonFenceResidual, validateViewBlock, validateBlockMath, validateAnswer, MAX_LABEL_UNITS, MAX_LABEL_TOTAL_UNITS, MAX_SAY_UNITS_PER_STEP } from './visual-validator.mjs';
 
 export const DEFAULT_REPAIR_ATTEMPTS = 2;
+const OUTER_PROSE_WARN_CHARS = 80;
 const NEIGHBOR_CHARS = 600;
 const ANSWER_CONTEXT_CHARS = 3000;
 const QUESTION_CHARS = 1200;
@@ -269,15 +270,63 @@ async function mapLimit(items, limit, fn) {
   return out;
 }
 
+const FENCE_LINE_RE = /^[ \t]*```[a-zA-Z0-9_-]*[ \t]*$/;
+
+// 检查首槽位前、相邻槽位间与末槽位后是否存在非空白残余文本，并统计被剥离的有效字符数
+function inspectOuterResidual(src, slots) {
+  if (!slots.length) return { hasResidual: false, residualChars: 0 };
+  let hasResidual = false;
+  let residualChars = 0;
+  let cursor = 0;
+  const check = (seg) => {
+    if (!hasNonFenceResidual(seg)) return;
+    hasResidual = true;
+    residualChars += seg.split(/\r?\n/).filter((line) => !FENCE_LINE_RE.test(line)).join('').trim().length;
+  };
+  for (const s of slots) {
+    check(src.slice(cursor, s.start));
+    cursor = s.end;
+  }
+  check(src.slice(cursor));
+  return { hasResidual, residualChars };
+}
+
+// 拼回最终回答：需要清理块外残余文本时，仅将未丢弃的槽位规范化为单行 JSON 并用换行连接；
+// 否则原样保留未改动块与块间文本，仅替换修改块、去掉丢弃块，并将补的图插在第一段话后面。
+function assembleAnswer(src, slots, insert, { prose, stripOuterResidual }) {
+  const at = slots.findIndex((s) => !s.dropped && s.obj && (s.obj.t === 'text' || s.obj.t === 'fold'));
+  if (stripOuterResidual) {
+    const lines = [];
+    if (insert && at < 0) lines.push(JSON.stringify(insert));
+    slots.forEach((s, idx) => {
+      if (!s.dropped) lines.push(s.obj ? JSON.stringify(s.obj) : s.raw);
+      if (insert && idx === at) lines.push(JSON.stringify(insert));
+    });
+    return lines.join('\n');
+  }
+  const pieces = [];
+  let cursor = 0;
+  if (insert && at < 0) pieces.push(JSON.stringify(insert) + '\n');
+  slots.forEach((s, idx) => {
+    if (!s.synthetic) pieces.push(src.slice(cursor, s.start));
+    cursor = s.end;
+    if (!s.dropped) pieces.push(s.raw);
+    else { const m = /^[ \t]*\r?\n/.exec(src.slice(s.end)); if (m) cursor += m[0].length; } // 去掉的块连它那一行的换行一起去掉
+    if (insert && idx === at) pieces.push('\n' + JSON.stringify(insert));
+  });
+  if (!prose) pieces.push(src.slice(cursor));
+  return pieces.join('');
+}
+
 // 定向修复整段回答。
 //   text：模型的原始输出；question：学习者的问题；run(prompt, meta) → Promise<{ text, error }>：调一次模型（不流给页面）。
 //   onStatus(s)：告诉页面在修哪张图；maxAttempts：每块最多修几轮（默认 2）。
-// 返回 { text, changed, cancelled, repaired, dropped, bestEffort, inserted, calls, rounds, targets, validation, details }
+// 返回 { text, changed, cancelled, repaired, dropped, bestEffort, inserted, strippedOuterChars, calls, rounds, targets, validation, details }
 export async function repairAnswer({ text, question = '', context = null, run, onStatus = () => {}, maxAttempts = DEFAULT_REPAIR_ATTEMPTS, requireView = true, concurrency = 3 } = {}) {
   const src = String(text ?? '');
   const isCard = !!(context && context.card === true);
   const validateOpts = { card: isCard };
-  const result = { text: src, changed: false, cancelled: false, repaired: 0, dropped: 0, bestEffort: 0, inserted: 0, calls: 0, rounds: 0, targets: 0, validation: null, details: [] };
+  const result = { text: src, changed: false, cancelled: false, repaired: 0, dropped: 0, bestEffort: 0, inserted: 0, strippedOuterChars: 0, calls: 0, rounds: 0, targets: 0, validation: null, details: [] };
   if (!src.trim()) { result.validation = validateAnswer(src, { requireView, card: isCard }); return result; }
 
   let { slots } = scanAnswer(src);
@@ -288,6 +337,8 @@ export async function repairAnswer({ text, question = '', context = null, run, o
     const obj = { t: 'text', md: src.trim() };
     slots = [{ start: 0, end: src.length, raw: JSON.stringify(obj), obj, normalized: false, parseError: null, truncated: false, synthetic: true }];
   }
+  const outer = prose ? { hasResidual: false, residualChars: 0 } : inspectOuterResidual(src, slots);
+  const stripOuterResidual = outer.hasResidual;
 
   // 每个出问题的块是一个目标；解析得了但引号没转义的，规范化重写一下就好，不用调模型
   let viewNo = 0;
@@ -413,23 +464,17 @@ export async function repairAnswer({ text, question = '', context = null, run, o
     result.inserted = 1;
   }
 
-  const touched = slots.some((s) => s.rewritten || s.dropped) || insert != null;
+  const touched = slots.some((s) => s.rewritten || s.dropped) || insert != null || stripOuterResidual;
   if (touched) {
-    // 拼回去：没动的块和块之间的原文原样保留，改了的换成新的一行，去掉的留空，补的图插在第一段话后面
-    let at = slots.findIndex((s) => !s.dropped && s.obj && (s.obj.t === 'text' || s.obj.t === 'fold'));
-    const pieces = [];
-    let cursor = 0;
-    if (insert && at < 0) pieces.push(JSON.stringify(insert) + '\n');
-    slots.forEach((s, idx) => {
-      if (!s.synthetic) pieces.push(src.slice(cursor, s.start));
-      cursor = s.end;
-      if (!s.dropped) pieces.push(s.raw);
-      else { const m = /^[ \t]*\r?\n/.exec(src.slice(s.end)); if (m) cursor += m[0].length; } // 去掉的块连它那一行的换行一起去掉
-      if (insert && idx === at) pieces.push('\n' + JSON.stringify(insert));
-    });
-    if (!prose) pieces.push(src.slice(cursor));
-    result.text = pieces.join('');
+    result.text = assembleAnswer(src, slots, insert, { prose, stripOuterResidual });
     result.changed = result.text !== src;
+    if (stripOuterResidual) {
+      result.strippedOuterChars = outer.residualChars;
+      const hasTextSlot = slots.some((s) => !s.dropped && s.obj && (s.obj.t === 'text' || s.obj.t === 'fold'));
+      if (!hasTextSlot && outer.residualChars > OUTER_PROSE_WARN_CHARS) {
+        result.details.push({ target: 'outer_prose', ok: true, strippedChars: outer.residualChars, noTextSlot: true });
+      }
+    }
   }
   result.validation = validateAnswer(result.text, { requireView, card: isCard });
   return result;

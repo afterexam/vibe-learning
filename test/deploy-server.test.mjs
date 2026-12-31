@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -54,7 +54,7 @@ ${process.execPath} ${at('app')}/serve.mjs run >/dev/null 2>&1 &
 echo $! > ${at('pid')}\n`);
 
   // 现在线上的一版。busy 改成看一个文件，好模拟「正在回答」
-  build(at('deploy', 'releases', 'first'), (edit) => edit('serve.mjs', 'busy: LIVE_ASKS.size > 0', `busy: fs.existsSync(${JSON.stringify(at('answering'))})`));
+  build(at('deploy', 'releases', 'first'), (edit) => edit('serve.mjs', 'busy: isBusy()', `busy: fs.existsSync(${JSON.stringify(at('answering'))})`));
   fs.symlinkSync(at('deploy', 'releases', 'first'), at('app'));
   execFileSync('sh', [at('restart.sh')], { env, stdio: 'ignore' });
   const vl = async () => { try { return await (await fetch(base + '/__vl')).json(); } catch { return null; } };
@@ -140,13 +140,63 @@ echo $! > ${at('pid')}\n`);
   });
 });
 
-test('上线流程：只有 main 能用钥匙，默认关着，自动合并后会启动它', () => {
-  const read = (f) => fs.readFileSync(path.join(REPO, '.github', 'workflows', f), 'utf8');
-  const [deploy, notify] = read('deploy.yml').split(/^ {2}notify:$/m);
-  assert.match(deploy, /vars\.VL_DEPLOY == 'on' && github\.ref == 'refs\/heads\/main'/);
+const read = (f) => fs.readFileSync(path.join(REPO, '.github', 'workflows', f), 'utf8');
+
+test('上线流程：只有 main 能用钥匙，默认关着，合并不会马上上线', () => {
+  const yml = read('deploy.yml');
+  const [when, deploy, notify] = yml.slice(yml.indexOf('jobs:')).split(/^ {2}(?:deploy|notify):$/m);
+  assert.match(when, /if: vars\.VL_DEPLOY == 'on' && github\.ref == 'refs\/heads\/main'/);
+  assert.match(deploy, /needs: when\n {4}if: needs\.when\.outputs\.go == 'true'/);
+  assert.doesNotMatch(when, /secrets\.|environment: production/);
   assert.match(deploy, /^ {4}environment: production$/m);
   assert.match(deploy, /StrictHostKeyChecking=yes/);
   assert.doesNotMatch(deploy, /: write/);
   assert.doesNotMatch(notify, /secrets\./);
-  assert.match(read('stitch-auto-merge.yml'), /- name: Deploy\n\s+if: steps\.merge\.outputs\.merged == 'true'[\s\S]*?workflow_id: 'deploy\.yml', ref: 'main'/);
+  assert.doesNotMatch(yml, /workflow_run:/);
+  assert.doesNotMatch(read('stitch-auto-merge.yml'), /deploy\.yml/);
+});
+
+// 把工作流里某一步的脚本取出来真的跑，gh 和 date 换成假的
+function runStep(name, { cwd, files, env = {} }) {
+  const lines = read('deploy.yml').split('\n');
+  const at = lines.findIndex((l) => l.trim() === `- name: ${name}`);
+  const start = lines.findIndex((l, i) => i > at && l.trim() === 'run: |') + 1;
+  let end = start;
+  while (end < lines.length && (!lines[end].trim() || lines[end].startsWith(' '.repeat(10)))) end++;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-step-'));
+  for (const [f, body] of Object.entries(files)) fs.writeFileSync(path.join(tmp, f), '#!/bin/bash\n' + body, { mode: 0o755 });
+  const out = path.join(tmp, 'out');
+  fs.writeFileSync(out, '');
+  const r = spawnSync('bash', ['-c', lines.slice(start, end).map((l) => l.slice(10)).join('\n')], {
+    cwd: cwd || tmp, encoding: 'utf8', env: { ...process.env, PATH: tmp + ':' + process.env.PATH, GITHUB_OUTPUT: out, GITHUB_REPOSITORY: 'o/r', ...env },
+  });
+  const res = { code: r.status, out: fs.readFileSync(out, 'utf8').trim(), log: r.stdout + r.stderr };
+  fs.rmSync(tmp, { recursive: true, force: true });
+  return res;
+}
+
+test('什么时候上：定时的只在夜里放行，一晚一次；手动的随时上', { skip: process.platform === 'win32' }, () => {
+  const go = (event, hour, last) => runStep('Tonight, once', {
+    files: { gh: `echo "${last}"`, date: `case "$*" in *%H*) echo ${hour};; *) echo 2030-01-02;; esac` },
+    env: { GITHUB_EVENT_NAME: event },
+  }).out === 'go=true';
+  assert.equal(go('schedule', '20', '2030-01-01T21:00:00Z'), true, '昨晚上过，今晚还要上');
+  assert.equal(go('schedule', '19', '2030-01-02T12:00:00Z'), true, '白天手动上过，夜里照上');
+  assert.equal(go('schedule', '23', ''), true, '从来没上过');
+  assert.equal(go('schedule', '22', '2030-01-02T19:30:00Z'), false, '今晚已经上过');
+  for (const h of ['00', '08', '09', '18']) assert.equal(go('schedule', h, ''), false, h + ' 点不是夜里');
+  assert.equal(go('workflow_dispatch', '08', '2030-01-02T19:30:00Z'), true);
+});
+
+test('上哪一个：main 上最近一个测过的；都没测过就报错', { skip: process.platform === 'win32' }, (t) => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-pick-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const git = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.hooksPath=/dev/null', ...a], { cwd, encoding: 'utf8' }).stdout.trim();
+  git('init', '-q');
+  const shas = ['a', 'b', 'c'].map((m) => { git('commit', '-q', '--allow-empty', '-m', m); return git('rev-parse', 'HEAD'); });
+  const pick = (green) => { git('checkout', '-q', shas[2]); return runStep('Newest commit that passed test', { cwd, files: { gh: `case "$2" in ${green.map((s) => `*${s}*`).join('|') || 'none'}) echo 1;; *) echo 0;; esac` } }); };
+  assert.equal(pick([shas[0], shas[2]]).out, 'sha=' + shas[2]);
+  assert.equal(pick([shas[0], shas[1]]).out, 'sha=' + shas[1]);
+  assert.equal(git('rev-parse', 'HEAD'), shas[1], '打包的就是选中的那个');
+  assert.equal(pick([]).code, 1);
 });

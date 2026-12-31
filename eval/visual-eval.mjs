@@ -11,7 +11,8 @@
 //   VL_EVAL_OPENAI_KEY    这个接口的 key（可以为空，自建反代不要 key 时）
 //   VL_EVAL_OPENAI_MODEL  模型名
 //   VL_EVAL_WAJO_KEY      均衡模式（balanced，Wajo Fo）的 key，wak_ 开头
-//   VL_EVAL_FAST_KEY      快速模式（fast，aibqh.tech/llm 的 free-pool）的 key
+//   VL_EVAL_FAST_BASE     快速模式（fast，free-pool）的 OpenAI 兼容接口地址，到 /v1 为止
+//   VL_EVAL_FAST_KEY      快速模式（fast，free-pool）的 key
 //   VL_EVAL_MODE          不传 --mode 时用；都没有时：有 Wajo key 用 balanced，否则有接口地址用 deep，否则有快速 key 用 fast
 //   CHROME                Chrome 路径；不写就找常见位置
 // 输出（--out，默认 eval-out/）：results.json、summary.md、screens/*.png、answers/*.txt、serve.log
@@ -1011,15 +1012,16 @@ async function main() {
   const E = (k) => String(env[k] || '').trim();
 
   // ---------- 配置检查（只说缺哪个名字，从不打印值）----------
-  const conf = { base: E('VL_EVAL_OPENAI_BASE').replace(/\/+$/, ''), key: E('VL_EVAL_OPENAI_KEY'), model: E('VL_EVAL_OPENAI_MODEL'), wajo: E('VL_EVAL_WAJO_KEY'), fast: E('VL_EVAL_FAST_KEY') };
-  let mode = opt('mode', E('VL_EVAL_MODE')) || (conf.wajo ? 'balanced' : conf.base ? 'deep' : conf.fast ? 'fast' : '');
+  const conf = { base: E('VL_EVAL_OPENAI_BASE').replace(/\/+$/, ''), key: E('VL_EVAL_OPENAI_KEY'), model: E('VL_EVAL_OPENAI_MODEL'), wajo: E('VL_EVAL_WAJO_KEY'), fast: E('VL_EVAL_FAST_KEY'), fastBase: E('VL_EVAL_FAST_BASE').replace(/\/+$/, '') };
+  let mode = opt('mode', E('VL_EVAL_MODE')) || (conf.wajo ? 'balanced' : conf.base ? 'deep' : (conf.fast && conf.fastBase) ? 'fast' : '');
   if (DRY) mode = 'deep';
   const problems = [];
-  if (!['deep', 'balanced', 'fast'].includes(mode)) problems.push('没有可用的模式：至少要给 VL_EVAL_WAJO_KEY，或 VL_EVAL_OPENAI_BASE + VL_EVAL_OPENAI_MODEL，或 VL_EVAL_FAST_KEY（mode=' + JSON.stringify(mode) + '）');
+  if (!['deep', 'balanced', 'fast'].includes(mode)) problems.push('没有可用的模式：至少要给 VL_EVAL_WAJO_KEY，或 VL_EVAL_OPENAI_BASE + VL_EVAL_OPENAI_MODEL，或 VL_EVAL_FAST_BASE + VL_EVAL_FAST_KEY（mode=' + JSON.stringify(mode) + '）');
   if (!DRY && mode === 'deep') { if (!conf.base) problems.push('deep 模式缺 VL_EVAL_OPENAI_BASE'); if (!conf.model) problems.push('deep 模式缺 VL_EVAL_OPENAI_MODEL'); }
   if (!DRY && mode === 'balanced' && !conf.wajo) problems.push('balanced 模式缺 VL_EVAL_WAJO_KEY');
-  if (!DRY && mode === 'fast' && !conf.fast) problems.push('fast 模式缺 VL_EVAL_FAST_KEY');
+  if (!DRY && mode === 'fast') { if (!conf.fast) problems.push('fast 模式缺 VL_EVAL_FAST_KEY'); if (!conf.fastBase) problems.push('fast 模式缺 VL_EVAL_FAST_BASE'); }
   if (conf.base && !/^https?:\/\//.test(conf.base)) problems.push('VL_EVAL_OPENAI_BASE 要以 http:// 或 https:// 开头');
+  if (conf.fastBase && !/^https?:\/\//.test(conf.fastBase)) problems.push('VL_EVAL_FAST_BASE 要以 http:// 或 https:// 开头');
   let qdoc;
   try { qdoc = JSON.parse(fs.readFileSync(QFILE, 'utf8')); } catch (e) { problems.push('读不了题目文件 ' + QFILE + '：' + e.message); }
   let questions = (qdoc?.questions || []).filter((x) => x && typeof x.q === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(x.id || ''));
@@ -1030,7 +1032,7 @@ async function main() {
   if (problems.length) { console.error('配置不对：\n' + problems.map((p) => '- ' + p).join('\n')); process.exit(2); }
 
   // 写出去的任何文字都先把 key 和接口地址抹掉
-  const SECRETS = [conf.key, conf.wajo, conf.fast, conf.base].filter((s) => s && s.length >= 6);
+  const SECRETS = [conf.key, conf.wajo, conf.fast, conf.base, conf.fastBase].filter((s) => s && s.length >= 6);
   const redact = (s) => SECRETS.reduce((t, k) => t.split(k).join('***'), String(s));
   const write = (f, s) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, typeof s === 'string' ? redact(s) : s); };
 
@@ -1087,6 +1089,7 @@ async function main() {
     if (llm.key) childEnv.VIBE_LEARNING_OPENAI_KEY = llm.key;
     if (llm.wajo) childEnv.VIBE_LEARNING_WAJO_KEY = llm.wajo;
     if (llm.fast) childEnv.VIBE_LEARNING_FAST_KEY = llm.fast;
+    if (llm.fastBase) childEnv.VIBE_LEARNING_FAST_BASE = llm.fastBase;
     const logFile = path.join(OUT, 'serve.log');
     const chunks = [];
     const p = spawn(process.execPath, [path.join(REPO, 'serve.mjs'), 'run'], { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });

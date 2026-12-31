@@ -457,11 +457,21 @@
     fo.setAttribute('y', top);
     fo.setAttribute('width', W);
     fo.setAttribute('height', H);
+    const hasExplicitAnchor = Boolean(
+      anchorOverride ||
+      el.hasAttribute('text-anchor') ||
+      (el.style && el.style.textAnchor) ||
+      parentText.hasAttribute('text-anchor') ||
+      (parentText.style && parentText.style.textAnchor)
+    );
+    const hasTransform = el.hasAttribute('transform') || parentText.hasAttribute('transform');
     fo.dataset.vlmX = String(x);
     fo.dataset.vlmY = String(y);
     fo.dataset.vlmFs = String(fs);
     fo.dataset.vlmAnchor = anchor;
     fo.dataset.vlmBase = base;
+    if (hasExplicitAnchor) fo.dataset.vlmAnchorExplicit = '1';
+    if (hasTransform) fo.dataset.vlmHasTransform = '1';
     const cls = [parentText.getAttribute('class') || '', el !== parentText ? el.getAttribute('class') || '' : '', 'vlm-fo'].filter(Boolean).join(' ').trim();
     fo.setAttribute('class', cls);
     for (const a of FO_COPY_ATTRS) {
@@ -520,11 +530,20 @@
     fo.setAttribute('y', top);
     fo.setAttribute('width', W);
     fo.setAttribute('height', H);
+    const hasExplicitAnchor = Boolean(
+      firstEl.hasAttribute('text-anchor') ||
+      (firstEl.style && firstEl.style.textAnchor) ||
+      parentText.hasAttribute('text-anchor') ||
+      (parentText.style && parentText.style.textAnchor)
+    );
+    const hasTransform = parentText.hasAttribute('transform') || segs.some((seg) => seg.el && seg.el.hasAttribute('transform'));
     fo.dataset.vlmX = String(x);
     fo.dataset.vlmY = String(y);
     fo.dataset.vlmFs = String(fs);
     fo.dataset.vlmAnchor = anchor;
     fo.dataset.vlmBase = base;
+    if (hasExplicitAnchor) fo.dataset.vlmAnchorExplicit = '1';
+    if (hasTransform) fo.dataset.vlmHasTransform = '1';
     const cls = [parentText.getAttribute('class') || '', 'vlm-fo'].filter(Boolean).join(' ').trim();
     fo.setAttribute('class', cls);
     for (const a of FO_COPY_ATTRS) {
@@ -1177,19 +1196,12 @@
     }
   }
 
-  function guardTextAlignmentBatch(items) {
-    if (!items || !items.length) return 0;
-    const svgs = [];
-    for (const it of items) {
-      const svg = it && it.nodeType === 1 ? it : it && it.svg;
-      if (svg && svg.nodeType === 1 && svg.isConnected) svgs.push(svg);
-    }
-    if (!svgs.length) return 0;
-
+  // 阶段 1（纯 DOM 属性读写，不触发回流）：补齐多行 <tspan dy> 省略的 x 坐标
+  function normalizeTspanLineXBatch(svgs) {
+    if (!svgs || !svgs.length) return 0;
     let fixedCount = 0;
-
-    // 阶段 1（纯 DOM 属性读写，不触发回流）：补齐多行 <tspan dy> 省略的 x 坐标
     for (const svg of svgs) {
+      if (!svg || svg.nodeType !== 1 || !svg.isConnected) continue;
       svg.querySelectorAll('text').forEach((text) => {
         if (text.closest('defs, marker, clipPath, mask, title, desc, foreignObject, [data-say]')) return;
         const tspans = text.querySelectorAll('tspan');
@@ -1224,8 +1236,27 @@
         }
       });
     }
+    return fixedCount;
+  }
 
-    // 阶段 2（跨 SVG 纯读阶段）：实测可见 <text> 与下层覆盖 <rect> 的包围盒，筛选居中漏写 text-anchor 且右溢的元素
+  function guardTextAlignmentBatch(items, options) {
+    if (!items || !items.length) return 0;
+    const svgs = [];
+    for (const it of items) {
+      const svg = it && it.nodeType === 1 ? it : it && it.svg;
+      if (svg && svg.nodeType === 1 && svg.isConnected) svgs.push(svg);
+    }
+    if (!svgs.length) return 0;
+
+    const opts = options || {};
+    let fixedCount = 0;
+
+    // 阶段 1（纯 DOM 属性读写，不触发回流）：补齐多行 <tspan dy> 省略的 x 坐标
+    if (!opts.skipTspanX) {
+      fixedCount += normalizeTspanLineXBatch(svgs);
+    }
+
+    // 阶段 2（跨 SVG 纯读阶段）：实测可见 <text>、已紧缩 <foreignObject.vlm-fo> 与下层覆盖 <rect> 的包围盒，筛选居中漏写 text-anchor 且右溢的元素
     const anchorWrites = [];
     for (const svg of svgs) {
       let invSvgCTM = null;
@@ -1236,7 +1267,7 @@
         invSvgCTM = null;
       }
       const rectBoxes = [];
-      for (const el of svg.querySelectorAll('rect, text')) {
+      for (const el of svg.querySelectorAll('rect, text, foreignObject.vlm-fo')) {
         const tag = el.tagName.toLowerCase();
         if (tag === 'rect') {
           if (el.closest('defs, marker, clipPath, mask, foreignObject, .st-off')) continue;
@@ -1251,25 +1282,52 @@
           continue;
         }
         if (!rectBoxes.length) continue;
-        const text = el;
-        if (text.closest('defs, marker, clipPath, mask, title, desc, foreignObject, .st-off, [data-say]')) continue;
-        if (text.getAttribute('data-vl-align-fixed') === '1') continue;
-        if (!(text.textContent || '').trim()) continue;
-        if (text.hasAttribute('transform')) continue;
-        if (text.hasAttribute('text-anchor') || (text.style && text.style.textAnchor)) continue;
-        const rawX = text.getAttribute('x');
-        const rawY = text.getAttribute('y');
-        const xVal = rawX != null ? parseFloat(rawX) : NaN;
-        const yVal = rawY != null ? parseFloat(rawY) : NaN;
-        if (!Number.isFinite(xVal) || !Number.isFinite(yVal)) continue;
-        const cs = getComputedStyle(text);
-        if (cs.display === 'none' || cs.visibility === 'hidden') continue;
-        const anchor = (cs.textAnchor || 'start').toLowerCase();
-        if (anchor !== 'start') continue;
+
+        const isFo = tag === 'foreignobject';
+        let xVal = NaN;
+        let yVal = NaN;
+        let boxW = 0;
+
+        if (isFo) {
+          if (el.closest('defs, marker, clipPath, mask, title, desc, .st-off, [data-say]')) continue;
+          if (el.parentElement && el.parentElement.closest('foreignObject')) continue;
+          if (el.getAttribute('data-vl-align-fixed') === '1') continue;
+          if (el.dataset.vlmTight !== '1') continue;
+          if (el.dataset.vlmAnchorExplicit === '1') continue;
+          if (el.dataset.vlmHasTransform === '1' || el.hasAttribute('transform')) continue;
+          const anchor = (el.dataset.vlmAnchor || 'start').toLowerCase();
+          if (anchor !== 'start') continue;
+          xVal = el.dataset.vlmX != null ? parseFloat(el.dataset.vlmX) : NaN;
+          yVal = el.dataset.vlmY != null ? parseFloat(el.dataset.vlmY) : NaN;
+          if (!Number.isFinite(xVal) || !Number.isFinite(yVal)) continue;
+          const cs = getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+        } else {
+          const text = el;
+          if (text.closest('defs, marker, clipPath, mask, title, desc, foreignObject, .st-off, [data-say]')) continue;
+          if (text.getAttribute('data-vl-align-fixed') === '1') continue;
+          if (!(text.textContent || '').trim()) continue;
+          if (text.hasAttribute('transform')) continue;
+          if (text.hasAttribute('text-anchor') || (text.style && text.style.textAnchor)) continue;
+          const rawX = text.getAttribute('x');
+          const rawY = text.getAttribute('y');
+          xVal = rawX != null ? parseFloat(rawX) : NaN;
+          yVal = rawY != null ? parseFloat(rawY) : NaN;
+          if (!Number.isFinite(xVal) || !Number.isFinite(yVal)) continue;
+          const cs = getComputedStyle(text);
+          if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+          const anchor = (cs.textAnchor || 'start').toLowerCase();
+          if (anchor !== 'start') continue;
+        }
+
         let bbox = null;
-        try { bbox = text.getBBox(); } catch { bbox = null; }
+        try { bbox = el.getBBox(); } catch { bbox = null; }
         if (!bbox || bbox.width <= 0 || bbox.height <= 0) continue;
-        const tb = mapBBoxToSvg(text, bbox, invSvgCTM);
+        if (isFo) {
+          const attrW = parseFloat(el.getAttribute('width'));
+          boxW = Number.isFinite(attrW) && attrW > 0 ? attrW : bbox.width;
+        }
+        const tb = mapBBoxToSvg(el, bbox, invSvgCTM);
         if (!tb) continue;
         const ax = tb.rel ? (tb.rel.a * xVal + tb.rel.c * yVal + tb.rel.e) : xVal;
         const ay = tb.rel ? (tb.rel.b * xVal + tb.rel.d * yVal + tb.rel.f) : yVal;
@@ -1296,15 +1354,25 @@
           leftGap >= best.width * 0.35 &&
           rightGap <= Math.max(16, best.width * 0.15);
         if (overflowsRight || stronglyRightBiased) {
-          anchorWrites.push(text);
+          anchorWrites.push(isFo ? { type: 'fo', el, xVal, boxW } : { type: 'text', el });
         }
       }
     }
 
-    // 阶段 3（纯写阶段）：集中写回 text-anchor="middle" 与幂等标记
-    for (const el of anchorWrites) {
-      el.setAttribute('text-anchor', 'middle');
-      el.setAttribute('data-vl-align-fixed', '1');
+    // 阶段 3（纯写阶段）：集中写回 text-anchor="middle" / data-vlm-anchor="middle" 与幂等标记
+    for (const item of anchorWrites) {
+      if (item.type === 'fo') {
+        const { el, xVal, boxW } = item;
+        el.dataset.vlmAnchor = 'middle';
+        const left = xVal - boxW / 2;
+        el.setAttribute('x', String(+left.toFixed(2)));
+        const box = el.querySelector('.vlm-box');
+        if (box) box.style.justifyContent = 'center';
+        el.setAttribute('data-vl-align-fixed', '1');
+      } else {
+        item.el.setAttribute('text-anchor', 'middle');
+        item.el.setAttribute('data-vl-align-fixed', '1');
+      }
       fixedCount++;
     }
     return fixedCount;
@@ -1538,12 +1606,14 @@
       }
     }
 
+    // 1.5. 多行 <tspan dy> 坐标规范化（纯 DOM 属性读写，须在 svgMathBatch 分段前执行）
+    normalizeTspanLineXBatch(allSvgs);
     // 2. 公式替换阶段（跨图读后写，批次内一次性预索引样式表 fill 规则）
     svgMathBatch(allSvgs, { tighten: false });
     // 3. 公式紧缩阶段（跨图读后写，每张图仅执行一次有效紧缩）
     tightenMathFOsBatch(allSvgs);
-    // 3.5. 文本对齐与换行兜底阶段（先于避让与 viewBox 扩框，避免偏右文本无故拉宽画布）
-    guardTextAlignmentBatch(allSvgs);
+    // 3.5. 文本与公式对齐兜底阶段（先于避让与 viewBox 扩框，避免偏右文本或公式无故拉宽画布）
+    guardTextAlignmentBatch(allSvgs, { skipTspanX: true });
     // 4 & 5. 文字避让与边界扩框阶段（仅非多步图层且未跳过 autofit）
     if (autofitSvgs.length && !window.__VL_SKIP_SVG_AUTOFIT) {
       resetTextNudgesBatch(autofitSvgs);

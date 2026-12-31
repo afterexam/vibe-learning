@@ -59,6 +59,34 @@ test('checkAnswer rejects unrecoverable JSON and non-SVG svg fields', () => {
   assert.ok(badSvg.error);
 });
 
+test('checkAnswer rejects non-fence residual text outside JSON blocks with json_format=false while allowing code fences', () => {
+  const textBlock = JSON.stringify({ t: 'text', md: '浏览器把请求发给服务器。' });
+  const viewBlock = JSON.stringify({
+    t: 'view',
+    kind: 'draw',
+    title: '请求流向',
+    alt: '两个框一条线',
+    svg: "<svg viewBox='0 0 300 100'><rect x='10' y='20' width='80' height='40' style='fill:var(--paper);stroke:var(--rule)'/><text x='50' y='45' text-anchor='middle'>A</text><line x1='90' y1='40' x2='200' y2='40' style='stroke:var(--accent)'/><circle cx='230' cy='40' r='20' style='fill:var(--sheet);stroke:var(--ink-3)'/><text x='230' y='45' text-anchor='middle'>B</text></svg>",
+  });
+
+  for (const bad of [
+    '好的，下面开始讲解：\n' + textBlock + '\n' + viewBlock,
+    textBlock + '\n这里是夹在中间的散文\n' + viewBlock,
+    textBlock + '\n' + viewBlock + '\n希望有帮助！',
+  ]) {
+    const r = checkAnswer(bad);
+    assert.equal(r.ok, false);
+    assert.equal(r.gates.json_format, false);
+    assert.match(r.error, /残余文本/);
+  }
+
+  const fenced = '```json\n' + textBlock + '\n' + viewBlock + '\n```';
+  const okRes = checkAnswer(fenced);
+  assert.equal(okRes.ok, true, okRes.errors.join('; '));
+  assert.equal(okRes.gates.json_format, true);
+  assert.equal(okRes.objs.length, 2);
+});
+
 test('repairJson returns object for unescaped quotes', () => {
   const obj = repairJson('{"t":"view","svg":"<svg width="100"></svg>"}');
   assert.deepEqual(obj, { t: 'view', svg: '<svg width="100"></svg>' });

@@ -285,7 +285,14 @@ export function report(message, o = {}) {
 }
 // 回答下的赞 / 踩：每一票都报（不走上面的每小时限额，限速在 feedback.mjs 里做），按票分成两个 issue：
 // 「answer feedback: up」（info）和「answer feedback: down」（warning）。补写的原因再报一条，同标题同分组，tag feedback.kind=reason。
-// 带回答 id、所在页、问题开头（≤200 字）和原因（≤500 字）；不带任何学习者身份、IP、cookie。
+// 带回答 id、所在页、问题开头（≤200 字）和原因（≤500 字）；踩的还带模式和回答原文。不带任何学习者身份、IP、cookie。
+// Sentry 每一项超过 16 KB 会被截掉，所以原文切成 answer_1、answer_2……，按顺序拼回去就是完整的 JSON
+const ANSWER_PART = 4000;
+function answerParts(s) {
+  const out = {};
+  for (let i = 0; i * ANSWER_PART < s.length && i < 9; i++) out['answer_' + (i + 1)] = s.slice(i * ANSWER_PART, (i + 1) * ANSWER_PART);
+  return out;
+}
 export function reportFeedback(vote, o = {}) {
   if (!S || (vote !== 'up' && vote !== 'down')) return false;
   try {
@@ -294,8 +301,8 @@ export function reportFeedback(vote, o = {}) {
     S.withScope((scope) => {
       scopeFor(scope, {
         level,
-        tags: { 'feedback.vote': vote, 'feedback.page': (o.slug || '') + (o.page ? '#' + o.page : ''), 'feedback.kind': kind },
-        extra: { answer_id: o.answerId, page: o.page || '', slug: o.slug, question_key: o.questionKey ? String(o.questionKey).slice(0, 200) : undefined, reason: o.reason ? String(o.reason).slice(0, 500) : undefined },
+        tags: { 'feedback.vote': vote, 'feedback.page': (o.slug || '') + (o.page ? '#' + o.page : ''), 'feedback.kind': kind, mode: o.mode },
+        extra: { answer_id: o.answerId, page: o.page || '', slug: o.slug, question_key: o.questionKey ? String(o.questionKey).slice(0, 200) : undefined, reason: o.reason ? String(o.reason).slice(0, 500) : undefined, ...answerParts(String(o.answer || '')) },
         fingerprint: ['answer-feedback', vote],
       });
       S.captureMessage('answer feedback: ' + vote, level);

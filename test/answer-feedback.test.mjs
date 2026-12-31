@@ -126,6 +126,50 @@ test('reportFeedback sends one Sentry message per vote with tags, extra and fing
   }
 });
 
+test('点踩带上回答原文和模式，长回答分段不截断；点赞和清掉不带，feedback.jsonl 里也不存', () => {
+  resetRate();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-fb-answer-'));
+  const { dir, slug } = makeTopic(root);
+  const blocks = [{ t: 'text', md: '开头' + '讲'.repeat(9000) + '结尾' }, { t: 'view', kind: 'draw', title: '图', svg: '<svg><text>标签</text></svg>' }];
+  fs.writeFileSync(path.join(dir, 'data', 'qa', 'long.json'), JSON.stringify({ id: 'long', q: '长问题', blocks }));
+  fs.mkdirSync(path.join(dir, 'data', 'prompts'));
+  fs.writeFileSync(path.join(dir, 'data', 'prompts', 'long.txt'), '# 2026-12-22T01:00:00Z mode=balanced tools=learn turns=1\n\n提示词原文 mode=fast');
+  const events = [];
+  __setSentryForTest({
+    withScope(fn) {
+      const e = { tags: {}, extra: {} };
+      fn({ setLevel() {}, setTag(k, v) { e.tags[k] = v; }, setExtra(k, v) { e.extra[k] = v; }, setContext() {}, setFingerprint() {} });
+      events.push(e);
+    },
+    captureMessage() {},
+  });
+  const send = (body) => assert.equal(recordFeedback({ root, dir, slug, body, report: reportFeedback }).code, 200);
+  const answerOf = (e) => Object.keys(e.extra).filter((k) => /^answer_\d+$/.test(k)).sort().map((k) => e.extra[k]);
+  try {
+    send({ qa: 'long', vote: 'down' });
+    send({ qa: 'long', vote: 'down', reason: '讲反了' });
+    send({ qa: 'long', vote: 'up' });
+    send({ qa: 'long', vote: null });
+    send({ qa: 'qa1', vote: 'down' });
+  } finally {
+    __setSentryForTest(null);
+    resetRate();
+  }
+  assert.equal(events.length, 4);
+  for (const e of events.slice(0, 2)) {
+    const parts = answerOf(e);
+    assert.deepEqual(JSON.parse(parts.join('')), blocks);
+    assert.ok(parts.every((x) => Buffer.byteLength(x) <= 16000), 'Sentry 每一项最多 16 KB');
+    assert.equal(e.tags.mode, 'balanced');
+    assert.doesNotMatch(JSON.stringify(e), /提示词原文/);
+  }
+  assert.deepEqual(answerOf(events[2]), [], '点赞不带原文');
+  assert.match(answerOf(events[3]).join(''), /第一个回答/);
+  assert.equal(events[3].tags.mode, undefined, '不知道哪种模式就不写');
+  assert.doesNotMatch(fs.readFileSync(path.join(root, FEEDBACK_FILE), 'utf8'), /讲讲讲/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 function freePort() {
   return new Promise((ok, no) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => ok(port)); }); s.on('error', no); });
 }

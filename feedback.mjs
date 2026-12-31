@@ -1,5 +1,5 @@
 // 回答下面的赞 / 踩（可选再写一句原因）：一条一行追加到数据目录的 feedback.jsonl。
-// 赞、踩各报一条 Sentry（没设 SENTRY_DSN 时什么也不发）；清掉不报。上报出错绝不影响这次保存。
+// 赞、踩各报一条 Sentry（没设 SENTRY_DSN 时什么也不发），踩的带上回答原文和模式；清掉不报。上报出错绝不影响这次保存。
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -32,6 +32,10 @@ export function rateOk(slug, now = Date.now()) {
 }
 export function resetRate() { hits.clear(); }
 
+// 这一问用的模式：存提示词时写在第一行（serve.mjs），回答和 topic.json 里都没有当时的
+function modeOf(dir, qaId) {
+  try { return /^# \S+ mode=(\w+)/.exec(fs.readFileSync(path.join(dir, 'data', 'prompts', qaId + '.txt'), 'utf8'))?.[1]; } catch { return undefined; }
+}
 // body: { qa, vote: 'up'|'down'|null, reason? }。reason 只跟着 up/down 一起来，是同一票的补充
 // 返回 { code, body }；report(vote, info) 是可选的 Sentry 上报
 export function recordFeedback({ root, dir, slug, body, report, now = Date.now() }) {
@@ -59,7 +63,8 @@ export function recordFeedback({ root, dir, slug, body, report, now = Date.now()
     return { code: 500, body: { error: 'write' } };
   }
   if (vote && typeof report === 'function') {
-    try { report(vote, { kind: rec.kind, slug, page, answerId: qaId, questionKey: rec.questionKey, reason: rec.reason }); } catch { /* 上报失败不影响保存 */ }
+    const down = vote === 'down' ? { answer: JSON.stringify(qa.blocks ?? []), mode: modeOf(dir, qaId) } : {};
+    try { report(vote, { kind: rec.kind, slug, page, answerId: qaId, questionKey: rec.questionKey, reason: rec.reason, ...down }); } catch { /* 上报失败不影响保存 */ }
   }
   return { code: 200, body: { ok: true, vote, kind: rec.kind } };
 }

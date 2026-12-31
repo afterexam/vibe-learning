@@ -1,7 +1,7 @@
 {
   "name": "vibe-learning",
   "version": "1.0.0",
-  "description": "Vibe Learning：问一句，AI 边讲边画一张图讲给你听。在你自己的 Mac 上运行，用你自己的 Claude Code。",
+  "description": "Vibe Learning：问一句，AI 边讲边画一张图讲给你听。能放在自己的服务器上，也能装在 Mac 或 Windows 上。",
   "type": "module",
   "private": true,
   "license": "MIT",

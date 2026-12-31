@@ -834,4 +834,101 @@ test('validateAnswer and parseAnswerObjects reject non-whitespace residual text 
   assert.equal(validateAnswer(fencedValid).ok, true);
 });
 
+test('repairAnswer deterministically strips outer prose around valid JSON blocks with 0 LLM calls', async () => {
+  const input = '好的，我来为你讲解一下：\n' + JSON.stringify(TEXT1) + '\n下面是示意图：\n' + JSON.stringify(GOOD_VIEW) + '\n希望这个解释对你有帮助！';
+  assert.equal(validateAnswer(input).ok, false);
+  assert.equal(validateAnswer(input).gates.json_format, false);
+
+  const r = await repairAnswer({
+    text: input,
+    question: '为什么网页一直转圈？',
+    run: async () => { throw new Error('LLM should not be called when only outer prose needs stripping'); },
+  });
+  assert.equal(r.changed, true);
+  assert.equal(r.calls, 0);
+  assert.equal(r.repaired, 0);
+  assert.equal(r.dropped, 0);
+  assert.ok(r.strippedOuterChars > 0, 'should record stripped outer residual character count');
+  assert.equal(r.validation.ok, true, r.validation.errors.join('; '));
+  assert.equal(r.validation.gates.json_format, true);
+  assert.ok(!r.text.includes('好的，我来为你讲解一下'));
+  assert.ok(!r.text.includes('下面是示意图'));
+  assert.ok(!r.text.includes('希望这个解释对你有帮助'));
+  assert.deepEqual(r.text.split('\n').map((line) => JSON.parse(line)), [TEXT1, GOOD_VIEW]);
+});
+
+test('repairAnswer repairs broken view block and strips outer prose so re-validation passes', async () => {
+  const input = '好的，先看下面这张图：\n' + L(TEXT1, STYLE_VIEW, TEXT2) + '\n以上就是完整说明。';
+  assert.equal(validateAnswer(input).ok, false);
+
+  const r = await repairAnswer({
+    text: input,
+    question: '为什么网页一直转圈？',
+    run: async () => ({ text: JSON.stringify(GOOD_VIEW) }),
+  });
+  assert.equal(r.calls, 1);
+  assert.equal(r.repaired, 1);
+  assert.equal(r.dropped, 0);
+  assert.equal(r.changed, true);
+  assert.ok(r.strippedOuterChars > 0);
+  assert.equal(r.validation.ok, true, r.validation.errors.join('; '));
+  assert.equal(r.validation.gates.json_format, true);
+  assert.ok(!r.text.includes('好的，先看下面这张图'));
+  assert.ok(!r.text.includes('以上就是完整说明'));
+  assert.deepEqual(r.text.split('\n').map((line) => JSON.parse(line)), [TEXT1, GOOD_VIEW, TEXT2]);
+});
+
+test('repairAnswer records outer_prose diagnostic detail when stripping long outer prose without text/fold slots', async () => {
+  const longProse = '这是一段明显超过短寒暄阈值的详细讲解内容，用来完整说明浏览器和服务器之间是如何完成域名解析、建立 TCP 连接、发送 HTTP 请求以及等待服务端返回响应数据的整个网络交互过程，确保诊断日志能够记录被剥离的字符数。';
+  const input = longProse + '\n' + JSON.stringify(GOOD_VIEW);
+  const r = await repairAnswer({
+    text: input,
+    question: '请求是怎么发出去的？',
+    run: async () => { throw new Error('should not call LLM'); },
+  });
+  assert.equal(r.calls, 0);
+  assert.equal(r.changed, true);
+  assert.equal(r.validation.ok, true, r.validation.errors.join('; '));
+  assert.ok(r.strippedOuterChars >= longProse.length);
+  assert.ok(r.details.some((d) => d.target === 'outer_prose' && d.noTextSlot === true && d.strippedChars === r.strippedOuterChars));
+});
+
+test('api/ask: outer prose around valid blocks is stripped with 0 repair calls and no validationErrors', async (t) => {
+  const first = '好的，我来解释一下：\n' + L(TEXT1, GOOD_VIEW) + '\n如有疑问欢迎继续追问。';
+  const h = await startServer(t, [first]);
+  const lines = await ask(h, 'qa-tr-outer-valid', '为什么网页一直转圈？');
+  const end = lines[lines.length - 1];
+  assert.equal(end.done, true);
+  assert.equal(end.repairAttempts, 0);
+  assert.equal(end.validationErrors, undefined);
+  assert.equal(validateAnswer(end.text).ok, true);
+  assert.deepEqual(end.text.split('\n').map((l) => JSON.parse(l)), [TEXT1, GOOD_VIEW]);
+  assert.equal(h.state().calls, 1, 'no extra LLM repair call needed');
+  const tel = fs.readFileSync(telemetryFilePath(h.topicDir), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(tel.length, 1);
+  assert.equal(tel[0].ok, true);
+  assert.equal(tel[0].initialOk, false);
+  assert.equal(tel[0].repairCalls, 0);
+});
+
+test('api/ask: outer prose around broken view is repaired and stripped cleanly', async (t) => {
+  const first = '先给你画张图：\n' + L(TEXT1, STYLE_VIEW, TEXT2) + '\n看懂了吗？';
+  const h = await startServer(t, [first, JSON.stringify(GOOD_VIEW)]);
+  const lines = await ask(h, 'qa-tr-outer-broken', '为什么网页一直转圈？');
+  const end = lines[lines.length - 1];
+  assert.equal(end.done, true);
+  assert.equal(end.repairedBlocks, 1);
+  assert.equal(end.droppedBlocks, 0);
+  assert.equal(end.validationErrors, undefined);
+  assert.equal(validateAnswer(end.text).ok, true);
+  assert.deepEqual(end.text.split('\n').map((l) => JSON.parse(l)), [TEXT1, GOOD_VIEW, TEXT2]);
+  assert.equal(h.state().calls, 2);
+  const tel = fs.readFileSync(telemetryFilePath(h.topicDir), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(tel.length, 1);
+  assert.equal(tel[0].ok, true);
+  assert.equal(tel[0].initialOk, false);
+  assert.equal(tel[0].repairedBlocks, 1);
+  assert.equal(tel[0].repairCalls, 1);
+});
+
 

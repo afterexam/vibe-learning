@@ -367,10 +367,34 @@
     return o;
   }
 
+  // 模型有时把反斜杠多转义一次：\\theta 会被 KaTeX 读成「换行 + 字母 theta」，不报错，但显示成一串英文字母。
+  // 只认写全了的常用命令名，正常的 \\ 换行（后面是空格、数字、单个字母、或再跟一个反斜杠）不动
+  const DOUBLED_COMMANDS = new Set([...LATEX_BFNRT_COMMANDS,
+    'alpha', 'gamma', 'delta', 'epsilon', 'varepsilon', 'zeta', 'eta', 'iota', 'kappa', 'lambda', 'mu', 'xi', 'pi', 'sigma',
+    'phi', 'varphi', 'chi', 'psi', 'omega', 'Gamma', 'Delta', 'Lambda', 'Xi', 'Pi', 'Sigma', 'Phi', 'Psi', 'Omega',
+    'hat', 'widehat', 'widetilde', 'overline', 'underline', 'vec', 'dot', 'ddot', 'sqrt', 'dfrac', 'cfrac',
+    'sum', 'prod', 'int', 'iint', 'oint', 'lim', 'max', 'min', 'sup', 'inf', 'log', 'ln', 'exp', 'sin', 'cos', 'tan', 'det', 'arg', 'Pr',
+    'sim', 'simeq', 'approx', 'equiv', 'le', 'leq', 'ge', 'geq', 'll', 'gg', 'pm', 'mp', 'div', 'cdot', 'cdots', 'ldots', 'dots', 'vdots',
+    'infty', 'partial', 'in', 'subset', 'subseteq', 'supset', 'cup', 'cap', 'emptyset', 'exists', 'mid', 'perp', 'parallel', 'propto',
+    'quad', 'qquad', 'mathbb', 'mathbf', 'mathcal', 'mathrm', 'mathit', 'operatorname', 'left', 'leftarrow', 'Leftarrow', 'leftrightarrow',
+    'mapsto', 'implies', 'iff', 'langle', 'lvert', 'lceil', 'lfloor', 'overset', 'underset', 'underbrace', 'overbrace', 'circ', 'oplus', 'otimes', 'end',
+  ]);
+  function undoubleCommands(s) {
+    if (s.indexOf('\\\\') < 0) return s;
+    const doubled = (bs, name) => bs.length % 2 === 0 && DOUBLED_COMMANDS.has(name);
+    // 整条公式的反斜杠全是成对的：整条都多转义了一次，连 \\, 和 \\{ 一起还原
+    const allPaired = s.match(/\\+/g).every((bs) => bs.length % 2 === 0);
+    if (allPaired && [...s.matchAll(/(\\+)([a-zA-Z]+)/g)].some((m) => doubled(m[1], m[2]))) return s.replace(/\\\\/g, '\\');
+    if (/\\(?:begin|substack)\b/.test(s)) return s; // 多行环境里的 \\ 是换行
+    return s
+      .replace(/(\\+)([a-zA-Z]+)/g, (m, bs, name) => (bs.length === 2 && doubled(bs, name) ? '\\' + name : m))
+      .replace(/,\\\\ (?=[^\s\\])/g, ',\\ '); // 一串数「0.9,\\ 0.5」：逗号后面要的是空一格，不是换行
+  }
+
   // 仅当控制字符后紧跟白名单 LaTeX 命令后缀时才还原为 \b/\f/\r/\t，避免把多行公式里的制表符缩进误改写为 \t
   const CTRL_TO_LETTER = { '\b': 'b', '\f': 'f', '\r': 'r', '\t': 't' };
   function texFix(t) {
-    const s = String(t == null ? '' : t).replace(/\r\n/g, '\n');
+    const s = undoubleCommands(String(t == null ? '' : t).replace(/\r\n/g, '\n'));
     if (!/[\b\f\r\t]/.test(s)) return s;
     let out = '';
     for (let i = 0; i < s.length; i++) {
@@ -607,13 +631,19 @@
           j++;
         }
         if (close !== -1 && close > i + 1) {
-          const tex = s.slice(i + 1, close);
+          let tex = s.slice(i + 1, close);
+          let end = close + 1;
           const beforeClose = s[close - 1];
           const afterClose = s[close + 1] || '';
           if (isValidInlineDollarMath(tex, beforeClose, afterClose)) {
+            // 「$\$公式$$」：想写 $$ 却把第二个 $ 转义了。里面真是公式才去掉多余的两个 $，「$\$100$」这种金额不动
+            if (tex.startsWith('\\$') && afterClose === '$' && s[close + 2] !== '$' && /\\[a-zA-Z]|[_^]/.test(tex.slice(2))) {
+              tex = tex.slice(2);
+              end = close + 2;
+            }
             flushText(i);
-            tokens.push({ type: 'math', tex, display: false, delim: '$', raw: s.slice(i, close + 1), start: i, end: close + 1 });
-            i = close + 1;
+            tokens.push({ type: 'math', tex, display: false, delim: '$', raw: s.slice(i, end), start: i, end });
+            i = end;
             textStart = i;
             continue;
           }

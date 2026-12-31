@@ -27,7 +27,7 @@ open -a "Vibe Learning"
 curl -s --noproxy '*' -X POST -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:4178' -d '{"q":"<他的原话>"}' http://127.0.0.1:4178/api/new
 ```
 
-拿到 `slug` 后运行 `open "http://127.0.0.1:4178/<slug>/?ask=<他的原话，URL 编码>"`，页面会自己开始回答这句话。告诉他回答在浏览器里。
+拿到 `slug` 后运行 `open "http://127.0.0.1:4178/<slug>/"`，页面会自己开始回答这句话。告诉他回答在浏览器里。
 
 ## 怎么用（讲给他听）
 

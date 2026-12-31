@@ -167,7 +167,7 @@ test('repository URLs are unified to afterexam/vibe-learning while LICENSE keeps
     ['install.sh', fs.readFileSync(INSTALL_SH, 'utf8')],
     ['install.ps1', fs.readFileSync(INSTALL_PS1, 'utf8')],
     ['package.json', fs.readFileSync(PACKAGE_JSON, 'utf8')],
-    ['README.md', fs.readFileSync(README_MD, 'utf8')],
+    ['docs/install.md', fs.readFileSync(path.join(REPO, 'docs', 'install.md'), 'utf8')],
   ];
 
   for (const [name, content] of files) {
@@ -191,7 +191,10 @@ test('repository URLs are unified to afterexam/vibe-learning while LICENSE keeps
     /https:\/\/raw\.githubusercontent\.com\/afterexam\/vibe-learning\/main\/install\.sh/,
   );
 
+  // README 要写明原项目是谁的、链过去；装的命令仍然只指向本仓库
   const readme = fs.readFileSync(README_MD, 'utf8');
+  assert.match(readme, /\]\(https:\/\/github\.com\/Tasihi89\/vibe-learning\)/);
+  assert.doesNotMatch(readme.replace('](https://github.com/Tasihi89/vibe-learning)', ''), /Tasihi89\/vibe-learning/);
   assert.match(readme, /https:\/\/github\.com\/afterexam\/vibe-learning/);
   assert.match(
     readme,

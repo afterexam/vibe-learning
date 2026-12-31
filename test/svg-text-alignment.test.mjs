@@ -14,6 +14,7 @@ import {
   buildRepairPrompt,
 } from '../visual-validator.mjs';
 import { MEASURE, score, checkDryRunGate, summaryMd } from '../eval/visual-eval.mjs';
+import { renderTopic } from '../render.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VENDOR = path.join(REPO, 'vendor');
@@ -413,6 +414,304 @@ test('Layer 4: eval/visual-eval.mjs MEASURE, score, checkDryRunGate, and summary
     assert.equal(measured.figs.length, 2);
     assert.equal(measured.figs[0].containerOverflow, 0, 'Normal centered fixture must have 0 containerOverflow');
     assert.equal(measured.figs[1].containerOverflow, 1, 'Injected right-overflow fixture must report containerOverflow=1');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Layer 5: enhanceDrawingsBatch normalizes math <tspan dy> before svgMathBatch and centers math foreignObject.vlm-fo while respecting guardrails', { skip: !CHROME }, async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-align-math-'));
+  try {
+    const htmlPath = path.join(tmpDir, 'math.html');
+    const vendorUrl = pathToFileURL(VENDOR).href;
+    const html = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="${vendorUrl}/katex/katex.min.css">
+<link rel="stylesheet" href="${vendorUrl}/vl-theme.css">
+<link rel="stylesheet" href="${vendorUrl}/vl-svg.css">
+<style>
+  body { margin: 0; padding: 16px; background: var(--paper, #f7f6f2); color: var(--ink, #222); font-family: sans-serif; }
+  .dw { width: 720px; }
+  svg { display: block; width: 100%; height: auto; }
+</style>
+<script src="${vendorUrl}/katex/katex.min.js"></script>
+<script src="${vendorUrl}/vl-math.js"></script>
+<script src="${vendorUrl}/vl-svg.js"></script>
+</head>
+<body>
+  <div class="dw">
+    <svg id="s-math-tspan" viewBox="0 0 380 140">
+      <rect x="16" y="16" width="348" height="108" rx="10" style="fill:var(--sheet);stroke:var(--rule)"/>
+      <text id="t-math-tspan" x="36" y="54" font-size="16" style="fill:var(--ink)">
+        <tspan>第一行公式：$E = mc^2$</tspan>
+        <tspan dy="28">第二行推导：$p^2 c^2 + m_0^2 c^4$</tspan>
+      </text>
+    </svg>
+  </div>
+  <div class="dw">
+    <svg id="s-math-center" viewBox="0 0 300 140">
+      <rect id="r-math-center" x="30" y="20" width="220" height="100" rx="10" style="fill:var(--sheet);stroke:var(--rule)"/>
+      <text x="140" y="76" font-size="18" style="fill:var(--ink)">$E = mc^2 + p^2$</text>
+    </svg>
+  </div>
+  <div class="dw">
+    <svg id="s-math-mixed" viewBox="0 0 300 140">
+      <rect id="r-math-mixed" x="30" y="20" width="220" height="100" rx="10" style="fill:var(--sheet);stroke:var(--rule)"/>
+      <text x="140" y="76" font-size="16" style="fill:var(--ink)">核心公式 <tspan style="fill:var(--accent)">$y = Wx + b$</tspan></text>
+    </svg>
+  </div>
+  <div class="dw">
+    <svg id="s-math-guards" viewBox="0 0 360 220">
+      <rect x="20" y="16" width="200" height="40" rx="6" style="fill:var(--sheet);stroke:var(--rule)"/>
+      <text data-case="explicit-attr" x="120" y="42" text-anchor="start" font-size="16" style="fill:var(--ink)">$E = mc^2 + p^2$</text>
+      <rect x="20" y="64" width="200" height="40" rx="6" style="fill:var(--sheet);stroke:var(--rule)"/>
+      <text data-case="explicit-style" x="120" y="90" style="fill:var(--ink);text-anchor:start" font-size="16">$E = mc^2 + p^2$</text>
+      <rect x="20" y="112" width="200" height="40" rx="6" style="fill:var(--sheet);stroke:var(--rule)"/>
+      <text data-case="has-transform" x="120" y="138" transform="translate(2,0)" font-size="16" style="fill:var(--ink)">$E = mc^2 + p^2$</text>
+      <rect x="20" y="160" width="200" height="40" rx="6" style="fill:var(--sheet);stroke:var(--rule)"/>
+      <text data-case="data-say" data-say="1" x="120" y="186" font-size="16" style="fill:var(--ink)">$E = mc^2 + p^2$</text>
+    </svg>
+  </div>
+</body>
+</html>`;
+    fs.writeFileSync(htmlPath, html, 'utf8');
+
+    const res = await withCdpPage(pathToFileURL(htmlPath).href, async ({ evaluate }) => {
+      return await evaluate(`(async () => {
+        await (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve());
+        const svgs = [...document.querySelectorAll('.dw > svg')];
+        window.VLSvg.enhanceDrawingsBatch(svgs);
+        const secondFixed = window.VLSvg.guardTextAlignmentBatch(svgs);
+
+        const tspanFos = [...document.querySelectorAll('#s-math-tspan foreignObject.vlm-fo')];
+        const tspanLines = tspanFos.map((fo) => {
+          const foR = fo.getBoundingClientRect();
+          const spanR = fo.querySelector('.vlm').getBoundingClientRect();
+          return {
+            vlmX: fo.dataset.vlmX,
+            vlmY: fo.dataset.vlmY,
+            foLeft: foR.left,
+            foTop: foR.top,
+            foBottom: foR.bottom,
+            spanLeft: spanR.left,
+            spanBottom: spanR.bottom,
+            clippedBottom: spanR.bottom > foR.bottom + 1,
+          };
+        });
+
+        const inspectCentered = (svgId, rectId) => {
+          const svg = document.getElementById(svgId);
+          const rect = document.getElementById(rectId).getBBox();
+          const fo = svg.querySelector('foreignObject.vlm-fo');
+          const foBox = fo.getBBox();
+          return {
+            anchor: fo.dataset.vlmAnchor,
+            fixed: fo.getAttribute('data-vl-align-fixed'),
+            justify: fo.querySelector('.vlm-box')?.style.justifyContent || '',
+            foLeft: foBox.x,
+            foRight: foBox.x + foBox.width,
+            foCenter: foBox.x + foBox.width / 2,
+            rectLeft: rect.x,
+            rectRight: rect.x + rect.width,
+            rectCenter: rect.x + rect.width / 2,
+            viewBox: svg.getAttribute('viewBox'),
+          };
+        };
+
+        const guards = [...document.querySelectorAll('#s-math-guards foreignObject.vlm-fo')].map((fo) => ({
+          anchor: fo.dataset.vlmAnchor,
+          anchorExplicit: fo.dataset.vlmAnchorExplicit || null,
+          hasTransform: fo.dataset.vlmHasTransform || null,
+          fixed: fo.getAttribute('data-vl-align-fixed'),
+        }));
+
+        return {
+          secondFixed,
+          tspanLines,
+          mathCenter: inspectCentered('s-math-center', 'r-math-center'),
+          mathMixed: inspectCentered('s-math-mixed', 'r-math-mixed'),
+          guards,
+        };
+      })()`);
+    });
+
+    assert.equal(res.tspanLines.length, 2, 'Multi-line math <tspan dy> without x must split into 2 independent foreignObjects');
+    assert.equal(res.tspanLines[0].vlmX, '36');
+    assert.equal(res.tspanLines[1].vlmX, '36');
+    assert.ok(Math.abs(res.tspanLines[1].spanLeft - res.tspanLines[0].spanLeft) <= 3, 'Line 2 must align vertically with Line 1');
+    assert.ok(res.tspanLines[1].foTop > res.tspanLines[0].foTop, 'Line 2 must appear below Line 1');
+    assert.equal(res.tspanLines[0].clippedBottom, false, 'Line 1 must not be clipped at bottom');
+    assert.equal(res.tspanLines[1].clippedBottom, false, 'Line 2 must not be clipped at bottom');
+
+    for (const [label, info] of [['single math', res.mathCenter], ['mixed math line', res.mathMixed]]) {
+      assert.equal(info.anchor, 'middle', `${label}: data-vlm-anchor must be middle`);
+      assert.equal(info.fixed, '1', `${label}: data-vl-align-fixed must be 1`);
+      assert.equal(info.justify, 'center', `${label}: .vlm-box justifyContent must be center`);
+      assert.ok(info.foRight <= info.rectRight, `${label}: centered math FO must not overflow rect right (${info.foRight} > ${info.rectRight})`);
+      assert.ok(Math.abs(info.foCenter - info.rectCenter) <= 3, `${label}: math FO must be centered inside rect`);
+      assert.equal(info.viewBox, '0 0 300 140', `${label}: fitSvgViewBoxBatch must not widen viewBox`);
+    }
+
+    assert.equal(res.guards.length, 4);
+    for (const g of res.guards) {
+      assert.equal(g.anchor, 'start', 'Guarded math FO must keep anchor=start');
+      assert.equal(g.fixed, null, 'Guarded math FO must not be marked fixed');
+    }
+    assert.equal(res.guards[0].anchorExplicit, '1');
+    assert.equal(res.guards[1].anchorExplicit, '1');
+    assert.equal(res.guards[2].hasTransform, '1');
+    assert.equal(res.secondFixed, 0, 'Repeated guardTextAlignmentBatch must be idempotent');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Layer 6: settleStepSvgs runs guardTextAlignmentBatch when multi-frame and layer steps reveal hidden labels', { skip: !CHROME }, async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-align-steps-'));
+  try {
+    const slug = 'align-steps-reg';
+    const topicDir = path.join(tmpDir, slug);
+    fs.mkdirSync(path.join(topicDir, 'data', 'qa'), { recursive: true });
+    fs.writeFileSync(path.join(topicDir, 'topic.json'), JSON.stringify({
+      slug,
+      title: '分步对齐回归',
+      scope: '验证多帧与图层分步切页对齐兜底',
+      learner: '测试学习者',
+      starters: ['测试'],
+    }));
+    const qas = [{
+      id: 'qa-steps-align',
+      at: '2026-12-30T00:00:00Z',
+      q: '分步图第 2 步对齐检查',
+      blocks: [
+        {
+          t: 'view',
+          kind: 'steps',
+          title: '多帧分步图',
+          alt: '多帧分步图',
+          steps: [
+            {
+              md: '第 1 帧',
+              svg: '<svg viewBox="0 0 320 140"><rect x="30" y="20" width="220" height="100" rx="10" style="fill:var(--sheet);stroke:var(--rule)"/><text x="140" y="76" text-anchor="middle" font-size="18" style="fill:var(--ink)">第 1 帧正常居中</text></svg>',
+            },
+            {
+              md: '第 2 帧（初始隐藏）',
+              svg: '<svg viewBox="0 0 360 220">' +
+                '<rect data-role="mf-r1" x="30" y="16" width="220" height="56" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>' +
+                '<text data-role="mf-plain" x="140" y="50" font-size="22" font-weight="bold" style="fill:var(--ink)">57.5万站受影响</text>' +
+                '<rect data-role="mf-r2" x="30" y="84" width="220" height="56" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>' +
+                '<text data-role="mf-math" x="140" y="118" font-size="18" style="fill:var(--ink)">$a^2 + b^2 = c^2 + d^2$</text>' +
+                '<rect data-role="mf-r3" x="30" y="152" width="220" height="52" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>' +
+                '<text data-role="mf-explicit" x="140" y="184" text-anchor="start" font-size="16" style="fill:var(--ink)">$x + y = z$</text>' +
+                '</svg>',
+            },
+          ],
+        },
+        {
+          t: 'view',
+          kind: 'steps',
+          title: '图层分步图',
+          alt: '图层分步图',
+          steps: [{ md: '第 1 步' }, { md: '第 2 步' }],
+          svg: '<svg viewBox="0 0 340 180">' +
+            '<rect x="30" y="16" width="220" height="56" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>' +
+            '<text x="140" y="50" text-anchor="middle" font-size="16" style="fill:var(--ink)">第 1 步起点</text>' +
+            '<g data-step="2">' +
+              '<rect data-role="ly-r1" x="30" y="84" width="220" height="40" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>' +
+              '<text data-role="ly-plain" x="140" y="110" font-size="20" font-weight="bold" style="fill:var(--ink)">第2步核心结论</text>' +
+              '<rect data-role="ly-r2" x="30" y="132" width="220" height="40" rx="8" style="fill:var(--sheet);stroke:var(--rule)"/>' +
+              '<text data-role="ly-math" x="140" y="158" font-size="16" style="fill:var(--ink)">$F = ma + kx$</text>' +
+            '</g>' +
+            '</svg>',
+        },
+      ],
+    }];
+
+    const baseHtml = renderTopic(topicDir).replaceAll('"/_vendor/', '"' + pathToFileURL(VENDOR).href + '/');
+    const dataJson = JSON.stringify({ qa: qas }).replace(/</g, '\\u003c');
+    const probe = `<script>try{localStorage.setItem('vl-tour-home','1');localStorage.setItem('vl-tour-learn','1');}catch{}window.__VL_DATA=${dataJson};</script>`;
+    const htmlPath = path.join(tmpDir, 'steps.html');
+    fs.writeFileSync(htmlPath, baseHtml.replace('<div class="app"', probe + '\n<div class="app"'), 'utf8');
+
+    const res = await withCdpPage(pathToFileURL(htmlPath).href, async ({ evaluate }) => {
+      return await evaluate(`(async () => {
+        await (document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve());
+        await new Promise((r) => setTimeout(r, 150));
+        const stMulti = document.querySelector('.st:not(.layer)');
+        const stLayer = document.querySelector('.st.layer');
+        const f2 = stMulti.querySelectorAll('.st-frame')[1];
+
+        const beforeMultiPlainAnchor = f2.querySelector('[data-role="mf-plain"]').getAttribute('text-anchor');
+        const beforeMultiMathAnchor = f2.querySelectorAll('foreignObject.vlm-fo')[0].dataset.vlmAnchor;
+
+        stMulti.querySelector('[data-stmove="1"]').click();
+        stLayer.querySelector('[data-stmove="1"]').click();
+        await new Promise((r) => setTimeout(r, 120));
+
+        const mfR1 = f2.querySelector('[data-role="mf-r1"]').getBBox();
+        const mfPlain = f2.querySelector('[data-role="mf-plain"]');
+        const mfPlainBox = mfPlain.getBBox();
+
+        const mfR2 = f2.querySelector('[data-role="mf-r2"]').getBBox();
+        const mfFos = [...f2.querySelectorAll('foreignObject.vlm-fo')];
+        const mfMathBox = mfFos[0].getBBox();
+
+        const lySvg = stLayer.querySelector('.dw > svg');
+        const lyR1 = lySvg.querySelector('[data-role="ly-r1"]').getBBox();
+        const lyPlain = lySvg.querySelector('[data-role="ly-plain"]');
+        const lyPlainBox = lyPlain.getBBox();
+        const lyR2 = lySvg.querySelector('[data-role="ly-r2"]').getBBox();
+        const lyFo = lySvg.querySelector('foreignObject.vlm-fo');
+        const lyMathBox = lyFo.getBBox();
+
+        return {
+          beforeMultiPlainAnchor,
+          beforeMultiMathAnchor,
+          mfPlainAnchor: mfPlain.getAttribute('text-anchor'),
+          mfPlainFixed: mfPlain.getAttribute('data-vl-align-fixed'),
+          mfPlainRight: mfPlainBox.x + mfPlainBox.width,
+          mfR1Right: mfR1.x + mfR1.width,
+          mfMathAnchor: mfFos[0].dataset.vlmAnchor,
+          mfMathFixed: mfFos[0].getAttribute('data-vl-align-fixed'),
+          mfMathRight: mfMathBox.x + mfMathBox.width,
+          mfR2Right: mfR2.x + mfR2.width,
+          mfExplicitAnchor: mfFos[1].dataset.vlmAnchor,
+          mfExplicitFixed: mfFos[1].getAttribute('data-vl-align-fixed'),
+          lyPlainAnchor: lyPlain.getAttribute('text-anchor'),
+          lyPlainFixed: lyPlain.getAttribute('data-vl-align-fixed'),
+          lyPlainRight: lyPlainBox.x + lyPlainBox.width,
+          lyR1Right: lyR1.x + lyR1.width,
+          lyMathAnchor: lyFo.dataset.vlmAnchor,
+          lyMathFixed: lyFo.getAttribute('data-vl-align-fixed'),
+          lyMathRight: lyMathBox.x + lyMathBox.width,
+          lyR2Right: lyR2.x + lyR2.width,
+        };
+      })()`);
+    });
+
+    assert.equal(res.beforeMultiPlainAnchor, null, 'Hidden frame 2 plain text should not be fixed before reveal');
+    assert.equal(res.beforeMultiMathAnchor, 'start', 'Hidden frame 2 math FO should not be fixed before reveal');
+
+    assert.equal(res.mfPlainAnchor, 'middle', 'Revealed multi-frame plain text must be centered');
+    assert.equal(res.mfPlainFixed, '1');
+    assert.ok(res.mfPlainRight <= res.mfR1Right, 'Revealed multi-frame plain text must not overflow rect right');
+
+    assert.equal(res.mfMathAnchor, 'middle', 'Revealed multi-frame math FO must be centered');
+    assert.equal(res.mfMathFixed, '1');
+    assert.ok(res.mfMathRight <= res.mfR2Right, 'Revealed multi-frame math FO must not overflow rect right');
+
+    assert.equal(res.mfExplicitAnchor, 'start', 'Explicit text-anchor="start" in revealed frame 2 must not be modified');
+    assert.equal(res.mfExplicitFixed, null);
+
+    assert.equal(res.lyPlainAnchor, 'middle', 'Revealed layer step plain text must be centered');
+    assert.equal(res.lyPlainFixed, '1');
+    assert.ok(res.lyPlainRight <= res.lyR1Right, 'Revealed layer step plain text must not overflow rect right');
+
+    assert.equal(res.lyMathAnchor, 'middle', 'Revealed layer step math FO must be centered');
+    assert.equal(res.lyMathFixed, '1');
+    assert.ok(res.lyMathRight <= res.lyR2Right, 'Revealed layer step math FO must not overflow rect right');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
