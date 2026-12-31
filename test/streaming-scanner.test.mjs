@@ -267,6 +267,345 @@ test('regression protection: completed blocks are parsed exactly once across str
   assert.equal(scannedBytes, payload.length, 'Total scanned bytes must equal payload length (O(M))');
 });
 
+test('repairStep matches repair(slice.slice(tail)) across chunk sizes 1, 7, 60, and random chunks', () => {
+  const { ctx } = loadScannerContext();
+  const payloads = [
+    // 1. Double-backslash LaTeX, unicode escapes, fenced code, display math, inline math
+    JSON.stringify({
+      t: 'text',
+      md: [
+        '第一段：双反斜杠公式 $\\frac{\\theta}{\\beta + 1}$ 与 Unicode \u03b1。',
+        '```js\nconst cost = "$5 and \\\\theta";\nconsole.log(cost);\n```',
+        '$$\\begin{align}\nE &= mc^2 \\\\\np &= \\frac{h}{\\lambda}\n\\end{align}$$',
+        '相邻行内公式 $a$$b$ 与价格 $5 之后继续写 $\\nabla \\cdot E = \\frac{\\rho}{\\varepsilon_0}$。',
+        '最后一段包含 \\(x + \\beta\\) 与 \\[\\theta \\neq 0\\]。',
+      ].join('\n\n'),
+    }),
+    // 2. Single-backslash LaTeX inside raw JSON (simulating model single-backslash output)
+    '{"t":"text","md":"单反斜杠第一段：$\\frac{\\theta}{\\beta}$ 与 \\u03b1。\\n\\n' +
+      '```sh\\necho $HOME\\n\\top = 1\\n```\\n\\n' +
+      '$$\\frac{a}{b} + \\theta \\neq \\beta$$\\n\\n' +
+      '正文换行\\ne.g. 不是公式，随后公式 $\\nu + \\tau + \\text{ok}$ 结束。"}',
+    // 3. Fold block with kind, title, and multi-paragraph math md
+    '{"t":"fold","kind":"quiz","title":"参考答案（含 $\\frac{1}{2}$）","md":"（1）选 A：$\\theta = \\frac{\\pi}{3}$。\\n\\n（2）代入 $\\beta$ 验证：\\n$$\\beta^2 + 1 > 0$$\\n\\n（3）结论成立。"}',
+    // 4. Fold block without kind
+    JSON.stringify({ t: 'fold', title: '展开细节', md: '第一段推导。\n\n第二段结论 $\\theta + \\beta$。' }),
+    // 5. View draw block (non-mdMode fallback)
+    JSON.stringify({
+      t: 'view',
+      kind: 'draw',
+      title: '向量示意',
+      svg: '<svg viewBox="0 0 200 100"><rect x="10" y="10" width="80" height="40"/><text x="50" y="35">$\\frac{1}{2}$</text></svg>',
+    }),
+    // 6. View steps block (nested array/objects + cuts fallback)
+    JSON.stringify({
+      t: 'view',
+      kind: 'steps',
+      title: '分步演示',
+      steps: [{ md: '第一步：$\\theta_1$' }, { md: '第二步：$\\beta_2$' }],
+      svg: '<svg viewBox="0 0 200 100"><rect data-step="1" width="10" height="10"/></svg>',
+    }),
+  ];
+
+  // Prefix with a completed block so tail > 0 is also exercised
+  const prefix = '{"t":"text","md":"已完成前置块"}\n';
+  for (const rawBlock of payloads) {
+    const fullText = prefix + rawBlock;
+    const tail = prefix.length;
+
+    for (const step of [1, 7, 60]) {
+      const st = ctx.createTailRepair();
+      for (let end = tail + step; ; end += step) {
+        const clamped = Math.min(end, fullText.length);
+        const slice = fullText.slice(0, clamped);
+        const inc = ctx.repairStep(st, slice, tail);
+        const ref = ctx.repair(slice.slice(tail));
+        assert.deepEqual(
+          JSON.parse(JSON.stringify(inc)),
+          JSON.parse(JSON.stringify(ref)),
+          `repairStep mismatch (step=${step}, clamped=${clamped}, block=${rawBlock.slice(0, 40)})`,
+        );
+        if (clamped >= fullText.length) break;
+      }
+    }
+
+    // Deterministic pseudo-random chunks
+    let seed = 1337;
+    const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return (seed % 29) + 1; };
+    const st = ctx.createTailRepair();
+    let off = tail;
+    while (off < fullText.length) {
+      off = Math.min(fullText.length, off + rand());
+      const slice = fullText.slice(0, off);
+      const inc = ctx.repairStep(st, slice, tail);
+      const ref = ctx.repair(slice.slice(tail));
+      assert.deepEqual(JSON.parse(JSON.stringify(inc)), JSON.parse(JSON.stringify(ref)));
+    }
+  }
+});
+
+test('repairStep does not prematurely freeze unclosed $$...$$ or $...$ and resets cleanly on truncation/tail change', () => {
+  const { ctx } = loadScannerContext();
+  const st = ctx.createTailRepair();
+
+  // Unclosed $$ spanning blank lines must NOT advance committedRawPos past opening $$
+  const part1 = '{"t":"text","md":"' + '前导段落内容足够长以触发安全边界扫描，确保超过一百二十八个字符阈值。'.repeat(5) + '\\n\\n$$\\n\\frac{a}{b}\\n\\n';
+  const r1 = ctx.repairStep(st, part1, 0);
+  assert.ok(r1 && r1.t === 'text');
+  const openDollarIdx = part1.indexOf('$$');
+  assert.ok(st.committedRawPos > st.mdValueStart, 'leading stable paragraph before $$ should be committed');
+  assert.ok(st.committedRawPos <= openDollarIdx, `committedRawPos (${st.committedRawPos}) must not pass unclosed $$ (${openDollarIdx})`);
+
+  // Once closing $$ and following paragraph arrive, single-backslash \frac inside $$ must be preserved
+  const part2 = part1 + '\\theta + \\beta\\n$$\\n\\n' + '后续稳定段落内容足够长以触发再次提交。'.repeat(8);
+  const r2 = ctx.repairStep(st, part2, 0);
+  const ref2 = ctx.repair(part2);
+  assert.deepEqual(JSON.parse(JSON.stringify(r2)), JSON.parse(JSON.stringify(ref2)));
+  assert.ok(r2.md.includes('\\frac{a}{b}'), 'Unclosed $$ closing later must still fix \\frac');
+  assert.ok(r2.md.includes('\\theta + \\beta'), 'Unclosed $$ closing later must still fix \\theta and \\beta');
+  assert.ok(st.committedRawPos > openDollarIdx, 'committedRawPos should advance once $$ is closed and followed by paragraph break');
+
+  // Truncation (simulating onStatus reset) must discard stale committedMd
+  const truncated = '{"t":"text","md":"重置后的新内容';
+  const r3 = ctx.repairStep(st, truncated, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(r3)), { t: 'text', md: '重置后的新内容' });
+
+  // Tail offset change must reset cleanly
+  const shifted = '{"t":"text","md":"旧"}\n{"t":"fold","title":"新折叠","md":"新内容';
+  const newTail = shifted.indexOf('\n') + 1;
+  const r4 = ctx.repairStep(st, shifted, newTail);
+  assert.deepEqual(JSON.parse(JSON.stringify(r4)), { t: 'fold', title: '新折叠', md: '新内容' });
+});
+
+test('VLMath.fixEscapes returns exact original string reference for valid JSON and still fixes single-backslash LaTeX', () => {
+  const { ctx } = loadScannerContext();
+  const fix = ctx.window.VLMath.fixEscapes;
+
+  // Valid JSON with backslashes (escaped quotes, newlines, double-backslash LaTeX, unicode)
+  const validJson = JSON.stringify({
+    t: 'text',
+    md: '第一行 "quoted" 与公式 $\\frac{\\theta}{\\beta}$ 和 \u03b1\n第二行\t缩进 /path',
+  });
+  assert.ok(validJson.includes('\\'), 'Fixture must contain backslashes');
+  assert.equal(fix(validJson), validJson, 'Valid JSON must return exact same string reference');
+  assert.strictEqual(fix(validJson), validJson, 'Valid JSON must not allocate a new string');
+
+  // Single-backslash LaTeX inside math must still be repaired
+  const brokenLatex = '{"t":"text","md":"公式 $\\frac{\\theta}{\\beta} \\neq 0$，正文换行\\ne.g. 保留"}';
+  const fixed = fix(brokenLatex);
+  assert.notEqual(fixed, brokenLatex);
+  const parsed = JSON.parse(fixed);
+  assert.equal(parsed.md, '公式 $\\frac{\\theta}{\\beta} \\neq 0$，正文换行\ne.g. 保留');
+});
+
+test('performance regression guard: repairStep scales linearly from 4 KB to 24 KB (no O(L^2) regression)', () => {
+  const { ctx } = loadScannerContext();
+  const { performance } = process.getBuiltinModule ? process.getBuiltinModule('node:perf_hooks') : { performance: globalThis.performance };
+
+  const buildPayload = (targetBytes, singleBs) => {
+    const para = singleBs
+      ? '这一段讲解极限与导数：$\\frac{\\theta}{\\beta + 1} + \\nabla f(x) \\neq 0$，其中 $\\tau$ 是时间步长。\\n\\n'
+      : '这一段讲解极限与导数：$\\\\frac{\\\\theta}{\\\\beta + 1} + \\\\nabla f(x) \\\\neq 0$，其中 $\\\\tau$ 是时间步长。\\n\\n';
+    let body = '';
+    while (Buffer.byteLength(body, 'utf8') < targetBytes) body += para;
+    return '{"t":"text","md":"' + body;
+  };
+
+  const benchRepairStep = (payload) => {
+    const times = [];
+    for (let run = 0; run < 5; run++) {
+      const st = ctx.createTailRepair();
+      const t0 = performance.now();
+      for (let off = 60; ; off += 60) {
+        const end = Math.min(off, payload.length);
+        ctx.repairStep(st, payload.slice(0, end), 0);
+        if (end >= payload.length) break;
+      }
+      times.push(performance.now() - t0);
+    }
+    times.sort((a, b) => a - b);
+    return times[Math.floor(times.length / 2)];
+  };
+
+  // Warmup JIT
+  benchRepairStep(buildPayload(4096, false));
+  benchRepairStep(buildPayload(4096, true));
+
+  for (const singleBs of [false, true]) {
+    const p4 = buildPayload(4096, singleBs);
+    const p24 = buildPayload(24576, singleBs);
+    const t4 = benchRepairStep(p4);
+    const t24 = benchRepairStep(p24);
+    const ratio = t24 / Math.max(t4, 0.05);
+    assert.ok(
+      ratio < 14,
+      `repairStep (${singleBs ? 'single-bs' : 'double-bs'}) 24KB/4KB ratio ${ratio.toFixed(2)}x (4KB=${t4.toFixed(2)}ms, 24KB=${t24.toFixed(2)}ms) should stay near linear (<14x, not O(L^2))`,
+    );
+  }
+});
+
+test('liveChanged reuses incremental Markdown DOM patching for text/fold tails and skips fixDrawings', () => {
+  const html = fs.readFileSync(TEMPLATE_PATH, 'utf8');
+  const mathJs = fs.readFileSync(path.join(ROOT, 'vendor', 'vl-math.js'), 'utf8');
+  const sliceFn = (marker) => {
+    const idx = html.indexOf(marker);
+    assert(idx >= 0, `Marker not found: ${marker}`);
+    let brace = 0;
+    let end = -1;
+    for (let i = html.indexOf('{', idx); i < html.length; i++) {
+      if (html[i] === '{') brace++;
+      else if (html[i] === '}') {
+        brace--;
+        if (brace === 0) { end = i + 1; break; }
+      }
+    }
+    assert(end > idx, `Could not find end of ${marker}`);
+    return html.slice(idx, end);
+  };
+
+  // Minimal DOM mock for tailEl, doneEl, dropEl, statusEl, template
+  class FakeEl {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.nodeType = 1;
+      this.className = '';
+      this.dataset = {};
+      this.childNodes = [];
+      this.parentNode = null;
+      this._innerHTML = '';
+      this.textContent = '';
+      this.innerHTMLSets = 0;
+    }
+    get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
+    appendChild(node) {
+      if (node && node._isFrag) {
+        for (const c of node.childNodes.slice()) this.appendChild(c);
+        node.childNodes = [];
+        return node;
+      }
+      if (node.parentNode) node.parentNode.removeChild(node);
+      node.parentNode = this;
+      this.childNodes.push(node);
+      return node;
+    }
+    removeChild(node) {
+      const i = this.childNodes.indexOf(node);
+      if (i >= 0) { this.childNodes.splice(i, 1); node.parentNode = null; }
+      return node;
+    }
+    remove() { if (this.parentNode) this.parentNode.removeChild(this); }
+    get innerHTML() { return this._innerHTML; }
+    set innerHTML(v) {
+      this.innerHTMLSets++;
+      this._innerHTML = String(v);
+      for (const c of this.childNodes) c.parentNode = null;
+      this.childNodes = [];
+      if (this.tagName === 'TEMPLATE') {
+        // Parse each <p>...</p> as a distinct child node
+        const parts = String(v).match(/<p>[\s\S]*?<\/p>/g) || (v ? [String(v)] : []);
+        this.content = { _isFrag: true, childNodes: parts.map((h) => { const e = new FakeEl('p'); e._innerHTML = h; return e; }) };
+      }
+    }
+    querySelector(sel) {
+      if (sel === ':scope > .pend-done') return this._done;
+      if (sel === ':scope > .pend-tail') return this._tail;
+      if (sel === ':scope > .pend-drop') return this._drop;
+      if (sel === ':scope > #live-status') return this._status;
+      return null;
+    }
+  }
+
+  const liveEl = new FakeEl('div');
+  liveEl.dataset.id = 'live-1';
+  liveEl._done = new FakeEl('div');
+  liveEl._tail = new FakeEl('div');
+  liveEl._drop = new FakeEl('div');
+  liveEl._status = new FakeEl('div');
+
+  let fixDrawingsCalls = 0;
+  let applyStepsPreviewCalls = 0;
+  const currentLive = { id: 'live-1', thread: '', q: '测试', text: '', status: '在写', elapsed: 1000, reset: 0 };
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+  const ctx = vm.createContext({
+    window: {},
+    console: { warn() {} },
+    Date,
+    Math,
+    Map,
+    Set,
+    document: { createElement: (t) => new FakeEl(t) },
+    $: (id) => (id === 'live' ? liveEl : null),
+    S: { page: '', lives: [currentLive], liveAt: Date.now(), pends: new Map() },
+    motionCtrl: null,
+    str: (x) => typeof x === 'string' && x.trim().length > 0,
+    esc,
+    mathText: (s) => esc(s),
+    md: (s) => String(s).split(/\n\n+/).filter(Boolean).map((p) => '<p>' + esc(p) + '</p>').join(''),
+    blockHTML: (b) => '<div class="blk">' + esc(b.md || '') + '</div>',
+    viewHTML: (o) => '<figure class="view-fig">' + esc(o.title || '') + '</figure>',
+    dropWarn: () => '',
+    RENDER: { draw: () => '', steps: () => '' },
+    fixDrawings: () => { fixDrawingsCalls++; },
+    applySteps: () => {},
+    applyStepsPreview: () => { applyStepsPreviewCalls++; },
+    renderCrumbs: () => {},
+    renderStream: () => {},
+    renderComposer: () => {},
+    liveOn: () => currentLive,
+    liveStatus: () => '在写 · 1 秒',
+  });
+  ctx.globalThis = ctx.window;
+  vm.runInContext(mathJs, ctx);
+  const sIdx = html.indexOf('const fixEscapes =');
+  const eIdx = html.indexOf('function toBlocks(objs, raw)');
+  let brace = 0;
+  let endPos = -1;
+  for (let i = html.indexOf('{', eIdx); i < html.length; i++) {
+    if (html[i] === '{') brace++;
+    else if (html[i] === '}') { brace--; if (brace === 0) { endPos = i + 1; break; } }
+  }
+  vm.runInContext([
+    html.slice(sIdx, endPos),
+    sliceFn('function splitStableMarkdown(src)'),
+    sliceFn('function patchIncrementalMd(tt, mdEl, rawMd)'),
+    sliceFn('function updatePendingTextTail(p, tailEl, tail, blockIdx, o, onMutate)'),
+    sliceFn('function updatePendingFoldTail(p, tailEl, tail, blockIdx, o, onMutate)'),
+    'const liveScans = new Map();',
+    sliceFn('function getLiveScan(L)'),
+    sliceFn('function foldTailHTML(o)'),
+    sliceFn('function liveTailHTML(L, tail)'),
+    sliceFn('function liveInner(L)'),
+    sliceFn('function liveChanged()'),
+  ].join('\n'), ctx);
+
+  // Seed liveScans as if liveInner already mounted
+  ctx.getLiveScan(currentLive);
+
+  // Poll 1: paragraph 1 + start of paragraph 2
+  currentLive.text = '{"t":"text","md":"第一段稳定内容。\\n\\n第二段正在写';
+  ctx.liveChanged();
+  assert.equal(fixDrawingsCalls, 0, 'text tail must not trigger fixDrawings');
+  assert.equal(applyStepsPreviewCalls, 0, 'text tail must not trigger applyStepsPreview');
+  const mdContainer = liveEl._tail.childNodes[0];
+  assert.ok(mdContainer && mdContainer.className.includes('a-text'));
+  const firstParaNode = mdContainer.childNodes[0];
+  const tailSetsAfterPoll1 = liveEl._tail.innerHTMLSets;
+
+  // Poll 2: paragraph 2 grows -> tailEl.innerHTML must NOT be reset and paragraph 1 node keeps identity
+  currentLive.text = '{"t":"text","md":"第一段稳定内容。\\n\\n第二段正在写更多内容';
+  ctx.liveChanged();
+  assert.equal(liveEl._tail.innerHTMLSets, tailSetsAfterPoll1, 'text tail must patch incrementally without replacing tailEl.innerHTML');
+  assert.strictEqual(mdContainer.childNodes[0], firstParaNode, 'committed paragraph DOM node must preserve identity');
+  assert.equal(fixDrawingsCalls, 0, 'text tail incremental poll must skip fixDrawings');
+
+  // Poll 3: text block completes, new view tail begins -> viewHTML + fixDrawings + applyStepsPreview run once
+  currentLive.text += '，完成。"}\n{"t":"view","kind":"draw","title":"图一","svg":"<svg/>';
+  ctx.liveChanged();
+  assert.equal(fixDrawingsCalls, 2, 'completed block (1) + view tail (1) should call fixDrawings');
+  assert.equal(applyStepsPreviewCalls, 1, 'view tail should call applyStepsPreview');
+});
+
 test('headless Chrome E2E: DOM stability, step preservation, mid-stream renderStream, and onStatus reset', async () => {
   const CHROME = process.env.CHROME || [
     '/usr/bin/google-chrome',

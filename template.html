@@ -1709,6 +1709,309 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     for (const t of tries) { try { return parseLoose(t); } catch { /* 试下一个 */ } }
     return null;
   }
+  const BARE_DISPLAY_ENV_SRC_RE = /^\\begin\{(align\*?|alignat\*?|equation\*?|gather\*?|CD)\}/;
+  function stackClosers(stack) {
+    let out = '';
+    for (let i = stack.length - 1; i >= 0; i--) out += stack[i] === '{' ? '}' : ']';
+    return out;
+  }
+  // 增量尾块修复状态机：仅扫描新增字符，并在 text/fold 的末尾 "md" 字符串内按安全段落边界冻结已解码前缀
+  function createTailRepair() {
+    return {
+      tail: -1,
+      pos: 0,
+      stack: [],
+      inStr: false,
+      escp: false,
+      recentCuts: [],
+      mdMode: false,
+      mdValueStart: -1,
+      prefixObj: null,
+      committedRawPos: -1,
+      committedMd: '',
+      lastDecodedLen: -1,
+      lastResult: null,
+    };
+  }
+  function resetTailRepair(st, tail) {
+    st.tail = tail;
+    st.pos = tail >= 0 ? tail : 0;
+    st.stack = [];
+    st.inStr = false;
+    st.escp = false;
+    st.recentCuts = [];
+    st.mdMode = false;
+    st.mdValueStart = -1;
+    st.prefixObj = null;
+    st.committedRawPos = -1;
+    st.committedMd = '';
+    st.lastDecodedLen = -1;
+    st.lastResult = null;
+  }
+  // 在未冻结的原始 JSON "md" 字符串片段内查找最后一个安全切分点（位于闭合的围栏代码/数学块之后的 JSON \n 边界）
+  function findSafeRawMdSplit(raw) {
+    const len = raw.length;
+    const isEsc = (bs) => bs > 0 && (Math.ceil(bs / 2) & 1) === 1;
+    let lastSafe = 0;
+    let i = 0;
+    while (i < len) {
+      const ch = raw[i];
+      if (ch === '`') {
+        let ticks = 1;
+        while (i + ticks < len && raw[i + ticks] === '`') ticks++;
+        if (ticks >= 3) {
+          const fence = raw.slice(i, i + ticks);
+          const closeIdx = raw.indexOf(fence, i + ticks);
+          if (closeIdx === -1) break;
+          let closeEnd = closeIdx + ticks;
+          while (closeEnd < len && raw[closeEnd] === '`') closeEnd++;
+          i = closeEnd;
+          continue;
+        }
+        let j = i + ticks;
+        let found = -1;
+        while (j < len) {
+          const cj = raw[j];
+          if (cj === '\n' || cj === '\r') break;
+          if (cj === '\\') {
+            let cEnd = j + 1;
+            while (cEnd < len && raw[cEnd] === '\\') cEnd++;
+            if (((cEnd - j) & 1) === 1 && cEnd < len && (raw[cEnd] === 'n' || raw[cEnd] === 'r')) break;
+            j = cEnd;
+            continue;
+          }
+          if (cj === '`') {
+            let k = j;
+            while (k < len && raw[k] === '`') k++;
+            if (k - j === ticks) { found = k; break; }
+            j = k;
+            continue;
+          }
+          j++;
+        }
+        i = found !== -1 && found > i + ticks * 2 ? found : i + ticks;
+        continue;
+      }
+      if (ch === '\\') {
+        let bsEnd = i + 1;
+        while (bsEnd < len && raw[bsEnd] === '\\') bsEnd++;
+        const bsCount = bsEnd - i;
+        const next = bsEnd < len ? raw[bsEnd] : '';
+        const active = isEsc(bsCount);
+        if (active && next === '$') { i = bsEnd + 1; continue; }
+        if (active && (next === '[' || next === '(')) {
+          const closeCh = next === '[' ? ']' : ')';
+          const contentStart = bsEnd + 1;
+          let j = contentStart;
+          let closeEnd = -1;
+          let contentEnd = -1;
+          while (j < len) {
+            if (raw[j] === '\\') {
+              let cEnd = j + 1;
+              while (cEnd < len && raw[cEnd] === '\\') cEnd++;
+              if (cEnd < len && raw[cEnd] === closeCh && isEsc(cEnd - j)) {
+                contentEnd = j;
+                closeEnd = cEnd + 1;
+                break;
+              }
+              j = cEnd;
+              continue;
+            }
+            j++;
+          }
+          if (closeEnd === -1) break;
+          i = raw.slice(contentStart, contentEnd).trim() ? closeEnd : bsEnd + 1;
+          continue;
+        }
+        if (active && next === 'b' && raw.startsWith('begin{', bsEnd)) {
+          const m = BARE_DISPLAY_ENV_SRC_RE.exec('\\' + raw.slice(bsEnd, Math.min(len, bsEnd + 30)));
+          if (m) {
+            const endSuffix = 'end{' + m[1] + '}';
+            let idx = raw.indexOf(endSuffix, bsEnd + m[0].length - 1);
+            let matchedEnd = -1;
+            while (idx !== -1 && idx < len) {
+              let bStart = idx;
+              while (bStart > bsEnd && raw[bStart - 1] === '\\') bStart--;
+              if (isEsc(idx - bStart)) { matchedEnd = idx + endSuffix.length; break; }
+              idx = raw.indexOf(endSuffix, idx + 1);
+            }
+            if (matchedEnd === -1) break;
+            i = matchedEnd;
+            continue;
+          }
+        }
+        if ((bsCount & 1) === 1 && next === 'n') {
+          if (bsEnd + 1 < len && !/[a-zA-Z]/.test(raw[bsEnd + 1])) lastSafe = bsEnd + 1;
+          i = bsEnd + 1;
+          continue;
+        }
+        i = bsEnd;
+        continue;
+      }
+      if (ch === '$') {
+        if (i + 1 < len && raw[i + 1] === '$') {
+          let j = i + 2;
+          let close = -1;
+          while (j < len - 1) {
+            if (raw[j] === '\\') {
+              let cEnd = j + 1;
+              while (cEnd < len && raw[cEnd] === '\\') cEnd++;
+              if (cEnd < len && raw[cEnd] === '$' && isEsc(cEnd - j)) { j = cEnd + 1; continue; }
+              j = cEnd;
+              continue;
+            }
+            if (raw[j] === '$' && raw[j + 1] === '$') { close = j; break; }
+            j++;
+          }
+          if (close === -1) break;
+          i = raw.slice(i + 2, close).trim() ? close + 2 : i + 2;
+          continue;
+        }
+        const afterOpen = i + 1 < len ? raw[i + 1] : '';
+        if (!afterOpen || /\s/.test(afterOpen)) { i++; continue; }
+        let j = i + 1;
+        let close = -1;
+        while (j < len) {
+          const cj = raw[j];
+          if (cj === '\n' || cj === '\r') break;
+          if (cj === '\\') {
+            let cEnd = j + 1;
+            while (cEnd < len && raw[cEnd] === '\\') cEnd++;
+            const cCount = cEnd - j;
+            if (cEnd < len && raw[cEnd] === '$' && isEsc(cCount)) { j = cEnd + 1; continue; }
+            if ((cCount & 1) === 1 && cEnd < len && (raw[cEnd] === 'n' || raw[cEnd] === 'r')) {
+              if (cEnd + 1 < len && !/[a-zA-Z]/.test(raw[cEnd + 1])) break;
+              j = cEnd + 1;
+              continue;
+            }
+            j = cEnd;
+            continue;
+          }
+          if (cj === '$') { close = j; break; }
+          j++;
+        }
+        if (close !== -1 && close > i + 1 && !/\s/.test(raw[close - 1])) {
+          i = close + 1;
+          continue;
+        }
+        i++;
+        continue;
+      }
+      i++;
+    }
+    return lastSafe;
+  }
+  function repairStep(st, text, tail) {
+    const s = String(text || '');
+    if (!st) return tail >= 0 && tail < s.length ? repair(s.slice(tail)) : null;
+    if (tail < 0 || tail >= s.length) {
+      if (st.tail !== -1) resetTailRepair(st, -1);
+      return null;
+    }
+    if (st.tail !== tail || s.length < st.pos || st.pos < tail) {
+      resetTailRepair(st, tail);
+    }
+    if (st.pos === s.length && st.lastDecodedLen === s.length) {
+      return st.lastResult;
+    }
+    let { pos, inStr, escp } = st;
+    const stack = st.stack;
+    const recentCuts = st.recentCuts;
+    const len = s.length;
+    for (let i = pos; i < len; i++) {
+      const ch = s[i];
+      if (inStr) {
+        if (escp) escp = false;
+        else if (ch === '\\') escp = true;
+        else if (ch === '"') {
+          inStr = false;
+          if (st.mdMode) {
+            st.mdMode = false;
+            st.mdValueStart = -1;
+            st.prefixObj = null;
+            st.committedRawPos = -1;
+            st.committedMd = '';
+          }
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+        if (stack.length === 1 && stack[0] === '{' && /"md"\s*:\s*$/.test(s.slice(Math.max(tail, i - 20), i))) {
+          try {
+            const prefix = parseLoose(s.slice(tail, i) + '""}');
+            if (prefix && typeof prefix === 'object' && !Array.isArray(prefix) && (prefix.t === 'text' || prefix.t === 'fold') && prefix.md === '') {
+              st.mdMode = true;
+              st.mdValueStart = i + 1;
+              st.prefixObj = prefix;
+              st.committedRawPos = i + 1;
+              st.committedMd = '';
+            }
+          } catch { /* 非法前缀走普通回退 */ }
+        }
+      } else if (ch === '{' || ch === '[') {
+        stack.push(ch);
+      } else if (ch === '}' || ch === ']') {
+        stack.pop();
+        if (recentCuts.length >= 5) recentCuts.shift();
+        recentCuts.push([i + 1, stackClosers(stack)]);
+      } else if (ch === ',') {
+        if (recentCuts.length >= 5) recentCuts.shift();
+        recentCuts.push([i, stackClosers(stack)]);
+      }
+    }
+    st.pos = len;
+    st.inStr = inStr;
+    st.escp = escp;
+
+    // 处于 text/fold 末尾 "md" 字符串内：仅解码未冻结尾部窗口并与已冻结段落拼接
+    if (st.mdMode && inStr && st.prefixObj && st.committedRawPos >= st.mdValueStart) {
+      const rawTail = s.slice(st.committedRawPos);
+      const safeRaw = (escp ? rawTail.slice(0, -1) : rawTail).replace(/\\u[0-9a-fA-F]{0,3}$/, '');
+      try {
+        let activeRaw = safeRaw;
+        if (safeRaw.length >= 128) {
+          const splitOff = findSafeRawMdSplit(safeRaw);
+          if (splitOff > 0) {
+            const frozen = parseLoose('{"md":"' + safeRaw.slice(0, splitOff) + '"}');
+            if (frozen && typeof frozen.md === 'string') {
+              st.committedMd += frozen.md;
+              st.committedRawPos += splitOff;
+              activeRaw = safeRaw.slice(splitOff);
+            }
+          }
+        }
+        const tailMd = activeRaw ? parseLoose('{"md":"' + activeRaw + '"}').md : '';
+        const res = Object.assign({}, st.prefixObj, { md: st.committedMd + tailMd });
+        st.lastDecodedLen = len;
+        st.lastResult = res;
+        return res;
+      } catch { /* 若尾部含非法控制字符等，回退至常规截断恢复 */ }
+    }
+
+    const tailStr = s.slice(tail);
+    const direct = inStr
+      ? tailStr.slice(0, escp ? -1 : undefined).replace(/\\u[0-9a-fA-F]{0,3}$/, '') + '"' + stackClosers(stack)
+      : tailStr + stackClosers(stack);
+    try {
+      const res = parseLoose(direct);
+      st.lastDecodedLen = len;
+      st.lastResult = res;
+      return res;
+    } catch { /* 试下一个 */ }
+    for (let k = recentCuts.length - 1; k >= 0; k--) {
+      const cut = recentCuts[k];
+      try {
+        const res = parseLoose(s.slice(tail, cut[0]) + cut[1]);
+        st.lastDecodedLen = len;
+        st.lastResult = res;
+        return res;
+      } catch { /* 试下一个 */ }
+    }
+    st.lastDecodedLen = len;
+    st.lastResult = null;
+    return null;
+  }
   function toBlocks(objs, raw) {
     const blocks = [];
     for (const o of objs) {
@@ -2189,12 +2492,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     for (const x of imgs) if (x.file) fnames[x.name] = x.fname;
     const fn = Object.keys(fnames).length ? fnames : undefined;
     const draft = S.draft && S.draft.t === t ? S.draft : null;
-    const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, probe: retellOf(t) ? canProbe(t, opt.reveal) : undefined, images: images.length ? images : undefined, fnames: fn, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now(), scan: createScan(), renderedDone: 0, lastTailHTML: '', lastDropped: 0, svgPreview: null, textTail: null, scrollFrame: 0 };
+    const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, probe: retellOf(t) ? canProbe(t, opt.reveal) : undefined, images: images.length ? images : undefined, fnames: fn, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now(), scan: createScan(), tailRepair: createTailRepair(), renderedDone: 0, lastTailHTML: '', lastDropped: 0, svgPreview: null, textTail: null, scrollFrame: 0 };
     S.pends.set(t || '', p);
     const dropP = () => {
       clearPendingPreview(p);
       clearPendingTextTail(p);
       cancelPendingScroll(p);
+      p.tailRepair = null;
       if (p.frame) { cancelAnimationFrame(p.frame); p.frame = 0; }
       if (S.pends.get(t || '') === p) S.pends.delete(t || '');
     };
@@ -2226,6 +2530,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
             cancelPendingScroll(p);
             p.text = '';
             p.scan = createScan();
+            p.tailRepair = createTailRepair();
             p.renderedDone = 0;
             p.lastTailHTML = '';
             p.lastDropped = 0;
@@ -2316,7 +2621,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   async function settle(p, blocks, interrupted, dropped, meta) {
     clearPendingPreview(p);
-    if (p) p.textTail = null;
+    if (p) { p.textTail = null; p.tailRepair = null; }
     if (p.scrollFrame) { cancelAnimationFrame(p.scrollFrame); p.scrollFrame = 0; }
     if (p.frame) { cancelAnimationFrame(p.frame); p.frame = 0; }
     if (S.pends.get(p.t || '') === p) S.pends.delete(p.t || '');
@@ -2548,7 +2853,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const rst = L.reset || 0;
     let st = liveScans.get(L.id);
     if (!st || st.reset !== rst || (L.text || '').length < st.scan.pos) {
-      st = { reset: rst, scan: createScan(), renderedDone: 0, lastTailHTML: '', lastDropped: 0 };
+      st = { reset: rst, scan: createScan(), tailRepair: createTailRepair(), textTail: null, renderedDone: 0, lastTailHTML: '', lastDropped: 0 };
       liveScans.set(L.id, st);
     }
     return st;
@@ -2558,7 +2863,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     return '<details class="fold' + (kind ? ' fold-' + esc(kind) : '') + ' typing"><summary>' + mathText(o.title) + '</summary>' + (str(o.md) ? '<div class="md">' + md(o.md) + '</div>' : '') + '</details>';
   }
   function liveTailHTML(L, tail) {
-    const o = tail >= 0 ? repair((L.text || '').slice(tail)) : null;
+    const o = arguments.length >= 3 ? arguments[2] : (tail >= 0 ? repair((L.text || '').slice(tail)) : null);
     if (o && o.t === 'text' && str(o.md)) return '<div class="md a-text typing">' + md(o.md) + '</div>';
     if (o && o.t === 'view' && RENDER[o.kind]) return viewHTML(o, true);
     if (o && o.t === 'fold' && str(o.title)) return foldTailHTML(o);
@@ -2566,9 +2871,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   function liveInner(L) {
     const st = getLiveScan(L);
+    st.tailRepair = createTailRepair();
+    st.textTail = null;
     const { blocks, tail, dropped } = scanStep(st.scan, L.text || '');
     const doneHTML = blocks.map((b) => blockHTML(b)).join('');
-    const tailHTML = liveTailHTML(L, tail);
+    const o = tail >= 0 ? repairStep(st.tailRepair, L.text || '', tail) : null;
+    const tailHTML = liveTailHTML(L, tail, o);
     st.renderedDone = blocks.length;
     st.lastTailHTML = tailHTML;
     st.lastDropped = dropped;
@@ -2608,6 +2916,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const syncedNodes = [];
       const startIdx = st.renderedDone || 0;
       if (blocks.length > startIdx) {
+        st.tailRepair = createTailRepair();
+        st.textTail = null;
         const tpl = document.createElement('template');
         for (let i = startIdx; i < blocks.length; i++) {
           tpl.innerHTML = blockHTML(blocks[i]);
@@ -2618,13 +2928,23 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         }
         st.renderedDone = blocks.length;
       }
-      const tailHTML = liveTailHTML(L, tail);
-      let tailUpdated = false;
-      if (tailHTML !== st.lastTailHTML) {
-        tailEl.innerHTML = tailHTML;
-        st.lastTailHTML = tailHTML;
-        tailUpdated = true;
-        if (tailHTML) { fixDrawings(tailEl, { streamingPreview: true }); applyStepsPreview(tailEl); }
+      if (!st.tailRepair) st.tailRepair = createTailRepair();
+      const o = tail >= 0 ? repairStep(st.tailRepair, L.text || '', tail) : null;
+      const blockIdx0 = blocks.length;
+      let tailNeedsMotionSync = false;
+      if (o && o.t === 'text' && str(o.md)) {
+        updatePendingTextTail(st, tailEl, tail, blockIdx0, o);
+      } else if (o && o.t === 'fold' && str(o.title)) {
+        updatePendingFoldTail(st, tailEl, tail, blockIdx0, o);
+      } else {
+        st.textTail = null;
+        const tailHTML = o && o.t === 'view' && RENDER[o.kind] ? viewHTML(o, true) : '';
+        if (tailHTML !== st.lastTailHTML) {
+          tailEl.innerHTML = tailHTML;
+          st.lastTailHTML = tailHTML;
+          tailNeedsMotionSync = true;
+          if (tailHTML) { fixDrawings(tailEl, { streamingPreview: true }); applyStepsPreview(tailEl); }
+        }
       }
       if (dropped !== st.lastDropped) {
         dropEl.innerHTML = dropWarn(dropped);
@@ -2633,7 +2953,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       statusEl.textContent = liveStatus(L);
       if (motionCtrl) {
         for (const n of syncedNodes) motionCtrl.sync(n);
-        if (tailUpdated) motionCtrl.sync(tailEl);
+        if (tailNeedsMotionSync) motionCtrl.sync(tailEl);
       }
       return;
     }
@@ -3213,11 +3533,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   function pendingInner(p) {
     if (!p.scan) p.scan = createScan();
+    p.tailRepair = createTailRepair();
     clearPendingTextTail(p);
     const { blocks, tail, dropped } = scanStep(p.scan, p.text);
     // 一步步的图边写边翻：记在 pending:第几块 上，写完换成回答的 id（settle）
     const doneHTML = blocks.map((b, i) => pendingBlockHTML(p, b, i)).join('');
-    const tailHTML = pendingTailHTML(p, tail);
+    const o = tail >= 0 ? repairStep(p.tailRepair, p.text, tail) : null;
+    const tailHTML = pendingTailHTML(p, tail, o);
     p.renderedDone = blocks.length;
     p.lastTailHTML = tailHTML;
     p.lastDropped = dropped;
@@ -3785,6 +4107,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!el) { renderComposer(); return; } // 正在回答的那一页没打开着
     const box = $('stream-scroll');
     if (!p.scan) p.scan = createScan();
+    if (!p.tailRepair) p.tailRepair = createTailRepair();
     const doneEl = el.querySelector(':scope > .pend-done');
     const tailEl = el.querySelector(':scope > .pend-tail');
     const dropEl = el.querySelector(':scope > .pend-drop');
@@ -3824,11 +4147,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (doneReset) {
         doneEl.innerHTML = '';
         p.renderedDone = 0;
+        p.tailRepair = createTailRepair();
         clearPendingPreview(p);
         clearPendingTextTail(p);
       }
       const startIdx = p.renderedDone || 0;
       if (blocks.length > startIdx) {
+        p.tailRepair = createTailRepair();
         clearPendingPreview(p);
         clearPendingTextTail(p);
         const tpl = document.createElement('template');
@@ -3860,7 +4185,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           }
         }
       } else {
-        const o = tail >= 0 ? repair(p.text.slice(tail)) : null;
+        const o = tail >= 0 ? repairStep(p.tailRepair, p.text, tail) : null;
         p.phase = o && o.t === 'view' ? '在画图' : '';
         if (p.phase && p.phase !== p._announcedPhase) { p._announcedPhase = p.phase; if (window.VLA11y) window.VLA11y.announce(p.phase, { key: 'ask:' + p.qid }); }
         if (o && o.t === 'text' && str(o.md)) {
