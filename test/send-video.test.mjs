@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
+import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -101,7 +102,7 @@ async function startHarness(t, { extraEnv = {} } = {}) {
     return projectDir;
   }
 
-  return { tmp, fakeHome, vlHome, base, writeCourseTopic };
+  return { tmp, fakeHome, vlHome, base, pid: child.pid, child, writeCourseTopic };
 }
 
 test('sendVideo rejects non-video files outside project dir and symlink escapes with 404', async (t) => {
@@ -368,4 +369,104 @@ test('sendCaptions serves explicit and auto-detected .vtt captions, exposes hasC
   fs.symlinkSync(outsideVtt, escapeVttLink);
   writeTopic({ captions: escapeVttLink });
   assert.equal((await fetch(`${h.base}/${slug}/captions`)).status, 404);
+});
+
+function abortMidStream(url, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.get(url, { headers }, (res) => {
+      res.once('data', () => {
+        req.destroy();
+        resolve(res.statusCode);
+      });
+      res.once('end', () => resolve(res.statusCode));
+    });
+    req.on('error', (err) => {
+      if (req.destroyed || err.code === 'ECONNRESET') return resolve(null);
+      reject(err);
+    });
+  });
+}
+
+function countOpenFds(pid, targetPaths) {
+  const fdDir = `/proc/${pid}/fd`;
+  if (!fs.existsSync(fdDir)) return null;
+  const targets = new Set(targetPaths.map((p) => fs.realpathSync(p)));
+  let count = 0;
+  for (const entry of fs.readdirSync(fdDir)) {
+    try {
+      const target = fs.readlinkSync(path.join(fdDir, entry));
+      if (targets.has(target)) count++;
+    } catch {
+      // FD may close while reading /proc/<pid>/fd
+    }
+  }
+  return count;
+}
+
+test('sendVideo, sendMedia, and sendCaptions reclaim FDs on mid-stream client aborts without crashing', async (t) => {
+  const h = await startHarness(t);
+  const slug = 'stream-lifecycle-course';
+  const projectDir = path.join(h.vlHome, slug);
+  const mediaDir = path.join(projectDir, 'media');
+  fs.mkdirSync(mediaDir, { recursive: true });
+
+  // Use multi-MB files so ReadStream stays open with buffered chunks when client aborts on first data chunk
+  const bigSize = 4 * 1024 * 1024;
+  const mp4File = path.join(projectDir, 'lesson.mp4');
+  fs.writeFileSync(mp4File, Buffer.alloc(bigSize, 0x41));
+
+  const pngFile = path.join(mediaDir, 'frame.png');
+  fs.writeFileSync(pngFile, Buffer.alloc(bigSize, 0x42));
+
+  const vttPrefix = Buffer.from('WEBVTT\n\n00:00:00.000 --> 00:00:05.000\n');
+  const vttFile = path.join(projectDir, 'lesson.vtt');
+  fs.writeFileSync(vttFile, Buffer.concat([vttPrefix, Buffer.alloc(bigSize - vttPrefix.length, 0x43)]));
+
+  h.writeCourseTopic(slug, mp4File);
+
+  const targets = [mp4File, pngFile, vttFile];
+
+  // Abort 5 full 200 video requests, 10 HTTP 206 Range video requests, 10 media requests, and 10 captions requests mid-stream
+  for (let i = 0; i < 5; i++) {
+    await abortMidStream(`${h.base}/${slug}/video`);
+  }
+  for (let i = 0; i < 10; i++) {
+    await abortMidStream(`${h.base}/${slug}/video`, { Range: `bytes=0-${bigSize - 1}` });
+    await abortMidStream(`${h.base}/${slug}/media/frame.png`);
+    await abortMidStream(`${h.base}/${slug}/captions`);
+  }
+
+  // On Linux, wait briefly for async fs.close and assert zero target FDs remain open
+  if (fs.existsSync(`/proc/${h.pid}/fd`)) {
+    let remaining = countOpenFds(h.pid, targets);
+    for (let i = 0; i < 30 && remaining > 0; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      remaining = countOpenFds(h.pid, targets);
+    }
+    assert.equal(remaining, 0, `expected 0 leaked FDs for media/video/captions, found ${remaining}`);
+  }
+
+  // Verify the server process is still healthy and serves normal 200 and 206 requests accurately
+  assert.equal(h.child.exitCode, null, 'serve.mjs process should remain alive after client aborts');
+
+  const resVideo206 = await fetch(`${h.base}/${slug}/video`, {
+    headers: { Range: 'bytes=0-15' },
+  });
+  assert.equal(resVideo206.status, 206);
+  assert.equal(resVideo206.headers.get('content-type'), 'video/mp4');
+  assert.equal(resVideo206.headers.get('content-range'), `bytes 0-15/${bigSize}`);
+  assert.equal(resVideo206.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual(Buffer.from(await resVideo206.arrayBuffer()), Buffer.alloc(16, 0x41));
+
+  const resMedia200 = await fetch(`${h.base}/${slug}/media/frame.png`);
+  assert.equal(resMedia200.status, 200);
+  assert.equal(resMedia200.headers.get('content-type'), 'image/png');
+  assert.equal(resMedia200.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal((await resMedia200.arrayBuffer()).byteLength, bigSize);
+
+  const resCaptions200 = await fetch(`${h.base}/${slug}/captions`);
+  assert.equal(resCaptions200.status, 200);
+  assert.equal(resCaptions200.headers.get('content-type'), 'text/vtt; charset=utf-8');
+  assert.equal(resCaptions200.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal((await resCaptions200.arrayBuffer()).byteLength, bigSize);
 });
