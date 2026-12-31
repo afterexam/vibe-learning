@@ -35,6 +35,19 @@ const TOOLS = [
 const str = (v) => (typeof v === 'string' ? v : '');
 const cut = (s, n) => { const t = str(s).replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n) + '…' : t; };
 const when = (iso) => { const d = new Date(iso); return iso && !isNaN(d) ? d.toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : ''; };
+const DREAM_CONCURRENCY = 8;
+async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (i < items.length) {
+      const idx = i++;
+      out[idx] = await fn(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
 class Refuse extends Error {}
 
 // 一个回答里的文字。图只留标题和说明；老师的原话、截图、存下的资料不给内容。
@@ -206,15 +219,15 @@ export function createMcpRead({ root, version, profile, topics, dream, qas, qa, 
       const list = (await topics()).filter((t) => !from || Date.parse(t.at) >= from);
       const withSubject = async (t) => (typeof t.subject === 'string' ? t : { ...t, subject: str((await dream(t.slug))?.digest?.subject) });
       const hit = q
-        ? (await Promise.all(list.map(withSubject))).filter((t) => (t.title + ' ' + t.subject + ' ' + (t.course?.name || '')).toLowerCase().includes(q))
+        ? (await mapLimit(list, DREAM_CONCURRENCY, withSubject)).filter((t) => (t.title + ' ' + t.subject + ' ' + (t.course?.name || '')).toLowerCase().includes(q))
         : list;
       if (!hit.length) return '没有符合的项目。';
       const max = limit || 50;
-      const shown = q ? hit.slice(0, max) : await Promise.all(hit.slice(0, max).map(withSubject));
+      const shown = q ? hit.slice(0, max) : await mapLimit(hit.slice(0, max), DREAM_CONCURRENCY, withSubject);
       return `共 ${hit.length} 个${shown.length < hit.length ? `，先列最近的 ${shown.length} 个` : ''}：\n` + shown.map((t) => `- ${t.slug}｜${cut(t.title, 100)}｜${t.subject || '还没分科'}｜${t.count} 问｜最近 ${when(t.at) || '不清楚'}`).join('\n');
     },
     async read_project({ project, full, page = 1, figure }) {
-      const t = (await topics()).find((x) => x.slug === project);
+      const t = (await topics(project)).find((x) => x.slug === project);
       if (!t) throw new Refuse('没有这个项目，先用 list_projects 看 id');
       if (figure !== undefined) return readFigure(t, figure.trim(), page);
       const [d, list] = await Promise.all([dream(t.slug), qas(t.slug)]);

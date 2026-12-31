@@ -158,6 +158,48 @@ test('项目列表：摘要带 subject 时不调用 dream，缺 subject 时先�
   );
 });
 
+test('read_project 传 slug 给 topics(project)，且 list_projects 回退分支受并发上限约束', async () => {
+  const topicArgs = [];
+  const { call } = reader({
+    topics: async (slug) => {
+      topicArgs.push(slug);
+      return slug === 'bread'
+        ? [{ slug: 'bread', title: '面包怎么发起来', scope: '弄懂酵母' }]
+        : [];
+    },
+  });
+  const ok = await call('read_project', { project: 'bread' });
+  assert.match(ok, /^# 面包怎么发起来\n\n想弄懂：弄懂酵母/);
+  assert.match(await call('read_project', { project: '../bread' }), /^错：没有这个项目，先用 list_projects 看 id$/);
+  assert.match(await call('read_project', { project: '_deleted' }), /^错：没有这个项目，先用 list_projects 看 id$/);
+  assert.deepEqual(topicArgs, ['bread', '../bread', '_deleted']);
+
+  // list_projects 缺少 subject 时的回退分支不应无上限并发调用 dream
+  let active = 0;
+  let peak = 0;
+  const many = Array.from({ length: 24 }, (_, i) => ({
+    slug: `p-${i}`,
+    title: `项目 ${i}`,
+    scope: '',
+    count: 1,
+    at: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+    course: null,
+  }));
+  const bounded = reader({
+    topics: async () => many,
+    dream: async (slug) => {
+      active++;
+      if (active > peak) peak = active;
+      await sleep(5);
+      active--;
+      return { digest: { subject: slug === 'p-3' ? '物理' : '数学', text: '' } };
+    },
+  });
+  const res = await bounded.call('list_projects', { query: '物理' });
+  assert.match(res, /^共 1 个：\n- p-3｜项目 3｜物理/);
+  assert.ok(peak > 1 && peak <= 8, `dream 峰值并发应受限于 8，实际 ${peak}`);
+});
+
 // 真浏览器：开一个 Chrome 走授权页。去 claude.ai 和谷歌的请求拦下来，不真的发出去
 test('真浏览器里：输密码点同意，带着授权码回到 Claude；作废按钮好用；登记 Gemini，跳两次也回得去', { skip: !CHROME }, async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-mcp-'));

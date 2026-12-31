@@ -1649,6 +1649,7 @@ function extractTopicMeta(slug, topic) {
   return {
     slug,
     title: topic.title || '',
+    scope: typeof topic.scope === 'string' ? topic.scope : '',
     mode: topic.mode,
     preparing: !!topic.preparing,
     probing: !!topic.probing,
@@ -2651,6 +2652,17 @@ async function profileView() {
   return (await getProfileSnapshot()).data;
 }
 // 给 Claude、Antigravity、Gemini 读的口子：通行证 access.mjs 已经验过，这里递进去的都是只读的
+async function mcpTopics(slug, root = ROOT) {
+  if (slug !== undefined) {
+    if (typeof slug !== 'string' || !SLUG.test(slug)) return [];
+    const meta = (await readTopicMetaAsync(path.join(root, slug)))?.topicMeta;
+    if (!meta) return [];
+    const title = typeof meta.title === 'string' && meta.title.trim() ? meta.title : meta.slug;
+    const scope = typeof meta.scope === 'string' && meta.scope.trim() ? meta.scope : '';
+    return [{ slug: meta.slug, title, scope }];
+  }
+  return (await getHomeSnapshot()).topics;
+}
 const withBlocks = (data) => (data && !Array.isArray(data.blocks) && typeof data.raw === 'string' ? { ...data, blocks: rawBlocks(data.raw) } : data);
 // 一个回答的检查记录（写在 data/telemetry/ 里）：只看文件最后 1 MB，同一个回答有几条时取最后一条
 const TELEMETRY_TAIL = 1 << 20;
@@ -2672,9 +2684,9 @@ const mcpRead = createMcpRead({
   root: ROOT,
   version: JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')).version,
   profile: profileView,
-  topics: async () => (await getHomeSnapshot()).topics,
+  topics: mcpTopics,
   dream: async (slug) => (await readTopicMetaAsync(path.join(ROOT, slug)))?.topicMeta?.dream,
-  qas: async (slug) => (await listColAsync(path.join(ROOT, slug, 'data'), 'qa', 'at')).map(({ data }) => withBlocks(data)),
+  qas: readMcpQasAsync,
   qa: async (slug, id) => (ID.test(id) ? withBlocks(await readJsonAsync(path.join(ROOT, slug, 'data', 'qa', id + '.json'))) : null),
   made: async (slug, id) => ({ record: await answerRecord(slug, id), vote: (await readReactions(ROOT, slug)).get(id) }),
   theme: fs.readFileSync(path.join(HERE, 'vendor', 'vl-theme.css'), 'utf8'),
@@ -2834,6 +2846,7 @@ const COL_GEN = new Map(); // resolved colDir -> number
 const COL_WATCHERS = new Map(); // resolved colDir -> FSWatcher
 const INLINE_CACHE_LRU = new Map(); // snapshot -> cached UTF-8 Buffer byteLength
 let inlineCacheTotalBytes = 0;
+let colSnapSeq = 0;
 let colCacheTotalBytes = 0;
 
 function clearSnapInlineCache(snap) {
@@ -3004,6 +3017,7 @@ function attachColWatcher(key) {
 function invalidateColCache(colDir, fileName, { keepEntries = false } = {}) {
   if (!colDir) return;
   const key = path.resolve(colDir);
+  invalidateMcpQaCache(key, fileName);
   if (COL_CACHE.has(key) || COL_INFLIGHT.has(key)) {
     COL_GEN.set(key, (COL_GEN.get(key) || 0) + 1);
   }
@@ -3126,6 +3140,7 @@ async function loadColSnapshot(colDir) {
     const p = scanColDirAsync(key, prevEntries)
       .then(({ exists, dirMtimeMs, entries, docs, baseBytes }) => {
         const snap = {
+          snapId: ++colSnapSeq,
           key,
           exists,
           dirMtimeMs,
@@ -3240,6 +3255,215 @@ async function listColAsync(data, col, orderBy) {
   const docs = snap.docs.map((d) => ({ id: d.id, data: d.data }));
   if (orderBy) docs.sort((a, b) => String(a.data[orderBy] ?? '').localeCompare(String(b.data[orderBy] ?? '')));
   return docs;
+}
+
+// MCP 专用轻量问答投影读取器：仅保留 mcp-read.mjs 所需文本字段，绝不写入 COL_CACHE；
+// 命中新鲜 COL_CACHE 时直接从内存投影，否则有界并发读盘并受条目数+总字节双上界 LRU 缓存约束。
+const MCP_QA_CACHE_MAX_DIRS = 8;
+const MCP_QA_CACHE_MAX_BYTES = 2 * 1024 * 1024;
+const MCP_QA_CACHE = new Map(); // resolved colDir -> { dirMtimeMs, colSnapId, entries, list, bytes }
+let mcpQaCacheBytes = 0;
+
+function estimateMcpQaBytes(qa) {
+  return Buffer.byteLength(JSON.stringify(qa), 'utf8');
+}
+
+function deleteMcpQaCache(key) {
+  const prev = MCP_QA_CACHE.get(key);
+  if (!prev) return;
+  MCP_QA_CACHE.delete(key);
+  mcpQaCacheBytes = Math.max(0, mcpQaCacheBytes - prev.bytes);
+}
+
+function invalidateMcpQaCache(colDir, fileName) {
+  if (!colDir) return;
+  const key = path.resolve(colDir);
+  const prev = MCP_QA_CACHE.get(key);
+  if (!prev) return;
+  if (fileName) {
+    const removed = prev.entries.get(fileName);
+    if (removed) {
+      prev.entries.delete(fileName);
+      prev.bytes = Math.max(0, prev.bytes - removed.bytes);
+      mcpQaCacheBytes = Math.max(0, mcpQaCacheBytes - removed.bytes);
+    }
+    prev.dirMtimeMs = null;
+    prev.colSnapId = 0;
+  } else {
+    deleteMcpQaCache(key);
+  }
+}
+
+function setMcpQaCache(key, entry) {
+  deleteMcpQaCache(key);
+  if (entry.bytes > MCP_QA_CACHE_MAX_BYTES) return;
+  while (
+    MCP_QA_CACHE.size > 0 &&
+    (MCP_QA_CACHE.size >= MCP_QA_CACHE_MAX_DIRS || mcpQaCacheBytes + entry.bytes > MCP_QA_CACHE_MAX_BYTES)
+  ) {
+    const oldestKey = MCP_QA_CACHE.keys().next().value;
+    deleteMcpQaCache(oldestKey);
+  }
+  MCP_QA_CACHE.set(key, entry);
+  mcpQaCacheBytes += entry.bytes;
+}
+
+function touchMcpQaCache(key, entry) {
+  if (MCP_QA_CACHE.get(key) !== entry) return;
+  MCP_QA_CACHE.delete(key);
+  MCP_QA_CACHE.set(key, entry);
+}
+
+function projectMcpBlock(b) {
+  if (!b || typeof b !== 'object') return null;
+  if (b.t === 'text') {
+    return typeof b.md === 'string' ? { t: 'text', md: b.md } : null;
+  }
+  if (b.t === 'view') {
+    const out = { t: 'view' };
+    if (typeof b.title === 'string' && b.title) out.title = b.title;
+    if (typeof b.alt === 'string' && b.alt) out.alt = b.alt;
+    if (Array.isArray(b.steps) && b.steps.length) {
+      const steps = [];
+      for (const s of b.steps) {
+        if (!s || typeof s !== 'object') continue;
+        const step = {};
+        if (typeof s.say === 'string' && s.say) step.say = s.say;
+        if (typeof s.md === 'string' && s.md) step.md = s.md;
+        if (step.say || step.md) steps.push(step);
+      }
+      if (steps.length) out.steps = steps;
+    }
+    return out;
+  }
+  if (b.t === 'fold') {
+    const out = { t: 'fold' };
+    if (typeof b.kind === 'string' && b.kind) out.kind = b.kind;
+    if (typeof b.title === 'string' && b.title) out.title = b.title;
+    return out;
+  }
+  if (b.t === 'saved') return { t: 'saved' };
+  return null;
+}
+
+function projectMcpQa(doc) {
+  if (!doc || typeof doc !== 'object') return null;
+  const raw = (!Array.isArray(doc.blocks) || !doc.blocks.length) && typeof doc.raw === 'string' ? rawBlocks(doc.raw) : doc.blocks;
+  const blocks = [];
+  if (Array.isArray(raw)) {
+    for (const b of raw) {
+      const p = projectMcpBlock(b);
+      if (p) blocks.push(p);
+    }
+  }
+  const out = {
+    at: doc.at == null ? '' : String(doc.at),
+    q: typeof doc.q === 'string' ? doc.q : '',
+    blocks,
+  };
+  if (typeof doc.id === 'string' && doc.id) out.id = doc.id;
+  if (doc.retell) out.retell = true;
+  if (doc.anchor) out.anchor = { text: typeof doc.anchor?.text === 'string' ? doc.anchor.text : '' };
+  return out;
+}
+
+function buildMcpQaListFromEntries(entries) {
+  const list = [];
+  for (const entry of entries.values()) {
+    if (entry.qa) list.push(entry.qa);
+  }
+  list.sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')));
+  return list;
+}
+
+async function readMcpQasDirAsync(colDir) {
+  const key = path.resolve(colDir);
+  const colCached = COL_CACHE.get(key);
+  const wantGen = COL_GEN.get(key) || 0;
+  if (colCached && await isColSnapshotFreshAsync(key, colCached, wantGen)) {
+    const prev = MCP_QA_CACHE.get(key);
+    if (prev && prev.colSnapId === colCached.snapId) {
+      touchMcpQaCache(key, prev);
+      return prev.list;
+    }
+    const nextEntries = new Map();
+    let totalBytes = 0;
+    for (const [name, entry] of colCached.entries) {
+      const prevEntry = prev?.entries?.get(name);
+      if (prevEntry && prevEntry.mtimeMs === entry.mtimeMs && prevEntry.size === entry.size) {
+        nextEntries.set(name, prevEntry);
+        totalBytes += prevEntry.bytes;
+      } else {
+        const qa = projectMcpQa(entry.data);
+        const bytes = qa ? estimateMcpQaBytes(qa) : 0;
+        nextEntries.set(name, { mtimeMs: entry.mtimeMs, size: entry.size, qa, bytes });
+        totalBytes += bytes;
+      }
+    }
+    const list = buildMcpQaListFromEntries(nextEntries);
+    setMcpQaCache(key, { dirMtimeMs: colCached.dirMtimeMs, colSnapId: colCached.snapId, entries: nextEntries, list, bytes: totalBytes });
+    return list;
+  }
+
+  let dirSt;
+  try {
+    dirSt = await fsp.stat(key);
+  } catch {
+    deleteMcpQaCache(key);
+    return [];
+  }
+  let names;
+  try {
+    names = await fsp.readdir(key);
+  } catch {
+    deleteMcpQaCache(key);
+    return [];
+  }
+  const jsonNames = names.filter((n) => n.endsWith('.json'));
+  const prev = MCP_QA_CACHE.get(key);
+  let unchanged = !!prev && prev.dirMtimeMs === dirSt.mtimeMs && prev.entries.size === jsonNames.length;
+  const items = await homeMapLimit(jsonNames, REV_STAT_CONCURRENCY, async (n) => {
+    const full = path.join(key, n);
+    let st;
+    try {
+      st = await fsp.stat(full);
+    } catch {
+      unchanged = false;
+      return null;
+    }
+    const prevEntry = prev?.entries?.get(n);
+    if (prevEntry && prevEntry.mtimeMs === st.mtimeMs && prevEntry.size === st.size) {
+      return { name: n, entry: prevEntry };
+    }
+    unchanged = false;
+    const parsed = await readJsonAsync(full);
+    const qa = projectMcpQa(parsed);
+    const bytes = qa ? estimateMcpQaBytes(qa) : 0;
+    return { name: n, entry: { mtimeMs: st.mtimeMs, size: st.size, qa, bytes } };
+  });
+  if (unchanged && prev) {
+    touchMcpQaCache(key, prev);
+    return prev.list;
+  }
+  const nextEntries = new Map();
+  let totalBytes = 0;
+  for (const item of items) {
+    if (!item) continue;
+    nextEntries.set(item.name, item.entry);
+    totalBytes += item.entry.bytes;
+  }
+  const list = buildMcpQaListFromEntries(nextEntries);
+  setMcpQaCache(key, { dirMtimeMs: dirSt.mtimeMs, colSnapId: 0, entries: nextEntries, list, bytes: totalBytes });
+  return list;
+}
+
+async function readMcpQasAsync(slug) {
+  if (typeof slug !== 'string' || !SLUG.test(slug)) return [];
+  return readMcpQasDirAsync(path.join(ROOT, slug, 'data', 'qa'));
+}
+
+function getMcpQaCacheStats() {
+  return { dirs: MCP_QA_CACHE.size, bytes: mcpQaCacheBytes, maxDirs: MCP_QA_CACHE_MAX_DIRS, maxBytes: MCP_QA_CACHE_MAX_BYTES };
 }
 
 // ---------- 资料：files/ 下 AI 存的东西 ----------
@@ -5222,6 +5446,10 @@ export {
   COL_WATCHERS,
   REV_CACHE,
   REV_GEN,
+  MCP_QA_CACHE,
+  mcpTopics,
+  readMcpQasDirAsync,
+  getMcpQaCacheStats,
   dreamSlugs,
   doneQAs,
   topicDreamGate,
