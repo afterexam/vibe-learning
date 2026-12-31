@@ -29,7 +29,7 @@
 3. 设密码。**不设就没有登录，谁打开都能看、能提问。**下面这条会问你要密码，只把它的哈希存下来：
 
    ```bash
-   node -e 'const c=require("crypto"),r=require("readline").createInterface({input:process.stdin,output:process.stderr});r.question("密码（输入时看得见）：",p=>{const s=c.randomBytes(16);console.log(["scrypt",16384,8,1,s.toString("base64"),c.scryptSync(p,s,32,{N:16384,r:8,p:1}).toString("base64")].join("$"));r.close()})' > ~/.vibe-learning/password-hash && chmod 600 ~/.vibe-learning/password-hash
+   node -e 'const c=require("crypto"),r=require("readline").createInterface({input:process.stdin,output:process.stderr});r.question("密码（输入时看得见）：",p=>{const s=c.randomBytes(16);console.log(["scrypt",16384,8,1,s.toString("base64"),c.scryptSync(p,s,32,{N:16384,r:8,p:1}).toString("base64")].join("$"));r.close()})' > ~/.vibe-learning/password-hash.new && chmod 600 ~/.vibe-learning/password-hash.new && mv ~/.vibe-learning/password-hash.new ~/.vibe-learning/password-hash
    ```
 
    换密码就再运行一次，不用重启。

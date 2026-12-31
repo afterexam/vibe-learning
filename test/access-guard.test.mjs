@@ -910,13 +910,10 @@ test('动态增删 password-hash 与不可读时，安全头与画像页 gate �
   assert.equal(r2.headers['x-frame-options'], undefined);
   assert.equal(parseProfile(r2.body).gate, false);
 
-  // 4. password-hash 存在但不可读（目录触发 EISDIR，非 ENOENT）：保持保守同源防嵌套
+  // 4. password-hash 在、却读不了（目录触发 EISDIR，非 ENOENT）：先关着门，不能当成没设密码
   fs.mkdirSync(pw);
   const r3 = await s.send('GET', '/_profile/');
-  assert.equal(r3.code, 200);
-  assert.match(r3.headers['content-security-policy'], /frame-ancestors 'self'$/);
-  assert.equal(r3.headers['x-frame-options'], 'SAMEORIGIN');
-  assert.equal(parseProfile(r3.body).gate, true);
+  assert.ok([302, 401].includes(r3.code), String(r3.code));
 
   // 5. createAccess 启动异步探测后，hasPasswordGate 与 html() 均不触发 fs.existsSync
   const root2 = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-gate-nosync-'));

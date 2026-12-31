@@ -506,7 +506,9 @@ export function createAccess({ root, port, here, json, agentKind }) {
   const COOKIE = 'vl_session';
   const SESSION_MS = 30 * 24 * 3600 * 1000;
   const LOGIN_FAILS = new Map(); // ip -> 最近一分钟内登录失败的时间
+  const LOCKED = 'locked';
   let PW_WARNED = 0;
+  let lastGoodHash = '';
   let pwFileExists = false;
   let pwFileProbed = false;
   fsp.access(PW_FILE).then(
@@ -520,17 +522,20 @@ export function createAccess({ root, port, here, json, agentKind }) {
       const h = (await fsp.readFile(PW_FILE, 'utf8')).trim();
       pwFileProbed = true;
       pwFileExists = true;
-      return h;
+      if (h) lastGoodHash = h;
+      return h || LOCKED;
     } catch (e) {
       pwFileProbed = true;
       if (e && e.code === 'ENOENT') {
         pwFileExists = false;
+        lastGoodHash = '';
+        return '';
       } else {
         pwFileExists = true;
-        // 文件在、却读不了（权限之类）：密码门会悄悄关掉，必须报
-        if (e && Date.now() - PW_WARNED > 600000) { PW_WARNED = Date.now(); report('password-hash 读不了，密码门没启用', { level: 'error', tags: { phase: 'gate', error_code: e.code }, fingerprint: ['gate-hash-unreadable', e.code] }); }
+        // 文件在、却读不了（权限之类）：接着用上次读到的，没有就谁都不让进，必须报
+        if (e && Date.now() - PW_WARNED > 600000) { PW_WARNED = Date.now(); report('password-hash 读不了，先不让人登录', { level: 'error', tags: { phase: 'gate', error_code: e.code }, fingerprint: ['gate-hash-unreadable', e.code] }); }
       }
-      return '';
+      return lastGoodHash || LOCKED;
     }
   }
   let SESSION_SECRET = '';
@@ -559,23 +564,21 @@ export function createAccess({ root, port, here, json, agentKind }) {
   }
   // 走 Cloudflare 隧道或 nginx 进来时，真正的来源在 CF-Connecting-IP / X-Forwarded-For
   const clientIp = (req) => String(req.headers['cf-connecting-ip'] || String(req.headers['x-forwarded-for'] || '').split(',')[0] || req.socket.remoteAddress || '').trim();
-  function tooManyFails(ip) {
-    const now = Date.now();
-    const a = (LOGIN_FAILS.get(ip) || []).filter((t) => now - t < 60000);
-    if (a.length) LOGIN_FAILS.set(ip, a); else LOGIN_FAILS.delete(ip);
-    if (LOGIN_FAILS.size > 5000) LOGIN_FAILS.clear();
-    return a.length >= 5;
-  }
+  const lastHop = (req) => 'hop ' + String(String(req.headers['x-forwarded-for'] || '').split(',').at(-1) || req.socket.remoteAddress || '').trim();
+  const recentFails = (key) => (LOGIN_FAILS.get(key) || []).filter((t) => Date.now() - t < 60000);
   // 输密码只走这里，登录页和授权页合起来算次数。对了返回 null
-  async function tryPassword(ip, pw, h) {
-    if (tooManyFails(ip)) return count('login_rate_limited'), { code: 429, text: '试得太多了，请一分钟后再试' };
+  async function tryPassword(req, ip, pw, h) {
+    const limits = [[ip, 5], [lastHop(req), 30]];
+    if (LOGIN_FAILS.size > 5000) for (const key of LOGIN_FAILS.keys()) if (!recentFails(key).length) LOGIN_FAILS.delete(key);
+    if (limits.some(([key, max]) => recentFails(key).length >= max)) return count('login_rate_limited'), { code: 429, text: '试得太多了，请一分钟后再试' };
+    const at = Date.now();
+    for (const [key] of limits) LOGIN_FAILS.set(key, [...recentFails(key), at]);
     if (!(await checkPassword(pw, h))) {
       count('login_fail'); // 只计数，不上报事件
-      LOGIN_FAILS.set(ip, [...(LOGIN_FAILS.get(ip) || []), Date.now()]);
       console.log(new Date().toISOString(), 'login fail', ip);
       return { code: 401, text: '密码不对' };
     }
-    LOGIN_FAILS.delete(ip);
+    for (const [key] of limits) LOGIN_FAILS.delete(key);
     return null;
   }
   const isHttps = (req) => (PUBLIC_HOST && req.headers.host === PUBLIC_HOST) || req.headers['x-forwarded-proto'] === 'https';
@@ -632,7 +635,7 @@ export function createAccess({ root, port, here, json, agentKind }) {
     const fields = { client_id: app.id, redirect_uri: to, response_type: 'code', code_challenge_method: 'S256', code_challenge: only(p, 'code_challenge'), resource: RESOURCE, state };
     if (req.method === 'GET') return consentPage(here, res, 200, app, fields, '');
     if (only(p, 'decision') !== 'allow') return redirect(res, back(to, state, { error: 'access_denied' }));
-    const err = await tryPassword(clientIp(req), only(p, 'password'), h);
+    const err = await tryPassword(req, clientIp(req), only(p, 'password'), h);
     if (res.writableEnded || res.destroyed) return;
     if (err) return consentPage(here, res, err.code, app, fields, err.text);
     for (const [k, c] of CODES) if (c.exp + 10 * 60000 < Date.now()) CODES.delete(k);
@@ -774,7 +777,7 @@ export function createAccess({ root, port, here, json, agentKind }) {
     const redirect = only(p, 'redirect').trim();
     const again = (code, err) => geminiPage(here, res, code, { mcp: RESOURCE, had, redirect, err });
     if (!GEMINI_CALLBACK.test(redirect)) return again(400, '这不像 Gemini 给的回调地址，照原样整个复制过来');
-    const err = await tryPassword(clientIp(req), only(p, 'password'), h);
+    const err = await tryPassword(req, clientIp(req), only(p, 'password'), h);
     if (res.writableEnded || res.destroyed) return;
     if (err) return again(err.code, err.text);
     const old = gemini.get();
@@ -802,7 +805,7 @@ export function createAccess({ root, port, here, json, agentKind }) {
         else { const f = new URLSearchParams(raw); pw = f.get('password') || ''; next = f.get('next') || '/'; }
       }
       next = safeNext(next);
-      const err = await tryPassword(ip, pw, h);
+      const err = await tryPassword(req, ip, pw, h);
       if (err) {
         if (!res.writableEnded && !res.destroyed) await loginPage(here, res, err.code, err.text, next);
         return true;
