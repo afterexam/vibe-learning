@@ -6797,6 +6797,15 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       S.homeQ = q;
       S.probeSel = {};
       renderStream();
+      // 页面里的 TOPIC 是渲染那一刻的；快速模型几秒就出完题，常常早于页面连上服务、记下第一个版本号，
+      // 那样轮询永远看不出变化、题也就永远不出现。所以还在出题时，自己隔两秒直接重拉一次话题。
+      if (TOPIC.probing) (async () => {
+        for (let n = 0; n < 15 && S.homeQ && TOPIC.probing; n++) {
+          await topicChanged();
+          if (!S.homeQ || !TOPIC.probing) return;
+          await sleep(2000);
+        }
+      })();
       // 出题太慢（半分钟还没出来）就不等了，直接答
       setTimeout(() => { if (S.homeQ && TOPIC.probing) probeFinish(true); }, 30000);
       return;
