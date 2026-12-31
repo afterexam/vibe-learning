@@ -309,12 +309,12 @@ function serve() {
   };
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);
-  listen(server, () => { startHomeWatch(); startDreams(); console.log(`${new Date().toISOString()} Vibe Learning 已启动：${BASE}/（数据目录 ${ROOT}）`); });
+  listen(server, () => { startHomeWatch(); startDreams(); recoverInterrupted().catch((e) => { console.error(new Date().toISOString(), '收拾上次没做完的', e); capture(e, { tags: { phase: 'startup' }, fingerprint: ['recover-interrupted', e && (e.code || e.name)] }); }); console.log(`${new Date().toISOString()} Vibe Learning 已启动：${BASE}/（数据目录 ${ROOT}）`); });
 }
 
 async function handle(req, res) {
   const url = new URL(req.url, BASE);
-  if (url.pathname === '/__vl') return json(res, 200, { app: APP, pid: process.pid, code: CODE, busy: LIVE_ASKS.size > 0 }); // busy：上线脚本等回答写完再重启
+  if (url.pathname === '/__vl') return json(res, 200, { app: APP, pid: process.pid, code: CODE, busy: isBusy() }); // busy：上线脚本等回答写完再重启
   // 页面用的几个开源库（Markdown、清理 HTML、公式），放在本机，不从网上取
   if (url.pathname.startsWith('/_vendor/') && req.method === 'GET') return sendVendor(req, res, url.pathname.slice(9));
   const parts = url.pathname.split('/').filter(Boolean);
@@ -416,6 +416,7 @@ async function handle(req, res) {
       const body = await readBody(req, res);
       if (body === undefined) return;
       await writeJsonAsync(f, body);
+      settleUnsaved(f);
       return json(res, 200, { ok: true });
     }
     case 'DELETE doc': {
@@ -423,6 +424,7 @@ async function handle(req, res) {
       const f = docFile(data, p.get('path'));
       if (!f) return json(res, 400, { error: 'path' });
       const to = path.join(ROOT, '_deleted', slug + '-备注', path.relative(data, f));
+      settleUnsaved(f);
       await enqueuePathWrite(f, async () => {
         try {
           await fsp.mkdir(path.dirname(to), { recursive: true });
@@ -949,7 +951,6 @@ async function newTopic(req, res) {
   };
   topic.probing = true;
   topic.splitting = true;
-  writeJson(path.join(dir, 'topic.json'), topic);
   fs.mkdirSync(path.join(dir, 'files'), { recursive: true });
   const moved = [];
   if (imgNames.length) {
@@ -960,14 +961,54 @@ async function newTopic(req, res) {
     }
   }
   const atts = askImages(dir, moved);
+  const fnames = {};
+  for (const a of atts) if (a.kind === 'file') fnames[a.name] = a.fname;
+  topic.first = { q, images: moved, fnames };
+  writeJson(path.join(dir, 'topic.json'), topic);
   // 文件（PDF、Word、压缩包……）只有均衡模式的 Fo 能自己下载打开；别的模式只带图
   const prepMode = mode === CUSTOM ? (availableModes().includes('fast') ? 'fast' : 'deep') : mode;
   crumb('topic', 'new topic', { slug, mode, prep_mode: prepMode, q_chars: q.length, attachments: atts.length });
-  task({ op: 'task.open_topic', name: '开题', attrs: { phase: 'open_topic', slug, mode: prepMode } }, () => prepareTopic(dir, q, prepMode, prepMode === 'balanced' ? atts : onlyImages(atts))).catch((e) => { console.error(new Date().toISOString(), '开题', slug, e); capture(e, { tags: { phase: 'open_topic', mode: prepMode }, extra: { slug }, fingerprint: ['open-topic-exception', e && (e.code || e.name)] }); });
-  task({ op: 'task.probe', name: '问基础', attrs: { phase: 'probe', slug } }, () => probeTopic(dir, q, onlyImages(atts))).catch((e) => { console.error(new Date().toISOString(), '问基础', slug, e); capture(e, { tags: { phase: 'probe' }, extra: { slug }, fingerprint: ['probe-exception', e && (e.code || e.name)] }); });
-  const fnames = {};
-  for (const a of atts) if (a.kind === 'file') fnames[a.name] = a.fname;
+  opening(dir, ['preparing', 'splitting'], task({ op: 'task.open_topic', name: '开题', attrs: { phase: 'open_topic', slug, mode: prepMode } }, () => prepareTopic(dir, q, prepMode, prepMode === 'balanced' ? atts : onlyImages(atts))).catch((e) => { console.error(new Date().toISOString(), '开题', slug, e); capture(e, { tags: { phase: 'open_topic', mode: prepMode }, extra: { slug }, fingerprint: ['open-topic-exception', e && (e.code || e.name)] }); }));
+  opening(dir, ['probing'], task({ op: 'task.probe', name: '问基础', attrs: { phase: 'probe', slug } }, () => probeTopic(dir, q, onlyImages(atts))).catch((e) => { console.error(new Date().toISOString(), '问基础', slug, e); capture(e, { tags: { phase: 'probe' }, extra: { slug }, fingerprint: ['probe-exception', e && (e.code || e.name)] }); }));
   return json(res, 200, { slug, images: moved, fnames });
+}
+
+const OPENING = new Set();
+function opening(dir, flags, job) {
+  const p = job.finally(() => { OPENING.delete(p); clearFlags(dir, flags); });
+  OPENING.add(p);
+}
+function clearFlags(dir, flags) {
+  const f = path.join(dir, 'topic.json');
+  const topic = readJson(f);
+  if (!topic || !flags.some((k) => topic[k])) return;
+  for (const k of flags) delete topic[k];
+  writeJson(f, topic);
+}
+const isBusy = () => LIVE_ASKS.size > 0 || OPENING.size > 0 || [...TIDY_JOBS.values()].some((j) => j.state === 'running');
+const STARTED_MS = Date.now();
+async function recoverInterrupted() {
+  let slugs = [];
+  try { slugs = (await fsp.readdir(ROOT)).filter((n) => SLUG.test(n)); } catch { return; }
+  await homeMapLimit(slugs, 4, async (slug) => {
+    const dir = path.join(ROOT, slug);
+    const topic = await readJsonAsync(path.join(dir, 'topic.json'));
+    if (!topic) return;
+    if ((topic.preparing || topic.probing || topic.splitting) && !(Date.parse(topic.createdAt) >= STARTED_MS)) clearFlags(dir, ['preparing', 'probing', 'splitting']);
+    const d = path.join(dir, 'data', 'qa');
+    let names = [];
+    try { names = (await fsp.readdir(d)).filter((n) => n.endsWith('.json')); } catch { return; }
+    await homeMapLimit(names, 4, async (n) => {
+      const f = path.join(d, n);
+      const text = await fsp.readFile(f, 'utf8').catch(() => '');
+      if (!text.includes('"pending"')) return;
+      const qa = readJson(f);
+      if (!qa || !qa.pending || LIVE_ASKS.has(dir + '\0' + qa.id)) return;
+      delete qa.pending;
+      writeJson(f, { ...qa, interrupted: true, blocks: [{ t: 'text', md: '（答到一半服务重启了，这次没答完。可以再问一次。）' }] });
+      console.log(new Date().toISOString(), '上次没答完的收尾', slug, qa.id);
+    });
+  });
 }
 
 // ---------- 删项目 ----------
@@ -3632,8 +3673,23 @@ function cancelAsk(res, dir, id) {
   if (!ID.test(id)) return json(res, 400, { error: 'id' });
   const key = dir + '\0' + id;
   const run = LIVE_ASKS.get(key);
-  if (run) { CANCELLED.add(key); setTimeout(() => CANCELLED.delete(key), 60000); }
+  if (run) { CANCELLED.add(key); setTimeout(() => CANCELLED.delete(key), 60000).unref(); run.kill(); }
   return json(res, 200, { ok: true, live: !!run });
+}
+const UNSAVED = new Map();
+const UNSAVED_WAIT = 8000;
+function settleUnsaved(f) {
+  clearTimeout(UNSAVED.get(f));
+  UNSAVED.delete(f);
+}
+function saveIfPageDidNot(dir, f, doc) {
+  settleUnsaved(f);
+  UNSAVED.set(f, setTimeout(() => {
+    UNSAVED.delete(f);
+    if (fs.existsSync(f) || !fs.existsSync(path.join(dir, 'topic.json'))) return;
+    try { writeJson(f, doc); } catch (e) { return void capture(e, { tags: { phase: 'answer', error_code: e.code }, extra: { slug: path.basename(dir), node_id: doc.id }, fingerprint: ['save-answer-failed', e.code] }); }
+    console.log(new Date().toISOString(), '页面没存上，服务端补存', path.basename(dir), doc.id);
+  }, UNSAVED_WAIT).unref());
 }
 
 async function ask(req, res, dir) {
@@ -3650,7 +3706,7 @@ async function ask(req, res, dir) {
   const atts = askImages(dir, body?.images);
   const images = mode === 'balanced' ? atts : onlyImages(atts);
   if (images.length < atts.length) console.log(new Date().toISOString(), '这个模式读不了文件，跳过', atts.length - images.length, '个', mode);
-  if (stored && mode !== stored.mode) writeJson(path.join(dir, 'topic.json'), { ...stored, mode });
+  if (stored && (mode !== stored.mode || stored.first)) writeJson(path.join(dir, 'topic.json'), { ...stored, mode, first: undefined });
   // 同一分支同一时间只答一个问题，不同分支可以同时答
   const qa0 = qaMeta(body?.qa);
   const th = qa0 ? String(qa0.thread || '') : '';
@@ -3692,6 +3748,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
   let finished = false;
   let detached = false;
   let cancelled = false;
+  let leaving = null;
   let activeRun = null;
   const activeRuns = new Set(); // 定向修图时可能几张图同时在修
   const controller = {
@@ -3705,8 +3762,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
   res.on('close', () => {
     if (finished) return;
     if (!qa) return controller.kill();
-    setTimeout(() => {
-      if (finished) return;
+    leaving = sleep(1500).then(() => {
       if (CANCELLED.has(key)) { CANCELLED.delete(key); return controller.kill(); }
       detached = true;
       const f = path.join(dir, 'data', 'qa', qa.id + '.json');
@@ -3714,7 +3770,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
         try { writeJson(f, { ...qa, pending: true, blocks: [{ t: 'text', md: '（还在回答。关了页面也会接着答完，答好了这里会自动换成回答。）' }] }); } catch { /* 项目被删了 */ }
       }
       console.log(new Date().toISOString(), '页面断开，后台接着答', path.basename(dir), qa.id);
-    }, 1500);
+    });
   });
 
   let finalResult = null;
@@ -3824,6 +3880,8 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
     }
   }
 
+  if (leaving) await leaving;
+  if (cancelled && !finalResult?.error) finalResult = { error: 'cancelled', text: '' };
   finished = true;
   if (live) {
     live.done = true;
@@ -3896,6 +3954,7 @@ async function answerAsk(res, dir, { body, turns, useTools, stored, mode, images
     console.log(new Date().toISOString(), '后台答完，已存', path.basename(dir), qa.id, r.error || (validationOk ? 'ok' : kept ? 'kept_with_issues' : 'validation_failed'), text.length + ' 字');
     return;
   }
+  if (qa && kept) saveIfPageDidNot(dir, path.join(dir, 'data', 'qa', qa.id + '.json'), { ...qa, raw: r.text, ...(dropped ? { dropped } : {}) });
   if (res.destroyed || res.writableEnded) return;
   if (r.error) {
     res.end(JSON.stringify({ error: r.error, message: r.message, text: r.text }) + '\n');
@@ -3945,7 +4004,7 @@ async function customPrompt(req, res, dir) {
   if (!turns.length) return json(res, 400, { error: 'turns' });
   const images = onlyImages(askImages(dir, body?.images));
   const stored = readJson(path.join(dir, 'topic.json'));
-  if (stored && stored.mode !== CUSTOM) writeJson(path.join(dir, 'topic.json'), { ...stored, mode: CUSTOM });
+  if (stored && (stored.mode !== CUSTOM || stored.first)) writeJson(path.join(dir, 'topic.json'), { ...stored, mode: CUSTOM, first: undefined });
   const prompt = flatten(turns);
   // 和 api/ask 一样，把这次的提示词存一份：data/prompts/<问答 id>.txt
   const qa = qaMeta(body?.qa);

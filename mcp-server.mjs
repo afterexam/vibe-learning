@@ -182,7 +182,7 @@ async function callTool(name, args = {}) {
       // 和首页一样开一个新项目，面板跳过去自己开始回答这句话
       const r = await fetch(base + '/api/new', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base, 'X-VL-Token': token() }, body: JSON.stringify({ q }) });
       const j = await r.json().catch(() => ({}));
-      if (j.slug) url = base + '/' + encodeURIComponent(j.slug) + '/?ask=' + encodeURIComponent(q);
+      if (j.slug) url = base + '/' + encodeURIComponent(j.slug) + '/';
     }
     return text('Vibe Learning 已经在面板里打开' + (q ? '，开始学「' + q + '」' : '') + '。也可以在浏览器打开 ' + base + '/', { url, q });
   }
