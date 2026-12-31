@@ -7,7 +7,7 @@ name: stitch-auto-merge
 
 on:
   workflow_run:
-    workflows: [ci, eval-live-visual]
+    workflows: [ci]
     types: [completed]
     branches: [main, 'stitch/**']
   schedule:
@@ -33,11 +33,8 @@ jobs:
       (github.event_name != 'workflow_run' ||
        (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
-        ((github.event.workflow_run.head_branch == 'main' &&
-          github.event.workflow_run.name == 'ci') ||
-         (startsWith(github.event.workflow_run.head_branch, 'stitch/') &&
-          (github.event.workflow_run.name == 'ci' ||
-           github.event.workflow_run.name == 'eval-live-visual')))))
+        (github.event.workflow_run.head_branch == 'main' ||
+         startsWith(github.event.workflow_run.head_branch, 'stitch/'))))
     runs-on: ubuntu-24.04
     timeout-minutes: 90 # 要等 ci 跑完，一轮里可能测不止一个 PR
     permissions:
@@ -154,7 +151,7 @@ jobs:
               if (files.length !== pr.changed_files) return { why: '改动的文件没列全' };
               const hit = files.flatMap((f) => [f.filename, f.previous_filename]).find((f) => f && SENSITIVE.some((re) => re.test(f)));
               if (hit) return { why: `碰了 ${hit}，要人看` };
-              const state = await checks(pr.head.sha, ['test', 'eval']);
+              const state = await checks(pr.head.sha, ['test']);
               if (state !== 'green') return { why: state };
               if (pr.mergeable !== true) return { why: pr.mergeable === false ? '有冲突' : 'GitHub 还没算好有没有冲突' };
               return { sha: pr.head.sha, pr };

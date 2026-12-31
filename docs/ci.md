@@ -6,8 +6,8 @@
 |---|---|---|---|
 | 离线 CI | `.github/workflows/ci.yml` | 每个 PR、合入 main、手动、被发布工作流复用（`workflow_call`） | 不要 |
 | 版本发布 | `.github/workflows/release.yml` | 推送 `v*` 版本标签 | 不要（仅用内置 `GITHUB_TOKEN` 与 OIDC） |
-| 自动合并 Stitch 的 PR | `.github/workflows/stitch-auto-merge.yml` | `main` 上的 `ci` 或 `stitch/**` 分支的 `ci` / `eval-live-visual` 成功时、合完一个后接着、定时兜底、手动（默认只看不合） | 不要（仅用内置 `GITHUB_TOKEN`） |
-| 真模型出图评测 | `.github/workflows/eval-live-visual.yml` | 手动、每天北京时间 02:30（main）、`google-labs-stitch[bot]` 的 `stitch/*` PR 自动触发（前置 `gate` 按视觉路径过滤，未命中则跳过实测且 `eval` 汇总检查返回通过）、其他同仓库 PR 带 `live-eval` 标签时强制运行 | 仅实际执行 `live-eval` 作业时要（放在 environment `live-eval`）；前置 `gate` 和汇总 `eval` 作业不用密钥 |
+| 自动合并 Stitch 的 PR | `.github/workflows/stitch-auto-merge.yml` | `main` 或 `stitch/**` 分支上的 `ci` 成功时、合完一个后接着、定时兜底、手动（默认只看不合） | 不要（仅用内置 `GITHUB_TOKEN`） |
+| 真模型出图评测 | `.github/workflows/eval-live-visual.yml` | 每天最多一次（`main`，GitHub 实际启动常晚几个小时），影响回答和出图的代码没变就跳过；手动。PR 不会触发 | 只有真的要评时才用（放在 environment `live-eval`） |
 | 自动上线 | `.github/workflows/deploy.yml` | 每天北京时间 3 点到 8 点之间一次、手动。见 `docs/deploy.md` | 要，只在 environment `production` 里 |
 
 ## 离线 CI 做什么
@@ -52,7 +52,7 @@ gh attestation verify SHA256SUMS.txt --repo afterexam/vibe-learning
 `eval/visual-eval.mjs`：
 
 1. 用临时数据目录起一个 `serve.mjs run`（`agent=openai`，做梦关掉，不带 Sentry、不带密码门）。
-2. 每道题（`eval/questions.json`，现在 5 道）建一个项目，在学习页底部的输入框里问。提示词由页面自己拼、走 `api/ask`，和线上一样。
+2. 每道题（`eval/questions.json`）建一个项目，在学习页底部的输入框里问。提示词由页面自己拼、走 `api/ask`，和线上一样。
 3. 答完以后用无头 Chrome（调试协议，不装 Playwright）截整页、每张图，一步步翻的图每一页也截。
 4. 打几项客观分（满分 100，只看趋势）：
    - 格式与视觉门禁：30（答出来了且过 `render.mjs` 的 `checkTopic`，有格式错误直接记 0；再按 `visual-validator.mjs` 的 8 项门禁扣分：`json_format` 扣 30、`view_required` 扣 20，其余门禁每失败一项扣 15，最低 0）
@@ -61,9 +61,9 @@ gh attestation verify SHA256SUMS.txt --repo afterexam/vibe-learning
    - 图里的字不互相压住：15（仅在有图且实际渲染出含有效几何图元的 DOM `<svg>` 时发放，否则记 0；可见 `<text>` 框重叠超过 20%，每处扣 3）
    - 字不出图框、图不比回答区宽、无渲染回退提示：10（仅在有图且实际渲染出含有效几何图元的 DOM `<svg>` 时发放，否则记 0；字出界、图超宽或出现 `.view-fallback` 回退提示「这张图没画出来。」，每处扣 2）
    - 用了一步步翻（`steps`、`data-step`、`data-say`）或 SMIL 动画：10
-   - `check.mjs` 4 视口健康且无新问题：5（基线与当前项目的 `check.mjs` 都正常跑完 4 个视口且没有比空项目多出来的问题；任一检查器故障则不加分并在摘要中标记失败）
+   - `check.mjs` 6 视口健康且无新问题：5（基线与当前项目的 `check.mjs` 都正常跑完 6 个视口且没有比空项目多出来的问题；任一检查器故障则不加分并在摘要中标记失败）
    - 页面运行时报错（`pageErrors`）：每条扣 5，封顶扣 20（总分最低 0）
-5. 输出 `eval-out/`：`results.json`、`summary.md`、`screens/*.png`、`answers/*.json`（模型交回的回答）、`serve.log`。写进本次运行的 Summary，上传 artifact `live-visual-eval`（留 30 天），并在 PR 上新建或更新**同一条**评论（标记 `<!-- live-visual-eval -->`）。手动触发时，如果这个分支有开着的 PR，也评论在那里；每晚定时跑只写 Summary 和 artifact。
+5. 输出 `eval-out/`：`results.json`、`summary.md`、`screens/*.png`、`answers/*.json`（模型交回的回答）、`serve.log`。写进本次运行的 Summary，上传 artifact `live-visual-eval`（留 30 天）。手动触发时，如果这个分支有开着的 PR，就在那里新建或更新**同一条**评论（标记 `<!-- live-visual-eval -->`）。
 
 写出去的所有文字都先把 key 和接口地址替换成 `***`。
 
@@ -75,7 +75,7 @@ CHROME=/path/to/chrome node eval/visual-eval.mjs --dry-run --fixture my-answer.t
 VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eval/visual-eval.mjs --limit 1
 ```
 
-退出码：0 跑完（分数高低都算）；2 配置不够；3 服务或 Chrome 起不来；dry-run 没走通是 1。
+退出码：0 每道题都答出来了（分数高低都算）；1 有题没答出来，或 dry-run 没走通；2 配置不够；3 服务或 Chrome 起不来。
 
 ## 密钥（放在 environment `live-eval` 里，不要放仓库级 secrets）
 
@@ -90,34 +90,35 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 
 至少要有一组：`VL_EVAL_WAJO_KEY`；或 `VL_EVAL_OPENAI_BASE` + `VL_EVAL_OPENAI_MODEL`；或 `VL_EVAL_FAST_BASE` + `VL_EVAL_FAST_KEY`。都没有时评测不跑，Summary 和评论里写明缺什么。
 
-**强烈建议用专门给 CI 的、额度很低的测试 key**，不要用线上服务正在用的 key：一次完整评测 5 道题，每题一次回答，加上页面起标题的小请求；Stitch Loop 的 PR 命中视觉或评测路径时（或带 `live-eval` 标签时）会自动触发真实评测，无需人工审批。纯 CI、文档、脚本或测试类非视觉 PR 会在无密钥前置 `gate` 作业被跳过，不消耗额度。key 泄露或用超了，删掉这一个就行，不影响线上。
+**强烈建议用专门给 CI 的、额度很低的测试 key**，不要用线上服务正在用的 key。一次完整评测每道题回答一次；图没过视觉校验的，再加修图的请求，和线上一样，最多修两轮。key 泄露或用超了，删掉这一个就行，不影响线上。
 
 ## 建 environment `live-eval`
 
 1. 仓库 → Settings → Environments → New environment，名字填 `live-eval`。
-2. **不要**勾 Required reviewers：Stitch Loop 的 PR（`google-labs-stitch[bot]`、`stitch/*` 分支）在命中视觉路径白名单或带 `live-eval` 标签时会自动进入 `live-eval` 作业，不设人工审批。代价是同仓库任何分支都能改工作流读到 Key，所以只放专用、低额度的测试 Key。fork 来的 PR 永远拿不到 Key，非视觉 Stitch PR 也不会进入 `live-eval` environment。
-3. **Deployment branches and tags** 选 No restriction：PR 触发的运行用的是 refs/pull/N/merge，按分支限制会把 PR 全挡掉。
+2. **不要**勾 Required reviewers：勾了，每天那次会一直停着等人批准。代价是能往本仓库推分支的人都能改工作流读到 Key，所以只放专用、低额度的测试 Key。fork 来的 PR 拿不到。
+3. **Deployment branches and tags** 选 No restriction，这样能对任何分支手动评。只评 `main` 的话，可以限制成只有 `main`。
 4. 在这个 environment 里加上面的 secrets（Environment secrets → Add secret），模型名加在 Environment variables 里。
-5. 仓库 → Issues → Labels 里建一个标签 `live-eval`。
-
-从 fork 来的 PR 不跑评测（拿不到密钥，也不该拿）。
 
 ## 怎么触发
 
-工作流分为三个作业：无密钥前置门禁 `gate`（不检出 PR 代码）、受 `environment: live-eval` 保护的 `live-eval`（真实 LLM 与无头 Chrome 评测）以及轻量汇总检查 `eval`（保留 `eval` 检查名以兼容自动合并和分支保护）。`live-eval` environment 不设审批人，触发后直接执行，无需人工点击审批。
+PR 不会触发，合并也不等它。原来 Stitch 的 PR 碰到画图或服务端代码，每推一次就评一次，额度几乎都花在这里。只有两种方式会跑：
 
-- **手动**：Actions → eval-live-visual → Run workflow，选分支、模式（auto / deep / balanced / fast）、最多几题（0 = 全部）。`gate` 直接放行，如果这个分支有开着的 PR，结果也会评论在 PR 上。
-- **Stitch PR（自动触发 + 视觉路径门禁）**：`google-labs-stitch[bot]` 发起的同仓库 `stitch/*` PR 在创建、重新打开或推送新提交时自动触发。无密钥前置 `gate` 通过 GitHub API 检查全部变更文件（同时检查 `filename` 与重命名的 `previous_filename`）：
-  - 命中视觉或评测影响路径白名单（`template.html`、`home.html`、`answer-spec.md`、`topic-spec.md`、`schema.md`、`render.mjs`、`answer-repair.mjs`、`view-schema.mjs`、`visual-validator.mjs`、`check.mjs`、`serve.mjs`、`vendor/**`、`assets/**`、`eval/**`、`package.json`、`package-lock.json`、`.github/workflows/eval-live-visual.yml`），或文件列表不完整（按 fail-open 放行）时，进入 `live-eval` 执行完整评测，`eval` 透传其结果。
-  - 纯非视觉改动（如 `.github/workflows/ci.yml`、`docs/**`、`scripts/**`、`install.*`、`test/**`、`AGENTS.md` 等）直接跳过 `live-eval`（不接触密钥），`eval` 在 Job Summary 写明跳过原因并以 `success` 结束，不阻断 `stitch-auto-merge`。
-- **`live-eval` 标签（强制覆盖）**：给任意同仓库 PR 贴上 `live-eval` 标签后，会跳过路径过滤直接执行完整真实视觉评测；之后往这个 PR 推新提交也会再跑（标签一直在的话），去掉标签就不再强制跑，加别的标签不会触发。
-- **普通 PR / fork PR**：无 `live-eval` 标签的普通人工 PR 或 fork PR，`gate` 输出 `eligible=false`，`live-eval` 和 `eval` 均为 `skipped`。
-- **每晚**：北京时间 02:30 在 main 上跑一次。不想要就删掉工作流里的 `schedule`。
+- **每天一次**：在 `main` 上，定在 18:30 UTC，GitHub 常晚几个小时。先由不带密钥的 `gate` 看影响回答和出图的代码变没变，没变就跳过，不花额度，Summary 里写着上次结果的链接。
+- **手动**：Actions → eval-live-visual → Run workflow，选分支、模式（auto / deep / balanced / fast）、最多几题（0 = 全部）。手动的总会跑，代码没变也跑。想在合并前看某个 PR 画得怎么样，就选它的分支，结果会评论在 PR 上。
+
+`gate` 怎么判断「没变」：
+
+- 把仓库里评测用得到的文件算成一个指纹。用不到的在工作流的 `UNUSED` 名单里（文档、测试、安装脚本、首页等），名单以外的都算用得到，所以新加的文件默认会触发评测。`test/eval-live-visual-gate.test.mjs` 会去掉名单上的文件把 dry-run 走一遍，名单写错了会红。
+- 每道题都答出来以后，上传一个用指纹命名的 artifact `visual-eval-done-<指纹>`，留 90 天。下次指纹一样就跳过；改回评过的老版本，也会跳过。
+- 额度用完、断网、有题没答出来、中途取消，都不留这个记号，第二天再评。手动只评几题的、指定了模式的，也不算评过。
+- 换模型、换 key 不在指纹里。换完想看效果，手动跑一次。
+
+想停掉每天这次，删掉工作流里的 `schedule`。
 
 ## 给自动化（Stitch Loop）读结果
 
-- PR 评论：找正文带 `<!-- live-visual-eval -->` 的那一条（由 github-actions 机器人发，每次更新同一条）。
-- 运行 Summary：同一份 Markdown 表格。
+- 运行 Summary：Markdown 表格。最近一次评的是 `main`，不是某个 PR；中间合进来的改动是一起评的。
+- PR 评论：只有对那个分支手动跑过才有，找正文带 `<!-- live-visual-eval -->` 的那一条（由 github-actions 机器人发，每次更新同一条）。
 - artifact `live-visual-eval`：`eval-out/results.json`（每题的分数、图的种类、视觉门禁结果、实际渲染 SVG 与几何图元数、SVG 解析错误、字重叠/出界与回退提示数、`check.mjs` 运行状态与新问题、页面报错）和截图。
 
 ## 自动合并 Stitch 的 PR
@@ -125,7 +126,7 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 `stitch-auto-merge.yml` 会合并同时满足这些条件的 PR，没有人先看：
 
 - 是 Stitch 的应用账号开的（认账号编号，不认标题和分支名），分支在本仓库，要合进 `main`，不是草稿。
-- `test` 和 `eval` 都通过，别的检查也没有失败或没跑完的，和 `main` 没有冲突。`eval` 分数低也算通过；跑不起来，或者有题没答出来，就不通过。碰上断网这类偶然情况，在那次运行里点 Re-run failed jobs 重跑。
+- `test` 通过，别的检查也没有失败或没跑完的，和 `main` 没有冲突。真模型评测不在里面：它每天在 `main` 上评一次，图画差了要到那时才看得出来。
 - 没碰下面三类文件。完整名单在工作流的 `SENSITIVE` 里：
   - 管合并的规则：`.github/` 等 `.git*`、`AGENTS.md` 这类给 AI 的说明、ESLint 的配置和旧问题登记、`eval/`。
   - 外来的东西：依赖、第三方库、安装脚本、`scripts/`。
@@ -141,7 +142,7 @@ VL_EVAL_OPENAI_BASE=... VL_EVAL_OPENAI_MODEL=... VL_EVAL_OPENAI_KEY=... node eva
 
 合之前还要在**最新的 `main`** 上再测一遍：把「现在的 `main` + 这个 PR」合到临时分支 `auto-merge-test`，在上面跑 `ci`，过了才合，用完就删。PR 自己的 `test` 可能是在旧的 `main` 上跑的，两个 PR 各自都绿，合到一起也会红（#87 和 #90 就是这样）。每个 PR 因此多等一轮 `ci`，两分钟左右；分支里已经带着最新 `main` 的 PR 不用再测。没过的不合，会在 PR 上留言，等 `main` 或 PR 有新提交再测；想原样重测，删掉那条留言。
 
-`workflow_run` 仅响应本仓库 `main` 分支上 `ci` 的成功运行，以及 `stitch/**` 分支上 `ci` 或 `eval-live-visual` 的成功运行（其他分支、fork 以及 `skipped` / `cancelled` / `failure` 结果都不会启动 runner）；若偶发使用非 `stitch/` 前缀分支的 Stitch PR，`cron`（`17,47 * * * *`，GitHub 会跳过很多次，实际隔几个小时才跑）兜底仍会按账号编号识别并合并。
+`workflow_run` 仅响应本仓库 `main` 和 `stitch/**` 分支上 `ci` 的成功运行（其他分支、fork 以及 `skipped` / `cancelled` / `failure` 结果都不会启动 runner）；若偶发使用非 `stitch/` 前缀分支的 Stitch PR，`cron`（`17,47 * * * *`，GitHub 会跳过很多次，实际隔几个小时才跑）兜底仍会按账号编号识别并合并。
 
 测过以后，把 `main` 快进到测过的那个提交（临时分支上的合并提交；PR 已经带着最新 `main` 时就是它自己的最新提交），GitHub 会把 PR 标成已合并。`main` 上就是测过的那份代码，`test` 的结果也跟着这个提交，所以合完不再跑一遍 `ci`。快进不是强推：测试期间 `main` 变了就不合，下一轮从新的 `main` 重新测。
 

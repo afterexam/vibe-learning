@@ -13,7 +13,7 @@ const script = (() => {
 const AsyncFunction = (async () => {}).constructor;
 
 const check = (name, conclusion = 'success') => ({ name, conclusion, status: conclusion ? 'completed' : 'in_progress', app: { slug: 'github-actions' }, id: 1 });
-const green = [check('test'), check('eval')];
+const green = [check('test')];
 
 async function run({ behind = 1, ahead = 1, trialTest = 'success', mainChecks = green, prChecks = green, mainMoves = false, prMoves = false, refuse = false, label = '', dry = false, commented = false, file = 'template.html' } = {}) {
   const calls = { ref: [], dispatch: [], merge: [], comment: [], log: [], out: {}, deleted: 0 };
@@ -84,7 +84,8 @@ test('自动合：没测过、测红、main 或 PR 变了、被拒绝时，main 
     'main 没测过': { mainChecks: [] },
     'PR 有一份没跑完': { prChecks: [...green, check('tests 1/5', null)] },
     'PR 有一份红了': { prChecks: [...green, check('tests 1/5', 'failure')] },
-    'PR 没有总结果': { prChecks: [check('eval'), check('tests 1/5')] },
+    'PR 没有总结果': { prChecks: [check('tests 1/5')] },
+    '给 PR 手动跑的评测红了': { prChecks: [...green, check('live-eval', 'failure')] },
     '测红过': { commented: true },
     hold: { label: 'hold' },
     空跑: { dry: true },
@@ -103,6 +104,11 @@ test('自动合：改了检查自己的规则，要人看', async () => {
     assert.deepEqual(c.ref, [], file);
     assert.match(c.log.join('\n'), /要人看/, file);
   }
+});
+
+test('自动合：只等 ci，不等真模型评测', () => {
+  assert.match(yml, /workflows: \[ci\]\n/);
+  assert.doesNotMatch(yml, /eval-live-visual|'eval'/);
 });
 
 test('自动合：合完只启动下一轮，工作流里没有别的地方会动 main', () => {
