@@ -337,7 +337,8 @@ async function handle(req, res) {
   if (parts[0] === 'api') {
     if (req.method === 'GET' && parts[1] === 'profile') return sendProfile(req, res);
     if (req.method === 'POST' && parts[1] === 'profile') return editProfile(req, res);
-    if (req.method === 'GET' && parts[1] === 'home') return sendHome(req, res, url.searchParams.get('course'));
+    if (req.method === 'GET' && parts[1] === 'home' && parts.length === 2) return sendHome(req, res, url.searchParams.get('course'), url.searchParams.get('models'));
+    if (req.method === 'GET' && parts[1] === 'home' && parts[2] === 'models' && parts.length === 3) return sendHomeModels(req, res, url.searchParams.get('offset'), url.searchParams.get('limit'));
     if (req.method === 'POST' && parts[1] === 'new') return newTopic(req, res);
     // 首页附的图：项目还没建，先放数据目录的 _uploads/media/，开项目时挪进项目
     if (req.method === 'POST' && parts[1] === 'upload') { sweepUploads(); return saveUpload(req, res, UPLOADS); }
@@ -706,6 +707,71 @@ function etagMatches(header, etag) {
   if (s === '*') return true;
   return s.split(',').some((t) => t.trim().replace(/^W\//, '') === etag);
 }
+const HOME_MODELS_INITIAL_LIMIT = 12;
+const HOME_MODELS_MAX_LIMIT = 50;
+const HOME_MODELS_PAGE_CACHE_MAX = 24;
+
+function computeModelsVersion(models) {
+  if (!models.length) return '0';
+  const h = crypto.createHash('sha256');
+  for (const m of models) {
+    h.update(String(m.slug || '')).update('\0')
+      .update(String(m.qa || '')).update('\0')
+      .update(String(m.thread || '')).update('\0')
+      .update(String(m.i ?? '')).update('\0')
+      .update(String(m.title || '')).update('\0')
+      .update(String(m.alt || '')).update('\0')
+      .update(String(m.at || '')).update('\0')
+      .update(String(m.svg || '')).update('\n');
+  }
+  return h.digest('base64url').slice(0, 16);
+}
+function parseBoundedInt(raw, fallback, min, max) {
+  if (raw === null || raw === undefined || raw === '') return fallback;
+  const n = Number.parseInt(String(raw), 10);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+function buildJsonSnap(data) {
+  const body = JSON.stringify(data);
+  const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
+  return { data, body, etag };
+}
+function getFullHomeSnapshot(baseSnap) {
+  if (!baseSnap.fullSnap) {
+    baseSnap.fullSnap = buildJsonSnap({
+      topics: baseSnap.topics,
+      models: baseSnap.models,
+      page: baseSnap.page,
+      modes: baseSnap.modes,
+    });
+  }
+  return baseSnap.fullSnap;
+}
+function getHomeModelsSnapshot(baseSnap, offsetRaw, limitRaw) {
+  const offset = parseBoundedInt(offsetRaw, 0, 0, Number.MAX_SAFE_INTEGER);
+  const limit = parseBoundedInt(limitRaw, HOME_MODELS_INITIAL_LIMIT, 1, HOME_MODELS_MAX_LIMIT);
+  const key = offset + ':' + limit;
+  if (!baseSnap.modelPageSnaps) baseSnap.modelPageSnaps = new Map();
+  const cached = baseSnap.modelPageSnaps.get(key);
+  if (cached) return cached;
+  const items = baseSnap.models.slice(offset, offset + limit);
+  const total = baseSnap.modelsTotal;
+  const snap = buildJsonSnap({
+    models: items,
+    total,
+    offset,
+    limit,
+    hasMore: offset + items.length < total,
+    version: baseSnap.modelsVersion,
+  });
+  if (baseSnap.modelPageSnaps.size >= HOME_MODELS_PAGE_CACHE_MAX) {
+    const oldestKey = baseSnap.modelPageSnaps.keys().next().value;
+    if (oldestKey !== undefined) baseSnap.modelPageSnaps.delete(oldestKey);
+  }
+  baseSnap.modelPageSnaps.set(key, snap);
+  return snap;
+}
 async function refreshHomeSnapshot() {
   const gen = homeMutationGen;
   const dirty = new Set(HOME_DIRTY);
@@ -792,10 +858,23 @@ async function refreshHomeSnapshot() {
   }
   const topics = ordered.map((e) => e.topic).sort((a, b) => String(b.at).localeCompare(String(a.at)));
   const models = ordered.flatMap((e) => e.models).sort((a, b) => String(b.at).localeCompare(String(a.at)));
-  const data = { topics, models, page, modes };
-  const body = JSON.stringify(data);
-  const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
-  homeSnap = { data, body, etag, page, modesKey, gen, courseSnaps: new Map() };
+  const modelsTotal = models.length;
+  const modelsVersion = computeModelsVersion(models);
+  const summarySnap = buildJsonSnap({ topics, page, modes, modelsTotal, modelsVersion });
+  homeSnap = {
+    topics,
+    models,
+    modelsTotal,
+    modelsVersion,
+    page,
+    modes,
+    modesKey,
+    gen,
+    summarySnap,
+    fullSnap: null,
+    courseSnaps: new Map(),
+    modelPageSnaps: new Map(),
+  };
   setExpiry();
   return homeSnap;
 }
@@ -803,20 +882,14 @@ function getCourseHomeSnapshot(baseSnap, courseId) {
   if (!baseSnap.courseSnaps) baseSnap.courseSnaps = new Map();
   const cached = baseSnap.courseSnaps.get(courseId);
   if (cached) return cached;
-  const topics = baseSnap.data.topics.filter((t) => t.course && t.course.id === courseId);
+  const topics = baseSnap.topics.filter((t) => t.course && t.course.id === courseId);
   if (!topics.length) {
     if (!baseSnap.emptyCourseSnap) {
-      const data = { topics: [], models: [], page: baseSnap.data.page, modes: baseSnap.data.modes };
-      const body = JSON.stringify(data);
-      const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
-      baseSnap.emptyCourseSnap = { data, body, etag };
+      baseSnap.emptyCourseSnap = buildJsonSnap({ topics: [], models: [], page: baseSnap.page, modes: baseSnap.modes });
     }
     return baseSnap.emptyCourseSnap;
   }
-  const data = { topics, models: [], page: baseSnap.data.page, modes: baseSnap.data.modes };
-  const body = JSON.stringify(data);
-  const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
-  const snap = { data, body, etag };
+  const snap = buildJsonSnap({ topics, models: [], page: baseSnap.page, modes: baseSnap.modes });
   baseSnap.courseSnaps.set(courseId, snap);
   return snap;
 }
@@ -905,9 +978,18 @@ async function sendJsonSnapshot(req, res, snap, cacheControl) {
   res.writeHead(200, headers);
   return res.end(isHead ? undefined : bodyBuf);
 }
-async function sendHome(req, res, course) {
+async function sendHome(req, res, course, modelsMode) {
   const baseSnap = await getHomeSnapshot();
-  const snap = course ? getCourseHomeSnapshot(baseSnap, course) : baseSnap;
+  const snap = course
+    ? getCourseHomeSnapshot(baseSnap, course)
+    : modelsMode === 'none'
+      ? baseSnap.summarySnap
+      : getFullHomeSnapshot(baseSnap);
+  return sendJsonSnapshot(req, res, snap, 'no-cache');
+}
+async function sendHomeModels(req, res, offsetRaw, limitRaw) {
+  const baseSnap = await getHomeSnapshot();
+  const snap = getHomeModelsSnapshot(baseSnap, offsetRaw, limitRaw);
   return sendJsonSnapshot(req, res, snap, 'no-cache');
 }
 // course：打开的是哪门课的页（没有就是首页）
@@ -916,9 +998,20 @@ async function homePage(req, course) {
     getHomeShell(),
     getHomeSnapshot(),
   ]);
-  const snap = course ? getCourseHomeSnapshot(baseSnap, course) : baseSnap;
-  const { etag } = snapshotVariant(req, snap);
-  const jsonText = embed({ ...snap.data, etag, svgPolicy: SVG_POLICY, ...(course ? { course } : {}) });
+  if (course) {
+    const snap = getCourseHomeSnapshot(baseSnap, course);
+    const { etag } = snapshotVariant(req, snap);
+    const jsonText = embed({ ...snap.data, etag, svgPolicy: SVG_POLICY, course });
+    return shell.before !== null ? shell.before + jsonText + shell.after : shell.versionedTpl.replace('__HOME_JSON__', () => jsonText);
+  }
+  const { etag } = snapshotVariant(req, baseSnap.summarySnap);
+  const initialModels = baseSnap.models.slice(0, HOME_MODELS_INITIAL_LIMIT);
+  const jsonText = embed({
+    ...baseSnap.summarySnap.data,
+    models: initialModels,
+    etag,
+    svgPolicy: SVG_POLICY,
+  });
   return shell.before !== null ? shell.before + jsonText + shell.after : shell.versionedTpl.replace('__HOME_JSON__', () => jsonText);
 }
 
@@ -2515,7 +2608,7 @@ const mcpRead = createMcpRead({
   root: ROOT,
   version: JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')).version,
   profile: profileView,
-  topics: async () => (await getHomeSnapshot()).data.topics,
+  topics: async () => (await getHomeSnapshot()).topics,
   dream: async (slug) => (await readTopicMetaAsync(path.join(ROOT, slug)))?.topicMeta?.dream,
   qas: async (slug) => (await listColAsync(path.join(ROOT, slug, 'data'), 'qa', 'at')).map(({ data }) => (data && !Array.isArray(data.blocks) && typeof data.raw === 'string' ? { ...data, blocks: rawBlocks(data.raw) } : data)),
 });
