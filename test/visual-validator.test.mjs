@@ -21,6 +21,7 @@ import {
   THEME_COLOR_TOKENS,
   ALLOWED_TEXT_CONTAINER_FILL_TOKENS,
   countTextUnits,
+  parseSvgAttributes,
   validateAnswer,
   validateSvgMarkup,
   validateViewBlock,
@@ -2791,4 +2792,119 @@ test('validateViewBlock Gate 0b: handles affine matrix determinant scaling, path
     assert.equal(res.ok, true, `${name} should pass, got: ${res.errors.join('; ')}`);
     assert.equal(res.gates.svg_highlight_contrast, true, `${name} should pass svg_highlight_contrast`);
   }
+});
+
+test('tokenizeSvg enforces strict XML 1.0 start-tag and attribute syntax, prevents tag swallowing, and triggers repairAnswer', async () => {
+  const wrapAnswer = (svg) => [
+    JSON.stringify({ t: 'text', md: '对比变基与合并的提交历史结构。' }),
+    JSON.stringify({ t: 'view', kind: 'draw', title: '变基与合并', alt: 'Git rebase 与 merge 提交图对比', svg }),
+  ].join('\n');
+
+  const validSvg =
+    '<svg viewBox="0 0 720 220" xmlns:xlink="http://www.w3.org/1999/xlink">' +
+    '<defs><marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6"><path d="M0 0 L10 5 L0 10 Z" style="fill:var(--ink-2)"/></marker><path id="tp" d="M40 185 L220 185"/></defs>' +
+    '<rect x = "40" y="50" width="180" height="80" rx="8" data-role="commit" style="fill:var(--sheet);stroke:var(--rule)"/>' +
+    '<circle cx="340" cy="90" r="24" style="fill:none;stroke:var(--accent);stroke-dasharray:5 4"/>' +
+    '<line x1="220" y1="90" x2="316" y2="90" style="stroke:var(--ink-2);stroke-width:2" marker-end="url(#arr)"/>' +
+    '<text x="130" y="96" text-anchor="middle" font-size="16" font-family="\'JetBrains Mono\', sans-serif" data-note=\'keep "order"\' data-expr="a > b" style="fill:var(--ink)">原提交</text>' +
+    '<text x="340" y="96" text-anchor="middle" font-size="14" style="fill:var(--ink)">新节点</text>' +
+    '<text font-size="12" style="fill:var(--ink-2)"><textPath xlink:href="#tp">分支路径</textPath></text>' +
+    '</svg>';
+
+  // 1. 合法混合引号、命名空间前缀、连字符、属性值内 '>' 与等号周围空白全部放行
+  const validMarkup = validateSvgMarkup(validSvg);
+  assert.equal(validMarkup.ok, true, validMarkup.errors.join('; '));
+  assert.equal(validMarkup.gates.svg_balanced_tags, true);
+  assert.equal(validMarkup.gates.svg_forbidden_tags, true);
+
+  // 2. 复现 git-rebase-merge 嵌套单引号畸形属性：validateSvgMarkup / validateAnswer 拦截且 repairAnswer 触发修图
+  const nestedQuoteSvg = validSvg.replace(
+    'style="fill:none;stroke:var(--accent);stroke-dasharray:5 4"/>',
+    "style='fill:none;stroke:var(--accent);stroke-dasharray='5 4'/>",
+  );
+  const nestedMarkup = validateSvgMarkup(nestedQuoteSvg);
+  assert.equal(nestedMarkup.ok, false);
+  assert.equal(nestedMarkup.gates.svg_balanced_tags, false);
+  assert.ok(nestedMarkup.errors.some((e) => e.includes('<circle>') && e.includes('5')), nestedMarkup.errors.join(' | '));
+
+  const nestedAnswer = validateAnswer(wrapAnswer(nestedQuoteSvg));
+  assert.equal(nestedAnswer.ok, false);
+  assert.equal(nestedAnswer.gates.svg_balanced_tags, false);
+
+  const repairPrompts = [];
+  const repairRes = await repairAnswer({
+    text: wrapAnswer(nestedQuoteSvg),
+    question: 'git rebase 和 git merge 有什么区别？',
+    run: async (prompt) => {
+      repairPrompts.push(prompt);
+      return { text: JSON.stringify({ t: 'view', kind: 'draw', title: '变基与合并', alt: 'Git rebase 与 merge 提交图对比', svg: validSvg }) };
+    },
+  });
+  assert.equal(repairRes.repaired, 1);
+  assert.equal(repairRes.validation.ok, true, repairRes.validation.errors.join('; '));
+  assert.equal(repairPrompts.length, 1);
+  assert.match(repairPrompts[0], /<circle>/);
+
+  // 3. 两个同类畸形标签夹带 <text> 与 <script></script>：同时触发 svg_balanced_tags = false 与 svg_forbidden_tags = false，且不吞没 textCount
+  const sandwichedSvg =
+    '<svg viewBox="0 0 720 220">' +
+    "<circle cx=\"100\" cy=\"90\" r=\"20\" style='fill:none;stroke-dasharray='5 4'/>" +
+    '<text x="240" y="96" text-anchor="middle" font-size="16" style="fill:var(--ink)">中间标签</text>' +
+    '<script>alert(1)</script>' +
+    "<circle cx=\"400\" cy=\"90\" r=\"20\" style='fill:none;stroke-dasharray='3 2'/>" +
+    '</svg>';
+  const sandwichedRes = validateSvgMarkup(sandwichedSvg);
+  assert.equal(sandwichedRes.ok, false);
+  assert.equal(sandwichedRes.gates.svg_balanced_tags, false);
+  assert.equal(sandwichedRes.gates.svg_forbidden_tags, false);
+  assert.equal(sandwichedRes.metrics.textCount, 1);
+  assert.ok(sandwichedRes.errors.some((e) => e.includes('script')), sandwichedRes.errors.join(' | '));
+
+  // 4. 悬空未闭合引号紧跟后续 <script> 标签：报错且不吞没后续禁用标签
+  const danglingQuoteSvg =
+    '<svg viewBox="0 0 720 220">' +
+    "<circle cx=\"100\" cy=\"90\" r=\"20\" style='fill:none/>" +
+    '<text x="240" y="96" text-anchor="middle" font-size="16" style="fill:var(--ink)">可见文本</text>' +
+    '<script>alert(1)</script>' +
+    '</svg>';
+  const danglingRes = validateSvgMarkup(danglingQuoteSvg);
+  assert.equal(danglingRes.ok, false);
+  assert.equal(danglingRes.gates.svg_balanced_tags, false);
+  assert.equal(danglingRes.gates.svg_forbidden_tags, false);
+  assert.equal(danglingRes.metrics.textCount, 1);
+
+  // 5. 覆盖各类 XML 1.0 畸形属性写法
+  const malformedCases = [
+    ['unquoted attribute value', '<svg viewBox="0 0 720 220"><rect x=40 y="50" width="100" height="60" style="fill:var(--sheet)"/></svg>', /<rect>.*引号/],
+    ['bare attribute missing =', '<svg viewBox="0 0 720 220"><rect x="40" disabled y="50" width="100" height="60" style="fill:var(--sheet)"/></svg>', /<rect>.*disabled.*=/],
+    ['missing whitespace between attributes', '<svg viewBox="0 0 720 220"><rect x="40"y="50" width="100" height="60" style="fill:var(--sheet)"/></svg>', /<rect>.*缺少空白/],
+    ['duplicate attribute name', '<svg viewBox="0 0 720 220"><rect x="40" x="50" y="50" width="100" height="60" style="fill:var(--sheet)"/></svg>', /<rect>.*重复声明属性 x/],
+    ['bare < inside attribute value', '<svg viewBox="0 0 720 220"><rect x="40" data-label="a<b" y="50" width="100" height="60" style="fill:var(--sheet)"/></svg>', /<rect>.*data-label.*</],
+    ['malformed self-closing slash with space', '<svg viewBox="0 0 720 220"><rect x="40" y="50" width="100" height="60" style="fill:var(--sheet)" / ></svg>', /<rect>.*自闭合斜杠/],
+  ];
+  for (const [name, svg, expectedRe] of malformedCases) {
+    const res = validateSvgMarkup(svg);
+    assert.equal(res.ok, false, `${name} should fail validateSvgMarkup`);
+    assert.equal(res.gates.svg_balanced_tags, false, `${name} should fail svg_balanced_tags`);
+    assert.ok(res.errors.some((e) => expectedRe.test(e)), `${name} expected ${expectedRe}, got: ${res.errors.join(' | ')}`);
+  }
+
+  // 6. parseSvgAttributes 与严格 XML 词法对齐：合法属性正常返回，畸形尾部裸 token 不被静默吞入
+  assert.deepEqual(
+    parseSvgAttributes(' x="40" font-family="\'JetBrains Mono\', sans-serif" xlink:href="#arr" data-step = \'1\' '),
+    [
+      { name: 'x', lower: 'x', value: '40' },
+      { name: 'font-family', lower: 'font-family', value: "'JetBrains Mono', sans-serif" },
+      { name: 'xlink:href', lower: 'xlink:href', value: '#arr' },
+      { name: 'data-step', lower: 'data-step', value: '1' },
+    ],
+  );
+  assert.deepEqual(
+    parseSvgAttributes("cx='10' style='fill:none;stroke-dasharray='5 4'"),
+    [
+      { name: 'cx', lower: 'cx', value: '10' },
+      { name: 'style', lower: 'style', value: 'fill:none;stroke-dasharray=' },
+    ],
+  );
+  assert.deepEqual(parseSvgAttributes('x=10 y="20"'), []);
 });
