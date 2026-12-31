@@ -327,7 +327,8 @@
   function fixEscapes(s) {
     const src = String(s == null ? '' : s);
     if (src.indexOf('\\') < 0) return src;
-    let o = '';
+    let out = null;
+    let lastCopy = 0;
     let inStr = false;
     let start = 0; // 现在这个字符串从哪开始
     const mathCache = { start: -1, whole: false, ranges: null };
@@ -335,36 +336,31 @@
       const c = src[i];
       if (!inStr) {
         if (c === '"') { inStr = true; start = i + 1; }
-        o += c;
         continue;
       }
       if (c === '"') {
         inStr = false;
-        o += c;
         continue;
       }
-      if (c !== '\\') {
-        o += c;
-        continue;
-      }
+      if (c !== '\\') continue;
       const n = src[i + 1];
       if (n === '\\' || n === '"' || n === '/') {
-        o += c + n;
         i++;
         continue;
       }
       if (n === 'u' && /^[0-9a-fA-F]{4}$/.test(src.slice(i + 2, i + 6))) {
-        o += c;
         continue;
       }
       const rest = src.slice(i + 1, i + 40);
       if (n && 'bfnrt'.includes(n) && (!LATEX_BFNRT_RE.test(rest) || !inMathSource(src, start, i, mathCache))) {
-        o += c;
         continue;
       }
-      o += '\\\\';
+      if (out === null) out = src.slice(0, i) + '\\\\';
+      else out += src.slice(lastCopy, i) + '\\\\';
+      lastCopy = i + 1;
     }
-    return o;
+    if (out === null) return src;
+    return lastCopy < src.length ? out + src.slice(lastCopy) : out;
   }
 
   // 模型有时把反斜杠多转义一次：\\theta 会被 KaTeX 读成「换行 + 字母 theta」，不报错，但显示成一串英文字母。

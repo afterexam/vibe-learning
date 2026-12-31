@@ -168,7 +168,7 @@ async function startServer(t, extraEnv = {}) {
 test('首页、课程页与画像页 SSR 注入变体 ETag，同编码首轮轮询命中 304，跨编码安全回退 200', async (t) => {
   const s = await startServer(t);
   const cases = [
-    { page: '/', api: '/api/home', scriptId: 'home-data' },
+    { page: '/', api: '/api/home?models=none', scriptId: 'home-data' },
     { page: '/_course/cs101/', api: '/api/home?course=cs101', scriptId: 'home-data' },
     { page: '/_profile/', api: '/api/profile', scriptId: 'profile-data' },
   ];
@@ -409,7 +409,7 @@ test('浏览器端首轮轮询自动携带 SSR ETag 并命中 304（首页、课
     return window.__vlPolls[0] || null;
   })()`);
   assert.ok(homePoll, 'home page should register poll callback');
-  assert.equal(homePoll.url, '/api/home');
+  assert.equal(homePoll.url, '/api/home?models=none');
   assert.ok(homePoll.ifNoneMatch.length > 0, 'home first poll must send If-None-Match');
   assert.equal(homePoll.status, 304, 'home first poll must hit 304');
 
