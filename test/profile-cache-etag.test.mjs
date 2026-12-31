@@ -168,6 +168,10 @@ process.on('SIGUSR2', () => {
     }
     throw new Error('Timed out waiting for fs probe report: ' + logs);
   }
+  const startupReads = new Set();
+  for (let i = 0; i < 100 && !['t1/data/qa/q1.json', 't1/data/qa/r1.json', 't2/data/qa/q2.json'].every((f) => startupReads.has(f)); i++) {
+    for (const f of Object.keys((await flushStats()).reads)) startupReads.add(f);
+  }
   const postProfile = async (body) => {
     const r = await fetch(base + '/api/profile', {
       method: 'POST',
