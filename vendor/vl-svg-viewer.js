@@ -22,6 +22,10 @@
   let btnIn = null;
   let btnReset = null;
   let btnClose = null;
+  let stepCtrlsEl = null;
+  let btnPrevStep = null;
+  let stepIndEl = null;
+  let btnNextStep = null;
 
   let state = null;
   let resizeObs = null;
@@ -329,6 +333,133 @@
     applyTransform();
   }
 
+  function prepareClone(svg) {
+    const clone = svg.cloneNode(true);
+    clone.removeAttribute('data-fixed');
+    clone.removeAttribute('width');
+    clone.removeAttribute('height');
+    clone.style.removeProperty('max-width');
+    clone.style.removeProperty('min-width');
+    clone.style.removeProperty('max-height');
+    clone.style.removeProperty('--vl-svg-min-w');
+    clone.classList.add('vl-svg-stage-svg');
+    const prefix = 'vlv' + (++seq) + '-';
+    rewriteCloneIds(clone, prefix);
+    return clone;
+  }
+
+  function getStepperInfo(st) {
+    const frames = [...st.querySelectorAll('.st-frame')];
+    const total = frames.length;
+    const rawIdx = frames.findIndex((f) => f.classList.contains('on'));
+    return {
+      st,
+      frames,
+      total,
+      index: rawIdx >= 0 ? rawIdx : 0,
+      isLayer: st.classList.contains('layer'),
+    };
+  }
+
+  function getActiveStepSvg(st) {
+    if (!st) return null;
+    if (st.classList.contains('layer')) return st.querySelector('.st-pic .dw > svg');
+    return st.querySelector('.st-frame.on .dw > svg');
+  }
+
+  function syncStepUi() {
+    if (!stepCtrlsEl) return;
+    if (!state || !state.stepper || !state.stepper.isConnected) {
+      stepCtrlsEl.hidden = true;
+      return;
+    }
+    const info = getStepperInfo(state.stepper);
+    if (info.total <= 1) {
+      stepCtrlsEl.hidden = true;
+      return;
+    }
+    stepCtrlsEl.hidden = false;
+    if (stepIndEl) stepIndEl.textContent = (info.index + 1) + ' / ' + info.total;
+    const prevOff = info.index <= 0;
+    const nextOff = info.index >= info.total - 1;
+    if (prevOff && document.activeElement === btnPrevStep && btnNextStep && !nextOff) {
+      btnNextStep.focus({ preventScroll: true });
+    } else if (nextOff && document.activeElement === btnNextStep && btnPrevStep && !prevOff) {
+      btnPrevStep.focus({ preventScroll: true });
+    }
+    if (btnPrevStep) btnPrevStep.disabled = prevOff;
+    if (btnNextStep) btnNextStep.disabled = nextOff;
+  }
+
+  function syncStepClassesFromSource(sourceSvg, cloneSvg) {
+    if (!sourceSvg || !cloneSvg) return false;
+    const sel = '[data-step], [data-say], [data-focus], [data-anim], [data-motion], .st-draw';
+    const srcNodes = sourceSvg.querySelectorAll(sel);
+    const dstNodes = cloneSvg.querySelectorAll(sel);
+    if (srcNodes.length !== dstNodes.length) return false;
+    const clsList = ['st-off', 'st-said', 'st-dim', 'st-focus', 'st-pulse-on'];
+    for (let i = 0; i < srcNodes.length; i++) {
+      for (const c of clsList) {
+        dstNodes[i].classList.toggle(c, srcNodes[i].classList.contains(c));
+      }
+      if (srcNodes[i].hasAttribute('data-st-covered')) {
+        dstNodes[i].setAttribute('data-st-covered', srcNodes[i].getAttribute('data-st-covered'));
+      } else {
+        dstNodes[i].removeAttribute('data-st-covered');
+      }
+    }
+    const nextVb = sourceSvg.getAttribute('viewBox');
+    if (nextVb && nextVb !== cloneSvg.getAttribute('viewBox')) {
+      cloneSvg.setAttribute('viewBox', nextVb);
+      fitBaseSize();
+      applyTransform();
+    }
+    return true;
+  }
+
+  function stepInModal(delta) {
+    if (!state || !state.stepper || !state.stepper.isConnected) return false;
+    const st = state.stepper;
+    const dir = delta < 0 ? '-1' : '1';
+    const btn = st.querySelector('[data-stmove="' + dir + '"]');
+    if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') {
+      syncStepUi();
+      return false;
+    }
+    btn.click();
+    const activeSvg = getActiveStepSvg(st);
+    if (activeSvg) {
+      const clone = prepareClone(activeSvg);
+      canvasEl.innerHTML = '';
+      canvasEl.appendChild(clone);
+      canvasEl.classList.toggle('st-pic', !!activeSvg.closest('.st-pic'));
+      state.svg = clone;
+      state.sourceSvg = activeSvg;
+      fitBaseSize();
+      applyTransform();
+
+      const mySeq = ++state.stepSeq;
+      requestAnimationFrame(() => {
+        if (!state || state.stepSeq !== mySeq || state.stepper !== st || !st.isConnected) return;
+        const latestSvg = getActiveStepSvg(st);
+        if (!latestSvg) return;
+        if (latestSvg !== state.sourceSvg || !syncStepClassesFromSource(latestSvg, state.svg)) {
+          const refreshed = prepareClone(latestSvg);
+          canvasEl.innerHTML = '';
+          canvasEl.appendChild(refreshed);
+          canvasEl.classList.toggle('st-pic', !!latestSvg.closest('.st-pic'));
+          state.svg = refreshed;
+          state.sourceSvg = latestSvg;
+          fitBaseSize();
+          applyTransform();
+        }
+        syncStepUi();
+      });
+    }
+    syncStepUi();
+    return true;
+  }
+
   function ensureModal() {
     if (modalEl) return;
     modalEl = document.createElement('div');
@@ -340,6 +471,11 @@
         '<div class="vl-svg-bar">' +
           '<b class="vl-svg-title" id="vl-svg-modal-title">查看原图</b>' +
           '<div class="vl-svg-ctrls" role="toolbar" aria-label="缩放控制">' +
+            '<div class="vl-svg-step-ctrls" data-role="step-ctrls" hidden>' +
+              '<button type="button" class="vl-svg-btn" data-act="prev-step" aria-label="上一步">上一步</button>' +
+              '<span class="vl-svg-step-ind" data-role="step-ind" aria-live="polite">1 / 1</span>' +
+              '<button type="button" class="vl-svg-btn" data-act="next-step" aria-label="下一步">下一步</button>' +
+            '</div>' +
             '<button type="button" class="vl-svg-btn" data-act="out" aria-label="缩小">缩小</button>' +
             '<button type="button" class="vl-svg-btn vl-svg-pct" data-act="reset-pct" aria-label="当前缩放比例，点击还原为 100%">100%</button>' +
             '<button type="button" class="vl-svg-btn" data-act="in" aria-label="放大">放大</button>' +
@@ -357,12 +493,18 @@
     titleEl = modalEl.querySelector('#vl-svg-modal-title');
     stageEl = modalEl.querySelector('.vl-svg-stage');
     canvasEl = modalEl.querySelector('.vl-svg-stage-canvas');
+    stepCtrlsEl = modalEl.querySelector('[data-role="step-ctrls"]');
+    btnPrevStep = modalEl.querySelector('[data-act="prev-step"]');
+    stepIndEl = modalEl.querySelector('[data-role="step-ind"]');
+    btnNextStep = modalEl.querySelector('[data-act="next-step"]');
     btnOut = modalEl.querySelector('[data-act="out"]');
     pctEl = modalEl.querySelector('[data-act="reset-pct"]');
     btnIn = modalEl.querySelector('[data-act="in"]');
     btnReset = modalEl.querySelector('[data-act="reset"]');
     btnClose = modalEl.querySelector('[data-act="close"]');
 
+    btnPrevStep.addEventListener('click', () => stepInModal(-1));
+    btnNextStep.addEventListener('click', () => stepInModal(1));
     btnOut.addEventListener('click', () => state && setScaleAround(state.scale / ZOOM_STEP));
     btnIn.addEventListener('click', () => state && setScaleAround(state.scale * ZOOM_STEP));
     btnReset.addEventListener('click', () => resetView());
@@ -373,7 +515,7 @@
       if (e.target === modalEl) close();
     });
 
-    // 键盘快捷键：+ / - / 0 / 方向键平移（Esc 由 VLOverlay 统一处理）
+    // 键盘快捷键：+ / - / 0 / 方向键平移 / PageUp·PageDown 切步（Esc 由 VLOverlay 统一处理）
     dialogEl.addEventListener('keydown', (e) => {
       if (!state) return;
       if (e.key === '+' || e.key === '=') {
@@ -401,6 +543,12 @@
         e.preventDefault();
         state.ty -= 40;
         applyTransform();
+      } else if (e.key === 'PageUp' && state.stepper) {
+        e.preventDefault();
+        stepInModal(-1);
+      } else if (e.key === 'PageDown' && state.stepper) {
+        e.preventDefault();
+        stepInModal(1);
       }
     });
 
@@ -511,7 +659,11 @@
     if (!state) return;
     state = null;
     if (modalEl) modalEl.hidden = true;
-    if (canvasEl) canvasEl.innerHTML = '';
+    if (canvasEl) {
+      canvasEl.innerHTML = '';
+      canvasEl.classList.remove('st-pic');
+    }
+    if (stepCtrlsEl) stepCtrlsEl.hidden = true;
     document.documentElement.classList.remove('vl-svg-modal-open');
   }
 
@@ -535,32 +687,28 @@
     ensureGlobalResize();
     ensureThemeSync();
 
-    const clone = svg.cloneNode(true);
-    clone.removeAttribute('data-fixed');
-    clone.removeAttribute('width');
-    clone.removeAttribute('height');
-    clone.style.removeProperty('max-width');
-    clone.style.removeProperty('min-width');
-    clone.style.removeProperty('max-height');
-    clone.style.removeProperty('--vl-svg-min-w');
-    clone.classList.add('vl-svg-stage-svg');
-
-    const prefix = 'vlv' + (++seq) + '-';
-    rewriteCloneIds(clone, prefix);
+    const clone = prepareClone(svg);
+    const inStPic = !!svg.closest('.st-pic');
+    const st = svg.closest('.st');
+    const hasMultiSteps = !!(st && st.querySelectorAll('.st-frame').length > 1);
 
     canvasEl.innerHTML = '';
+    canvasEl.classList.toggle('st-pic', inStPic);
     canvasEl.appendChild(clone);
     titleEl.textContent = o.title || getSvgTitle(svg);
 
     state = {
       svg: clone,
       sourceSvg: svg,
+      stepper: hasMultiSteps ? st : null,
+      stepSeq: 0,
       trigger: o.trigger || document.activeElement,
       scale: 1,
       tx: 0,
       ty: 0,
     };
 
+    syncStepUi();
     modalEl.hidden = false;
     document.documentElement.classList.add('vl-svg-modal-open');
     fitBaseSize();

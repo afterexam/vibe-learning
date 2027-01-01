@@ -55,7 +55,7 @@ gh attestation verify SHA256SUMS.txt --repo afterexam/vibe-learning
 2. 每道题（`eval/questions.json`）建一个项目，在学习页底部的输入框里问。提示词由页面自己拼、走 `api/ask`，和线上一样。
 3. 答完以后用无头 Chrome（调试协议，不装 Playwright）截整页、每张图，一步步翻的图每一页也截。
 4. 打几项客观分（满分 100，只看趋势）：
-   - 格式与视觉门禁：30（答出来了且过 `render.mjs` 的 `checkTopic`，有格式错误直接记 0；再按 `visual-validator.mjs` 的 8 项门禁扣分：`json_format` 扣 30、`view_required` 扣 20，其余门禁每失败一项扣 15，最低 0）
+   - 格式与视觉门禁：30（答出来了且过 `render.mjs` 的 `checkTopic`，有格式错误直接记 0；再按 `visual-validator.mjs` 的门禁扣分：`json_format` 扣 30、`view_required` 扣 20，其余门禁每失败一项扣 15，最低 0）
    - 至少有一张图（`view`）：15
    - 实际渲染含有效图元的 SVG 且能解析：15（页面实际渲染出至少 1 个含有效几何图元的可见 DOM `<svg>`，且磁盘上的 SVG 都能被浏览器 `DOMParser` 解析）
    - 图里的字不互相压住：15（仅在有图且实际渲染出含有效几何图元的 DOM `<svg>` 时发放，否则记 0；可见 `<text>` 框重叠超过 20%，每处扣 3）

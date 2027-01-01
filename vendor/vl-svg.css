@@ -61,11 +61,15 @@
   }
 }
 
-/* 声明式动效规则：支持独立图（.dw）与多步图层（.st-pic），与 vendor/vl-a11y.js 的 initMotionControl 配合 */
+/* 声明式动效规则：支持独立图（.dw）、多步图层（.st-pic）与全屏灯箱画布（.vl-svg-stage-canvas），与 vendor/vl-a11y.js 的 initMotionControl 配合 */
 .st-pic [data-step],
 .st-pic [data-anim],
 .st-pic [data-motion],
 .st-pic [data-focus],
+.vl-svg-stage-canvas [data-step],
+.vl-svg-stage-canvas [data-anim],
+.vl-svg-stage-canvas [data-motion],
+.vl-svg-stage-canvas [data-focus],
 .dw [data-anim],
 .dw [data-motion] {
   transition: opacity var(--st-dur, .38s) cubic-bezier(.22, 1, .36, 1) var(--st-delay, 0s),
@@ -77,6 +81,8 @@
 }
 .st-pic [data-anim],
 .st-pic [data-motion],
+.vl-svg-stage-canvas [data-anim],
+.vl-svg-stage-canvas [data-motion],
 .dw [data-anim],
 .dw [data-motion] {
   transform-box: fill-box;
@@ -84,6 +90,7 @@
   will-change: translate, scale, rotate, opacity;
 }
 .st-pic .st-draw,
+.vl-svg-stage-canvas .st-draw,
 .dw .st-draw {
   stroke-dasharray: var(--st-len);
   stroke-dashoffset: 0;
@@ -96,10 +103,12 @@
   50% { scale: 1.06; }
 }
 .st-pic .st-pulse-on:not(.st-off),
+.vl-svg-stage-canvas .st-pulse-on:not(.st-off),
 .dw .st-pulse-on:not(.st-off) {
   animation: st-pulse var(--st-dur, 1.4s) ease-in-out var(--st-delay, 0s) 2;
 }
 .st-pic .st-off,
+.vl-svg-stage-canvas .st-off,
 .dw .st-off {
   opacity: 0;
   visibility: hidden;
@@ -114,6 +123,10 @@
 .st-pic .st-off .st-draw,
 .st-pic .st-draw.st-replay-reset,
 .st-pic .st-replay-reset .st-draw,
+.vl-svg-stage-canvas .st-draw.st-off,
+.vl-svg-stage-canvas .st-off .st-draw,
+.vl-svg-stage-canvas .st-draw.st-replay-reset,
+.vl-svg-stage-canvas .st-replay-reset .st-draw,
 .st-frame:not(.on) .dw .st-draw,
 .st-replay-reset .dw .st-draw,
 .st-replay-reset .st-draw,
@@ -130,6 +143,10 @@
 .st-pic [data-motion="slide"].st-off,
 .st-pic [data-anim="slide"].st-replay-reset,
 .st-pic [data-motion="slide"].st-replay-reset,
+.vl-svg-stage-canvas [data-anim="slide"].st-off,
+.vl-svg-stage-canvas [data-motion="slide"].st-off,
+.vl-svg-stage-canvas [data-anim="slide"].st-replay-reset,
+.vl-svg-stage-canvas [data-motion="slide"].st-replay-reset,
 .st-frame:not(.on) .dw [data-anim="slide"],
 .st-frame:not(.on) .dw [data-motion="slide"],
 .st-replay-reset .dw [data-anim="slide"],
@@ -146,6 +163,10 @@
 .st-pic [data-motion="scale"].st-off,
 .st-pic [data-anim="scale"].st-replay-reset,
 .st-pic [data-motion="scale"].st-replay-reset,
+.vl-svg-stage-canvas [data-anim="scale"].st-off,
+.vl-svg-stage-canvas [data-motion="scale"].st-off,
+.vl-svg-stage-canvas [data-anim="scale"].st-replay-reset,
+.vl-svg-stage-canvas [data-motion="scale"].st-replay-reset,
 .st-frame:not(.on) .dw [data-anim="scale"],
 .st-frame:not(.on) .dw [data-motion="scale"],
 .st-replay-reset .dw [data-anim="scale"],
@@ -162,6 +183,10 @@
 .st-pic [data-motion="rotate"].st-off,
 .st-pic [data-anim="rotate"].st-replay-reset,
 .st-pic [data-motion="rotate"].st-replay-reset,
+.vl-svg-stage-canvas [data-anim="rotate"].st-off,
+.vl-svg-stage-canvas [data-motion="rotate"].st-off,
+.vl-svg-stage-canvas [data-anim="rotate"].st-replay-reset,
+.vl-svg-stage-canvas [data-motion="rotate"].st-replay-reset,
 .st-frame:not(.on) .dw [data-anim="rotate"],
 .st-frame:not(.on) .dw [data-motion="rotate"],
 .st-replay-reset .dw [data-anim="rotate"],
@@ -175,6 +200,7 @@
   rotate: var(--st-rot, -12deg);
 }
 .st-pic .st-replay-reset,
+.vl-svg-stage-canvas .st-replay-reset,
 .dw .st-replay-reset,
 .st-frame.st-replay-reset {
   opacity: 0 !important;
@@ -195,6 +221,12 @@
   .st-pic [data-focus],
   .st-pic .st-draw,
   .st-pic .st-pulse-on,
+  .vl-svg-stage-canvas [data-step],
+  .vl-svg-stage-canvas [data-anim],
+  .vl-svg-stage-canvas [data-motion],
+  .vl-svg-stage-canvas [data-focus],
+  .vl-svg-stage-canvas .st-draw,
+  .vl-svg-stage-canvas .st-pulse-on,
   .dw [data-anim],
   .dw [data-motion],
   .dw .st-draw,
@@ -372,12 +404,38 @@ html.vl-svg-modal-open {
   gap: 6px;
 }
 
+.vl-svg-step-ctrls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 6px;
+  margin-right: 2px;
+  border-right: 1px solid var(--rule);
+}
+.vl-svg-step-ctrls[hidden] {
+  display: none;
+}
+.vl-svg-step-ctrls .vl-svg-btn {
+  white-space: nowrap;
+}
+.vl-svg-step-ind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  padding: 0 4px;
+  font: 500 13.5px/1.2 var(--f-body);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
 .vl-svg-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   min-width: 40px;
-  min-height: 36px;
+  min-height: 40px;
   padding: 6px 11px;
   border: 1px solid var(--rule-ui);
   border-radius: 8px;
@@ -491,6 +549,23 @@ html.vl-svg-modal-open {
     width: 100%;
     justify-content: space-between;
     gap: 4px;
+  }
+  .vl-svg-step-ctrls {
+    width: 100%;
+    justify-content: space-between;
+    gap: 6px;
+    padding-right: 0;
+    margin-right: 0;
+    border-right: 0;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--rule);
+  }
+  .vl-svg-step-ctrls .vl-svg-btn {
+    flex: 1 1 auto;
+  }
+  .vl-svg-step-ind {
+    min-width: 48px;
+    font-size: 13px;
   }
   .vl-svg-btn {
     min-width: 44px;
