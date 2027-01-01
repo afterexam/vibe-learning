@@ -115,6 +115,14 @@ main[tabindex="-1"]:focus {
   transform: scale(1.2);
 }
 
+/* 手机上按钮占满一行，圆点没地方就会竖着摞成一列：让它们单独排一行 */
+@media (max-width: 600px) {
+  .st-bar .st-dots {
+    order: 1;
+    flex: 1 0 100%;
+  }
+}
+
 /* 地图上的选色按钮：24x24 透明点击区，中间保持 18x18 圆形外观和 9x9 内点 */
 .mcpick {
   width: 24px;

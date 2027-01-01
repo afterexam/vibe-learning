@@ -82,7 +82,7 @@ test('answer-spec.md 文档包含真题 fold(kind:quiz) 规范与多小问按序
   assert.match(plain, /（1）→（2）→（3）/);
   assert.match(plain, /3–7 页/);
 
-  const foldLines = plain.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('{"t":"fold"'));
+  const foldLines = plain.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('{"t":"fold","kind":"quiz"'));
   assert.ok(foldLines.length >= 1, 'Expected at least one JSON fold example in answer-spec.md');
   const parsed = JSON.parse(foldLines[0]);
   assert.equal(parsed.t, 'fold');
@@ -253,7 +253,7 @@ test('qaGist 超出预算时按块结构优雅截断：优先保留题干、小�
   assert.ok(tight.includes('（1）') && tight.includes('（2）') && tight.includes('（3）'), 'Tight budget must still preserve subquestion lines');
   assert.ok(tight.includes('【第 6 题参考答案】'), 'Tight budget must still preserve fold title');
 
-  // 最近一条获得优先配额（1600），早先问答受控（800）
+  // 最近一条获得优先配额（3000），早先问答受控（1000）
   const olderBody = helpers.formatGistBody(qas[1], helpers.GIST_BUDGET_OLDER);
   const latestBody = helpers.formatGistBody(qas[5], helpers.GIST_BUDGET_LATEST);
   assert.ok(olderBody.length <= helpers.GIST_BUDGET_OLDER);
@@ -265,7 +265,7 @@ test('qaGist 超出预算时按块结构优雅截断：优先保留题干、小�
   const recentSection = prompt.split('【这一页最近的问答】\n')[1].split('\n\n【他现在问】')[0];
   assert.ok(!recentSection.includes('第 1 轮提问'), 'Should only include last 5 QAs');
   assert.ok(recentSection.includes('第 6 轮提问'), 'Should include latest QA');
-  assert.ok(recentSection.length < 5600, `Recent 5 QAs context should stay bounded, got ${recentSection.length} chars`);
+  assert.ok(recentSection.length < 7800, `Recent 5 QAs context should stay bounded, got ${recentSection.length} chars`);
 });
 
 function getFreePort() {
