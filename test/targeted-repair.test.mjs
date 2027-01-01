@@ -156,7 +156,7 @@ test('prompt builders are Chinese, single-block and bounded', () => {
   assert.ok(p.includes('只输出一行 JSON'));
   const m = buildMissingViewPrompt({ question: '问', answerText: 'x'.repeat(10000) });
   assert.ok(m.length < 6000, String(m.length));
-  assert.ok(m.includes("viewBox='0 0 720 240'"), 'default widescreen viewBox kept when context omitted');
+  assert.ok(m.includes("viewBox='0 0 400 320'"), 'default full-page viewBox kept when context omitted');
 });
 
 test('context-aware prompt builders: card/anchor/retell/brief injected and bounded, no 720x240 or steps split in card mode', () => {

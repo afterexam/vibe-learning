@@ -245,7 +245,7 @@ setTimeout(() => {
     label,
     step: curStep(),
     minWidth: svg ? svg.style.getPropertyValue('--vl-svg-min-w').trim() : '',
-    computedMinWidth: svg ? getComputedStyle(svg).minWidth : '',
+    shownWidth: svg ? svg.clientWidth : 0,
   });
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   (async () => {
@@ -286,11 +286,11 @@ setTimeout(() => {
       [0, 1, 2, 1, 0],
       `should navigate 1 -> 2 -> 3 -> 2 -> 1, got ${JSON.stringify(res.snapshots)}`,
     );
-    // 第三步最小字号 9px：Math.ceil(600 * 11 / 9) = 734px，所有页都应保持 734px 不变（手机端生效为 computed minWidth=734px）
+    // 第三步最小字号 9px：Math.ceil(600 * 11 / 9) = 734px，所有页都应保持 734px 不变（手机端实际显示也是 734px 宽）
     const expectedMinWidth = '734px';
     for (const snap of res.snapshots) {
       assert.equal(snap.minWidth, expectedMinWidth, `${snap.label} should keep --vl-svg-min-w=${expectedMinWidth}, got ${snap.minWidth}`);
-      assert.equal(snap.computedMinWidth, expectedMinWidth, `${snap.label} should keep mobile computed minWidth=${expectedMinWidth}, got ${snap.computedMinWidth}`);
+      assert.equal(snap.shownWidth, 734, `${snap.label} should keep showing 734px wide on mobile, got ${snap.shownWidth}`);
     }
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });

@@ -133,7 +133,7 @@ test('answer-spec.md defines 图简文详 layered rules while staying strictly u
 });
 
 test('answer-repair.mjs in detailMode instructs migrating overlong data-say into steps[].md and validates repaired output', async () => {
-  const overlongSay = '第一步先通过双塔向量索引从亿级候选池里快速召回几千条候选项，同时结合用户近期实时点击和兴趣标签做多路并发截断过滤。';
+  const overlongSay = '第一步先通过双塔向量索引从亿级候选池里快速召回几千条候选项，同时结合用户近期实时点击和兴趣标签做多路并发截断过滤，最后按阈值留下几千条送去粗排。';
   const badStepsView = {
     t: 'view',
     kind: 'steps',
@@ -222,7 +222,7 @@ function getFreePort() {
 }
 
 test('serve.mjs api/ask forwards qa.detailMode into repairAnswer context and suppresses it for card: true', async (t) => {
-  const overlongSay = '第一步先通过双塔向量索引从亿级候选池里快速召回几千条候选项，同时结合用户近期实时点击和兴趣标签做多路并发截断过滤。';
+  const overlongSay = '第一步先通过双塔向量索引从亿级候选池里快速召回几千条候选项，同时结合用户近期实时点击和兴趣标签做多路并发截断过滤，最后按阈值留下几千条送去粗排。';
   const badStepsView = {
     t: 'view',
     kind: 'steps',

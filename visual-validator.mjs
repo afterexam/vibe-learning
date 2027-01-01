@@ -47,10 +47,10 @@ export const CARD_MAX_VIEWBOX_WIDTH = 300;
 export const CARD_SOFT_VIEWBOX_HEIGHT = 200; // answer-spec.md：高度尽量不超过 200，201–240 仅记 warning
 export const CARD_MAX_VIEWBOX_HEIGHT = 240;  // 留出余量，超过 240 才报错触发修图
 // 文字量统一按「字」计（countTextUnits）：每个汉字/假名/谚文算 1，每个拉丁词/数字串算 1，标点不计。
-// 与 answer-spec.md 对齐：图内标签是短标签；steps 图「话写在图里」时每页一句短话包在 <g data-say>，不堆段落。
+// 与 answer-spec.md 对齐：图内标签是短标签；steps 图的话写在 steps[].md；画进图里的（<g data-say>）每页两三句短句，不堆段落。
 export const MAX_LABEL_UNITS = 16;          // 单个标签 <text>（不在 data-say 内）上限：短术语/短注，约一行
-export const MAX_LABEL_TOTAL_UNITS = 120;   // 整图标签（不含 data-say 旁白）合计上限
-export const MAX_SAY_UNITS_PER_STEP = 40;   // 每个 <g data-say> 组（一页的话）合计上限：一句短话，最多两句短句
+export const MAX_LABEL_TOTAL_UNITS = 160;   // 同一页看得见的标签（不含 data-say 旁白）合计上限；静态图就是整张图
+export const MAX_SAY_UNITS_PER_STEP = 60;   // 每个 <g data-say> 组（一页的话）合计上限：两三句短句
 // 兼容旧名（#26 引入）：现在都按「字」计
 export const MAX_WORDS_PER_TEXT = MAX_LABEL_UNITS;
 export const MAX_TOTAL_WORDS = MAX_LABEL_TOTAL_UNITS;
@@ -2961,6 +2961,7 @@ export function validateSvgMarkup(svg, opts = {}) {
     totalWords: 0,
     labelTextCount: 0,
     labelWords: 0,
+    maxPageLabelWords: 0,
     dataSayTextCount: 0,
     dataSayWords: 0,
     dataSayGroupCount: 0,
@@ -3585,13 +3586,15 @@ export function validateSvgMarkup(svg, opts = {}) {
 
   // Gate: svg_text_density
   // 两类文字分开计（单位都是「字」，见 countTextUnits）：
-  //  - 标签：不在 data-say 里的 <text>，单个 ≤ maxWordsPerText，整图合计 ≤ maxTotalWords；
+  //  - 标签：不在 data-say 里的 <text>，单个 ≤ maxWordsPerText，同一页看得见的合计 ≤ maxTotalWords
+  //    （按页算：翻页时把 1 换成 0 这种变化，不该占掉别的页的字数）；
   //  - 旁白：<g data-say> 里的话，按页（最外层 data-say 组）合计 ≤ maxSayUnitsPerStep。
-  //    answer-spec.md「话写在图里」允许每页一句短话，所以旁白不受标签的单节点/总量上限约束，
+  //    话画进图里时每页允许两三句短句，所以旁白不受标签的单节点/总量上限约束，
   //    也不计入「卡片幻灯片」结构判断；一页里堆成段落才拦。
   if (checkDensity && gates.svg_root_and_viewbox) {
     const overlong = [];
     const sayGroups = new Map();
+    const pageWords = new Array(Array.isArray(steps) && steps.length ? steps.length : 1).fill(0);
     for (const entry of textEntries) {
       const words = countTextUnits(entry.raw);
       if (words === 0) continue;
@@ -3608,6 +3611,9 @@ export function validateSvgMarkup(svg, opts = {}) {
       }
       metrics.labelTextCount++;
       metrics.labelWords += words;
+      for (let k = 1; k <= pageWords.length; k++) {
+        if (pageWords.length === 1 || (k >= (entry.stepStart ?? 1) && k <= (entry.stepEnd ?? Infinity))) pageWords[k - 1] += words;
+      }
       if (words > metrics.maxTextWords) metrics.maxTextWords = words;
       if (words > maxWordsPerText) {
         const preview = entry.raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 24);
@@ -3633,16 +3639,17 @@ export function validateSvgMarkup(svg, opts = {}) {
       errors.push(`${prefix}单个标签 <text> 字数过多（上限 ${maxWordsPerText} 字，汉字逐字计、英文按词计）：${overlong.slice(0, 3).join('、')}`);
     }
 
-    // 2. 整图标签总量上限（不含 data-say 旁白）
-    if (metrics.labelWords > maxTotalWords) {
+    // 2. 同一页标签总量上限（不含 data-say 旁白）
+    metrics.maxPageLabelWords = Math.max(...pageWords);
+    if (metrics.maxPageLabelWords > maxTotalWords) {
       gates.svg_text_density = false;
-      errors.push(`${prefix}图内标签文字总量过大（${metrics.labelWords} 字，上限 ${maxTotalWords} 字），请精简标签并用视觉结构表达`);
+      errors.push(`${prefix}图内标签文字总量过大（${pageWords.length > 1 ? '第 ' + (pageWords.indexOf(metrics.maxPageLabelWords) + 1) + ' 页 ' : ''}${metrics.maxPageLabelWords} 字，上限 ${maxTotalWords} 字），请精简标签并用视觉结构表达`);
     }
 
     // 3. 每页旁白（一个 <g data-say> 组）上限：一句短话，不堆段落
     if (longSays.length) {
       gates.svg_text_density = false;
-      errors.push(`${prefix}data-say 旁白一页写成了段落（每页上限 ${maxSayUnitsPerStep} 字，一句短话）：${longSays.slice(0, 3).join('、')}，请每页只留一句，其余删掉或交给箭头/框上的短标签`);
+      errors.push(`${prefix}data-say 旁白一页写成了段落（每页上限 ${maxSayUnitsPerStep} 字，两三句短句）：${longSays.slice(0, 3).join('、')}，请每页只留两三句短句，讲不下的改写到 steps[].md`);
     }
 
     // 4. 几何图元存在性与比例校验（按标签计，旁白不要求配图形）
@@ -4221,8 +4228,8 @@ export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt 
     '- SVG 必须有完整 <svg viewBox="...">…</svg>、体积小于 30KB、标签严格闭合；严禁使用 <use>/<set>/<discard>/<mpath>/<style>/<image>/<foreignObject>/<a>/<script>/<iframe>、外部 href/url(...) 引用或任何 on* 内联事件属性。\n' +
     '- 连续动效仅允许受控 SMIL 标签 <animate> 与 <animateTransform>（单图 ≤ 20 个、dur ≥ 0.2s），仅使用安全属性（attributeName/type/from/to/values/dur/begin/repeatCount/keyTimes/calcMode/fill），且 attributeName 仅限视觉几何与样式属性（如 opacity/transform/stroke-dashoffset/cx/cy/x/y/r/width/height/fill/stroke），严禁修改 href/xlink:href。\n' +
     '- 声明式动效 data-anim / data-motion 仅允许 draw/slide/scale/rotate/pulse。\n' +
-    '- data-step / data-say 仅允许用于带 steps 数组的 kind: "steps" 视图，静态 draw 视图禁止使用；steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应，话写在图里时每页只写一句短话包在 <g data-say> 里（每页不超过 ' + MAX_SAY_UNITS_PER_STEP + ' 字），不要堆成段落。\n' +
-    '- 严禁使用平铺的纯文字矩形卡片框做文字幻灯片：请移除纯文字卡片框，每个标签 <text> 缩短到 ' + MAX_LABEL_UNITS + ' 字以内（汉字逐字计、英文按词计），整图标签合计不超过 ' + MAX_LABEL_TOTAL_UNITS + ' 字。\n' +
+    '- data-step / data-say 仅允许用于带 steps 数组的 kind: "steps" 视图，静态 draw 视图禁止使用；steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应，话写在图里时每页只写两三句短句包在 <g data-say> 里（每页不超过 ' + MAX_SAY_UNITS_PER_STEP + ' 字），不要堆成段落。\n' +
+    '- 严禁使用平铺的纯文字矩形卡片框做文字幻灯片：请移除纯文字卡片框，每个标签 <text> 缩短到 ' + MAX_LABEL_UNITS + ' 字以内（汉字逐字计、英文按词计），同一页看得见的标签合计不超过 ' + MAX_LABEL_TOTAL_UNITS + ' 字。\n' +
     '- 必须补充有效的视觉结构编码：至少包含关系连线/箭头（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的层级嵌套 <rect> 包含结构。\n' +
     '- 文字容器必须严格使用语义色白名单并满足浅色/暗色双主题 WCAG 对比度（≥ 4.5:1）：带文字图形严禁使用硬编码色值（hex/rgb/rgba）、color-mix(...) 或渐变（url(#...)）；推荐底色为 var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，fill:var(--marker) 必须配 style="fill:var(--marker-ink)"，fill:var(--accent) 必须配 style="fill:var(--accent-ink)"；--r-causes/--ok/--r-contrast/--err 仅限用于描边、箭头或文字本身，不可作实心文字框底色。\n' +
     '- ' + SHAPE_RULE + '\n' +

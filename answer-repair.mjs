@@ -138,12 +138,12 @@ const RULES_VIEW_SCHEMA_CARD = '- 侧栏备注卡片仅允许 draw 视图使用 
 const RULES_VIEW_COMMON = [
   '- svg 是完整的 `<svg viewBox=\'0 0 宽 高\'>…</svg>`（写 viewBox，不写 width/height），体积小于 30KB，所有标签严格闭合。',
   '- 不用 `<style>`、`<script>`、`<image>`、`<foreignObject>`、`<a>`、外部链接和 onclick 之类的事件属性；带文字图形必须用语义色变量写在 style 里，严禁硬编码色值（hex/rgb/rgba）、color-mix(...) 或渐变（url(#...)）填充；推荐底色为 var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，fill:var(--marker) 必须配 fill:var(--marker-ink)，fill:var(--accent) 必须配 fill:var(--accent-ink)；--r-causes/--ok/--r-contrast/--err 仅限描边、箭头或文字本身，不可作实心文字框底色。',
-  `- 用位置、包含、箭头和颜色表达结构：不用平铺的文字卡片，补充关系连线（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的嵌套包含结构；每个标签 \`<text>\` 不超过 ${MAX_LABEL_UNITS} 字（汉字逐字计、英文按词计），整图标签合计不超过 ${MAX_LABEL_TOTAL_UNITS} 字，不写成文字幻灯片。`,
+  `- 用位置、包含、箭头和颜色表达结构：不用平铺的文字卡片，补充关系连线（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的嵌套包含结构；每个标签 \`<text>\` 不超过 ${MAX_LABEL_UNITS} 字（汉字逐字计、英文按词计），同一页看得见的标签合计不超过 ${MAX_LABEL_TOTAL_UNITS} 字，不写成文字幻灯片。例子里的真数字留着。`,
   '- 文字排版：位于 `<rect>` 等容器中心放置的标签必须显式写 `text-anchor="middle"`（默认 `start`，漏写会偏右溢出）；多行使用 `<tspan dy="...">` 换行时必须显式写 `x`，与首行对齐；同一步可见的文本行严禁重叠，行距不低于 `1.5 * fontSize` 或左右错开。',
   '- ' + SHAPE_RULE,
 ];
 const RULES_VIEW_STEPS = [
-  `- steps 图的话：写在 steps[].md，或按「话写在图里」每页一句短话包在 \`<g data-say>\` 里（每页不超过 ${MAX_SAY_UNITS_PER_STEP} 字），不堆段落。`,
+  `- steps 图的话：写在 steps[].md（每页 1–3 句，说清发生了什么、为什么），或把短句包在 \`<g data-say>\` 里（每页不超过 ${MAX_SAY_UNITS_PER_STEP} 字）；原来写清楚的讲解别删短。`,
   '- steps 图：steps 数组 2–7 步，每步有 md（或 say）；data-step 与 data-say 仅允许用于 kind: "steps" 视图（静态 draw 视图禁止使用），svg 里的 data-step 写成「2」或「2-3」，data-say 写正整数页码，页码都在 1 到 steps 步数之间。',
 ];
 const RULES_VIEW_CARD = [
@@ -237,7 +237,7 @@ export function buildMissingViewPrompt({ question = '', answerText = '', attempt
   const answerBudget = Math.max(1200, ANSWER_CONTEXT_CHARS - ctxBlock.length);
   const formatLine = isCard
     ? '- 格式：{"t":"view","kind":"draw","title":"图题","alt":"画了什么、用了什么比喻","svg":"<svg viewBox=\'0 0 300 180\'>…</svg>"}；侧栏 300px 窄卡高度不超过 200、元素不超过 4 样，禁用 kind "steps" 翻页图。\n'
-    : '- 格式：{"t":"view","kind":"draw","title":"图题","alt":"画了什么、用了什么比喻","svg":"<svg viewBox=\'0 0 720 240\'>…</svg>"}；有先后过程或元素多于 4 个时用 kind "steps"（steps 写在 svg 前）。\n';
+    : '- 格式：{"t":"view","kind":"draw","title":"图题","alt":"画了什么、用了什么比喻","svg":"<svg viewBox=\'0 0 400 320\'>…</svg>"}；有先后过程或元素多于 4 个时用 kind "steps"（steps 写在 svg 前）。\n';
   return (
     '你在学习页里给学习者讲解。这一问的回答已经写好、正在显示，但里面一张图都没有（第 ' + attempt + ' 次补图）。\n' +
     '每个回答都要有图：照下面已经写好的回答，补画一张图，插在第一段话后面。只补图，不改文字，也不要重新回答问题。\n\n' +
@@ -247,7 +247,7 @@ export function buildMissingViewPrompt({ question = '', answerText = '', attempt
     (errors.length ? '【上一次补的图没通过校验】\n' + errors.map((e, i) => (i + 1) + '. ' + e).join('\n') + '\n\n' : '') +
     '要求：\n- ' + OUTPUT_ONE + '\n' +
     formatLine +
-    '- 图只画回答里讲到的东西，用回答里的真术语，不复述大段文字。\n' +
+    '- 画回答里那个例子，数字照搬。\n' +
     viewRules(isCard) + '\n'
   );
 }

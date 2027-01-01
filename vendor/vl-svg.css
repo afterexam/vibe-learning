@@ -48,8 +48,10 @@
   fill: var(--ink);
   font-family: var(--f-body);
   font-size: 14px;
+  /* 只差一点点就放得下时，把图缩到放得下（最小字不低于 10px），别为十几像素切掉右边一条；差得多才整图放大、左右滑 */
+  --vl-svg-fit-w: min(var(--vl-svg-min-w, 0px), max(100%, (var(--vl-svg-min-w, 0px) * 10 / 11 - 100%) * 999));
 }
-/* 桌面端限幅在容器 100% 内，零横向溢出；手机等窄屏放开为完整 --vl-svg-min-w，在 .dw 内横向滚动保 11px 可读 */
+/* 桌面端限幅在容器 100% 内，零横向溢出；手机等窄屏用 --vl-svg-fit-w：差得多的在 .dw 内横向滚动保 11px 可读 */
 @media (min-width: 900px) {
   .dw > svg {
     min-width: min(var(--vl-svg-min-w, 0px), 100%);
@@ -57,7 +59,7 @@
 }
 @media (max-width: 899px) {
   .dw > svg {
-    min-width: var(--vl-svg-min-w, 0px);
+    min-width: var(--vl-svg-fit-w);
   }
 }
 
@@ -341,6 +343,15 @@
     min-height: 32px;
     padding: 5px 10px;
     font-size: 12.5px;
+  }
+}
+/* 窄屏上图就这么宽，浮在右上角会盖住图里的字：给按钮单独留一行 */
+@media (max-width: 720px) {
+  .vl-dw-wrap {
+    padding-top: 40px;
+  }
+  .card:not(.on) .vl-dw-wrap {
+    padding-top: 0;
   }
 }
 

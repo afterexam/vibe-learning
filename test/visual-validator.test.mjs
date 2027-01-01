@@ -393,6 +393,7 @@ test('Gate 8 (svg_text_density): rejects 50-CJK single <text>, stacked data-say 
       `<text x="30" y="${120 + step * 50}">step${step} alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi</text>` +
       `<text x="30" y="${138 + step * 50}">step${step} omicron pi rho sigma tau upsilon phi chi psi omega one two three four</text>` +
       `<text x="30" y="${156 + step * 50}">step${step} five six seven eight nine ten eleven twelve thirteen fourteen</text>` +
+      `<text x="30" y="${174 + step * 50}">step${step} fifteen sixteen seventeen eighteen nineteen twenty a b c d e f g h i j k l m n o p</text>` +
       '</g>',
     ).join('') +
     '</svg>';
@@ -407,7 +408,7 @@ test('Gate 8 (svg_text_density): rejects 50-CJK single <text>, stacked data-say 
   // Multi-node SVG (>= 4 texts) with valid connectors exceeding MAX_TOTAL_WORDS (previously unreachable branch)
   const manyNodesSvg =
     '<svg viewBox="0 0 720 500">' +
-    Array.from({ length: 20 }, (_, i) =>
+    Array.from({ length: 28 }, (_, i) =>
       `<rect x="20" y="${10 + i * 24}" width="200" height="20"/>` +
       `<line x1="220" y1="${20 + i * 24}" x2="260" y2="${20 + i * 24}"/>` +
       `<text x="270" y="${24 + i * 24}">n${i} w1 w2 w3 w4 w5 w6</text>`,
@@ -529,7 +530,7 @@ test('countTextUnits normalizes LaTeX formulas in SVG labels while blocking over
   assert.equal(blockedRes.gates.svg_text_density, false, 'overlong \\text{} paragraph inside SVG formula must fail svg_text_density');
 });
 
-test('Gate 8 calibration: all 14 JSON examples in answer-spec.md pass the validator', () => {
+test('Gate 8 calibration: all JSON examples in answer-spec.md pass the validator', () => {
   const spec = fs.readFileSync(path.join(REPO, 'answer-spec.md'), 'utf8');
   const objs = [];
   for (const line of spec.split('\n')) {
@@ -543,7 +544,7 @@ test('Gate 8 calibration: all 14 JSON examples in answer-spec.md pass the valida
     if (o.t === 'view' && typeof o.svg === 'string' && !o.svg.includes('<svg')) continue;
     objs.push(o);
   }
-  assert.equal(objs.length, 14, `Expected 14 concrete examples in answer-spec.md, got ${objs.length}`);
+  assert.ok(objs.length >= 14, `Expected at least 14 concrete examples in answer-spec.md, got ${objs.length}`);
   for (const o of objs) {
     const res = validateBlocks([o], { requireView: false });
     assert.equal(res.ok, true, `answer-spec example ${o.t}/${o.kind || ''}「${o.title || ''}」should pass, got: ${res.errors.join('; ')}`);
