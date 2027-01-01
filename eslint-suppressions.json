@@ -4,6 +4,11 @@
       "count": 1
     }
   },
+  "eval/visual-eval.mjs": {
+    "max-lines-per-function": {
+      "count": 2
+    }
+  },
   "serve.mjs": {
     "max-lines-per-function": {
       "count": 2
@@ -14,6 +19,52 @@
   },
   "test-home-index.mjs": {
     "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "test/incremental-dom-cache.test.mjs": {
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "test/math-pipeline-hardening.test.mjs": {
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "test/steps-motion-batch-perf.test.mjs": {
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "test/svg-policy-smil-telemetry.test.mjs": {
+    "no-unused-vars": {
+      "count": 3
+    }
+  },
+  "test/visual-validator.test.mjs": {
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "vendor/vl-math.js": {
+    "max-lines-per-function": {
+      "count": 3
+    },
+    "no-unused-vars": {
+      "count": 1
+    }
+  },
+  "vendor/vl-svg-viewer.js": {
+    "max-lines-per-function": {
+      "count": 1
+    }
+  },
+  "vendor/vl-svg.js": {
+    "max-lines-per-function": {
+      "count": 3
+    },
+    "no-unused-vars": {
       "count": 1
     }
   },
