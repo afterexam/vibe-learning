@@ -657,7 +657,7 @@ test('end-to-end with real serve.mjs: /__app/next exposes validate mode for answ
 });
 
 test('formatValidationError covers every gate in QUALITY_GATES with actionable repair guidance', () => {
-  assert.equal(QUALITY_GATES.length, 12);
+  assert.equal(QUALITY_GATES.length, 14);
   for (const gate of QUALITY_GATES) {
     assert.ok(QUALITY_GATE_HINTS[gate], `Expected QUALITY_GATE_HINTS to define ${gate}`);
     const gates = Object.fromEntries(QUALITY_GATES.map((g) => [g, g !== gate]));

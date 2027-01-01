@@ -138,6 +138,8 @@ export const QUALITY_GATES = Object.freeze([
   'svg_text_density',
   'svg_highlight_contrast',
   'svg_text_alignment',
+  'svg_box_overlap',
+  'svg_bar_scale',
   'math_syntax',
 ]);
 
@@ -153,8 +155,12 @@ export const QUALITY_GATE_HINTS = Object.freeze({
   svg_text_density: '精简图内 <text> 标签字数，避免纯文字矩形卡片网格，并补充连线/箭头或非矩形图元等结构编码。',
   svg_highlight_contrast: '文字容器必须使用合法语义色令牌并通过浅色与暗色双主题 WCAG 对比度（常规文字 ≥ 4.5:1，大号文字 ≥ 3.0:1）：严禁在带文字图形上使用硬编码色值（hex/rgb/rgba）、color-mix(...) 或渐变（url(#...)）；推荐底色为 var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，fill:var(--marker) 必须配 style="fill:var(--marker-ink)"，fill:var(--accent) 必须配 style="fill:var(--accent-ink)"；--r-causes/--ok/--r-contrast/--err 仅限用于描边、箭头或文字本身，不可作实心文字框底色。',
   svg_text_alignment: '修正 SVG 文本对齐、换行坐标与静态文字重叠：位于 <rect> 等容器中心放置的标签必须显式写 text-anchor="middle"（SVG 默认 start，漏写会明显偏右甚至溢出容器右缘）；多行使用 <tspan dy="..."> 换行时必须显式写 x 与父 <text> 或首行对齐，严禁省略 x；箭头不要从字上穿过去，字挪到线旁边；同一步可见的文本行不要互相重叠，纵向行距建议不低于 1.5 * fontSize，或错开水平位置。',
+  svg_box_overlap: '各有各的字的两个框互相压住了：挪开其中一个，中间至少留 8，和它相连的箭头、字一起挪；本来就要画成重叠的，把其中一个改成虚线框或半透明。',
+  svg_bar_scale: '条的长短和标的数对不上：同一组的条都从 0 画起，长度按数字成比例；小到看不清的画 4–6 宽，数字标在条外面；没法按比例的，在图里写明「示意，不按比例」。',
   math_syntax: '修正 LaTeX 数学公式语法错误（检查未闭合花括号、未定义命令、公式内未转义 % 改写为 \\%，SVG 数学式内未转义 < 改写为 &lt;，且不要把单个公式拆分在多个 <tspan> 中）。',
 });
+
+export const SHAPE_RULE = '框不互相压住（套着的除外）；条长从 0 起按数字成比例，太小的画 4–6 宽，画不成比例就写明「示意，不按比例」。';
 
 const SVG_QUALITY_GATES = Object.freeze(
   QUALITY_GATES.filter((g) => g.startsWith('svg_')),
@@ -2522,7 +2528,9 @@ const TEXT_BOX_DESCENT_RATIO = 0.36;
 const TEXT_OVERLAP_MIN_X = 2;
 const TEXT_OVERLAP_MIN_Y = 1;
 
-function overlappingTextLines(textEntries, solidShapes) {
+const plainMath = (t) => t.replace(/\\[A-Za-z]+/g, 'x').replace(/[\\${}^_]/g, '');
+
+function textLineBoxes(textEntries, keepMath = false) {
   const boxes = [];
   for (const entry of textEntries) {
     if (entry.unparseableTransform || entry.fillAlpha === 0) continue;
@@ -2542,8 +2550,8 @@ function overlappingTextLines(textEntries, solidShapes) {
           stepEnd: entry.stepEnd,
         }];
     for (const line of mergeTextLines(entry, segments)) {
-      if (!line.text || line.hasMath || line.stepStart > line.stepEnd) continue;
-      const w = line.estWidth * a;
+      if (!line.text || (line.hasMath && !keepMath) || line.stepStart > line.stepEnd) continue;
+      const w = a * (line.hasMath ? estimateSvgTextWidth(plainMath(line.text), line.fontSize) : line.estWidth);
       const fsY = line.fontSize * d;
       if (!(w > 0) || !(fsY > 0)) continue;
       const anchor = line.textAnchor || 'start';
@@ -2566,6 +2574,11 @@ function overlappingTextLines(textEntries, solidShapes) {
       });
     }
   }
+  return boxes;
+}
+
+function overlappingTextLines(textEntries, solidShapes) {
+  const boxes = textLineBoxes(textEntries);
   const hits = [];
   for (let i = 0; i < boxes.length; i++) {
     const ba = boxes[i];
@@ -2614,6 +2627,234 @@ function shapeBox(sh) {
   const m = sh.matrix || IDENTITY_MATRIX;
   const pts = [[0, 1], [2, 1], [0, 3], [2, 3]].map(([i, j]) => applyMatrix(m, local[i], local[j]));
   return { left: Math.min(...pts.map((p) => p.x)), right: Math.max(...pts.map((p) => p.x)), top: Math.min(...pts.map((p) => p.y)), bottom: Math.max(...pts.map((p) => p.y)) };
+}
+
+const MOVING_ATTRS = new Set(['x', 'y', 'width', 'height', 'transform']);
+const isMoving = (motion) => !!motion && (motion.moving || isMoving(motion.parent));
+
+function parseDashed(attrs) {
+  let raw = null;
+  for (const a of attrs) {
+    if (a.lower === 'stroke-dasharray' && raw == null) raw = a.value;
+    else if (a.lower === 'style') raw = /(?:^|;)\s*stroke-dasharray\s*:\s*([^;]+)/i.exec(String(a.value || ''))?.[1] ?? raw;
+  }
+  return raw == null ? null : /[1-9]/.test(raw);
+}
+
+const MAX_CHECKED_BOXES = 200;
+const BOX_OVERLAP_MIN = 4;
+const BOX_OVERLAP_MIN_ALPHA = 0.8;
+const TAG_MAX_SIDE = 30;
+const TAG_MAX_AREA_RATIO = 0.25;
+const DECK_MIN_COVER = 0.5;
+const OVERLAP_ON_PURPOSE_RE = /重叠|重合|交叠|相交|交集|叠加|堆叠|\boverlap|\bintersect/i;
+const SCALE_FREE_RE = /示意|(?:不|未|没|非)(?:有)?(?:完全)?(?:按|成)?比例|对数(?:刻度|坐标|轴|尺)|\blog\s*(?:刻度|坐标|轴|scale)|截断|断轴|not to scale/i;
+
+const spanX = (b) => b.right - b.left;
+const spanY = (b) => b.bottom - b.top;
+const centerX = (b) => (b.left + b.right) / 2;
+const centerY = (b) => (b.top + b.bottom) / 2;
+const overlapX = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left);
+const overlapY = (a, b) => Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+const holdsCenter = (b, t) => centerX(t) >= b.left && centerX(t) <= b.right && centerY(t) >= b.top && centerY(t) <= b.bottom;
+const isOnPage = (it, page) => it.stepStart <= page && it.stepEnd >= page;
+const quoteLabel = (t) => `「${t.trim().slice(0, 16)}」`;
+
+function labelsByBox(boxes, lines) {
+  const owned = new Map(boxes.map((b) => [b, []]));
+  for (const line of lines) {
+    let best = null;
+    for (const b of boxes) {
+      if (b.order < line.order && holdsCenter(b, line) && (!best || spanX(b) * spanY(b) < spanX(best) * spanY(best))) best = b;
+    }
+    if (best) owned.get(best).push(line);
+  }
+  return owned;
+}
+
+function boxesCollide(a, b, owned) {
+  const ox = overlapX(a, b);
+  const oy = overlapY(a, b);
+  if (ox <= BOX_OVERLAP_MIN || oy <= BOX_OVERLAP_MIN) return false;
+  if ([a, b].some((s) => ox >= spanX(s) - BOX_OVERLAP_MIN && oy >= spanY(s) - BOX_OVERLAP_MIN)) return false;
+  const [under, over] = a.order < b.order ? [a, b] : [b, a];
+  if (owned.get(under).some((t) => overlapX(t, over) > BOX_OVERLAP_MIN && overlapY(t, over) > BOX_OVERLAP_MIN)) return true;
+  const areaA = spanX(a) * spanY(a);
+  const areaB = spanX(b) * spanY(b);
+  const [small, smallArea, bigArea] = areaA < areaB ? [a, areaA, areaB] : [b, areaB, areaA];
+  if (Math.min(spanX(small), spanY(small)) <= TAG_MAX_SIDE && smallArea <= bigArea * TAG_MAX_AREA_RATIO) return false;
+  if (smallArea >= bigArea * 0.7 && (ox * oy) / smallArea >= DECK_MIN_COVER) return false;
+  const crosses = (p, q) => p.top < q.top - 1 && p.bottom > q.bottom + 1 && q.left < p.left - 1 && q.right > p.right + 1;
+  return !crosses(a, b) && !crosses(b, a);
+}
+
+const NUMBER_RE = /[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?/g;
+const UNIT_RE = /^\s*(%|％|tokens?\b|bits?\b|bytes?\b|(?:[KMGT]i?)?B(?:\/s)?\b|ms\b|[μµun]s\b|s\b|min\b|h\b|[KkMGT]\b|x\b|×|分钟|小时|毫秒|微秒|秒|字节|万亿|[天位次个条字元倍万亿千页块份人])/;
+const FIELD_WIDTH_UNIT_RE = /^(?:位|bits?|字节|bytes?)$/;
+
+function readLabelNumber(text) {
+  const t = plainMath(text).trim();
+  const found = [...t.matchAll(NUMBER_RE)];
+  if (found.length !== 1 || /[<>≤≥^/×*÷⁰¹²³⁴⁵⁶⁷⁸⁹:：]\s*[+\-−]?\d|\d\s*[+*÷/^:：⁰¹²³⁴⁵⁶⁷⁸⁹]/.test(t)) return null;
+  const [raw] = found[0];
+  const before = t.slice(0, found[0].index);
+  const after = t.slice(found[0].index + raw.length);
+  if (/[A-Za-z\u0370-\u03ff_.#]$|第\s*$/.test(before) || (/^[+\-−]/.test(raw) && /[A-Za-z\u0370-\u03ff0-9)）]\s*$/.test(before))) return null;
+  const unit = UNIT_RE.exec(after)?.[1] ?? '';
+  if (!unit && /^(?:[A-Za-z_]|\s*(?:年|月|日|号|步|层|级|章|轮|点|时|期|维))/.test(after)) return null;
+  const value = Math.abs(Number(raw.replace(/,/g, '').replace('−', '-')));
+  return value > 0 ? { value, unit: unit.replace('％', '%'), signed: /^[+\-−]/.test(raw), name: before.trim() } : null;
+}
+
+const looksLikeIndexes = (nums) => {
+  if (nums.some((n) => n.unit || n.signed || !Number.isInteger(n.value))) return false;
+  const sorted = nums.map((n) => n.value).sort((a, b) => a - b);
+  return sorted.every((v, i) => !i || v - sorted[i - 1] === 1) || (!!nums[0].name && nums.every((n) => n.name === nums[0].name));
+};
+
+const alongX = (b) => ({ ...b, from: b.left, to: b.right, near: b.top, far: b.bottom, len: spanX(b), thick: spanY(b) });
+const alongY = (b) => ({ ...b, from: -b.bottom, to: -b.top, near: b.left, far: b.right, len: spanY(b), thick: spanX(b) });
+const close = (a, b) => Math.abs(a - b) <= 1.5;
+const BAR_JOIN_GAP = 4;
+const BAR_LABEL_GAP = 24;
+const BAR_SIDE_LABEL_GAP = 60;
+
+function joinedBars(bars) {
+  const runs = [];
+  for (const bar of [...bars].sort((a, b) => a.near - b.near || a.from - b.from)) {
+    const run = runs.find((r) => {
+      const last = r[r.length - 1];
+      return close(last.near, bar.near) && close(last.far, bar.far) && bar.from - last.to >= -1.5 && bar.from - last.to <= BAR_JOIN_GAP;
+    });
+    if (run) run.push(bar); else runs.push([bar]);
+  }
+  return runs.filter((r) => r.length > 1);
+}
+
+function baselineBars(bars) {
+  const groups = [];
+  const used = new Set();
+  for (const first of bars) {
+    if (used.has(first)) continue;
+    const same = bars.filter((b) => close(b.thick, first.thick));
+    const group = same.filter((b) => close(b.from, first.from) || close(b.to, first.from)).sort((a, b) => a.near - b.near);
+    if (group.length < 2 || group.some((b, i) => i && b.near < group[i - 1].far - 1.5)) continue;
+    group.forEach((b) => used.add(b));
+    groups.push(group.map((b) => (close(b.from, first.from) ? b : { ...b, from: -b.to, to: -b.from, flipped: true })));
+  }
+  return groups;
+}
+
+function barLabel(bar, lines, joined) {
+  const at = (t) => {
+    const p = alongX(t);
+    const q = alongY(t);
+    const along = bar.vertical ? q : p;
+    const flip = bar.flipped ? [-along.to, -along.from] : [along.from, along.to];
+    return { from: flip[0], to: flip[1], mid: (flip[0] + flip[1]) / 2, near: along.near, far: along.far, cross: (along.near + along.far) / 2 };
+  };
+  const sameBand = (p) => p.cross >= bar.near - 6 && p.cross <= bar.far + 6;
+  const beside = (p, gap) => p.mid >= bar.from - 12 && p.mid <= bar.to + 12
+    && ((p.far <= bar.near + 3 && bar.near - p.far <= gap) || (p.near >= bar.far - 3 && p.near - bar.far <= gap));
+  const inside = (p) => p.mid >= bar.from && p.mid <= bar.to && p.cross >= bar.near && p.cross <= bar.far;
+  const atEnd = (p) => sameBand(p) && p.from >= bar.to - 6 && p.from - bar.to <= (bar.vertical ? BAR_LABEL_GAP : BAR_SIDE_LABEL_GAP);
+  const atStart = (p) => sameBand(p) && p.to <= bar.from + 6 && bar.from - p.to <= (bar.vertical ? BAR_LABEL_GAP : BAR_SIDE_LABEL_GAP);
+  const gap = bar.vertical ? BAR_SIDE_LABEL_GAP : 12;
+  const tiers = joined ? [inside, (p) => beside(p, gap)] : [inside, atEnd, (p) => beside(p, gap), atStart];
+  for (const tier of tiers) {
+    const hits = lines.filter((t) => tier(at(t)));
+    if (hits.length > 1) return null;
+    if (hits.length) return { t: hits[0], num: hits[0].num, inside: tier === inside };
+  }
+  return null;
+}
+
+function wrongBars(group, lines, joined) {
+  const read = group.map((bar) => ({ bar, label: barLabel(bar, lines, joined) }));
+  if (read.some((r) => !r.label) || new Set(read.map((r) => r.label.t)).size < read.length) return null;
+  const nums = read.map((r) => r.label.num);
+  if (nums.some((n) => n.unit !== nums[0].unit) || looksLikeIndexes(nums)) return null;
+  if (joined && FIELD_WIDTH_UNIT_RE.test(nums[0].unit)) return null;
+  const sizedToText = (r, pad) => r.label.inside && r.bar.len <= (r.bar.vertical ? spanY(r.label.t) : spanX(r.label.t)) + pad;
+  if (!joined && read.every((r) => sizedToText(r, r.bar.vertical ? 32 : 80))) return null;
+  const lens = group.map((b) => b.len);
+  if (Math.max(...lens) < Math.min(...lens) * 1.1) return null;
+  let agree = 0;
+  let pairs = 0;
+  read.forEach((r, i) => read.slice(i + 1).forEach((q) => {
+    const dv = r.label.num.value - q.label.num.value;
+    if (!dv) return;
+    pairs++;
+    if ((r.bar.len - q.bar.len) * dv > 0) agree++;
+  }));
+  if (agree * 3 < pairs * 2) return null;
+  const top = read.reduce((m, r) => (r.label.num.value > m.label.num.value ? r : m));
+  const wrong = [];
+  for (const r of read) {
+    const want = (r.label.num.value / top.label.num.value) * top.bar.len;
+    const ratio = r.bar.len / want;
+    if (Math.abs(r.bar.len - want) <= 8 || (ratio >= 0.75 && ratio <= 1.33)) continue;
+    if (ratio > 1 && ratio < 4 && sizedToText(r, r.bar.vertical ? 16 : 32)) continue;
+    wrong.push({ ...r, want });
+  }
+  return wrong.length ? { top, wrong } : null;
+}
+
+function mismatchedBars(shapes, lines) {
+  const out = [];
+  for (const vertical of [false, true]) {
+    const all = shapes.map((b) => ({ ...(vertical ? alongY(b) : alongX(b)), vertical, box: b }));
+    const bars = all.filter((b) => !all.some((o) => o !== b && close(o.near, b.near) && close(o.far, b.far)
+      && o.from >= b.from - 1.5 && o.to <= b.to + 1.5 && o.len < b.len - 1.5));
+    const runs = joinedBars(bars);
+    const inRun = new Set(runs.flat());
+    for (const [groups, joined] of [[runs, true], [baselineBars(bars.filter((b) => !inRun.has(b))), false]]) {
+      for (const g of groups) {
+        const bad = wrongBars(g, lines, joined);
+        if (bad) out.push(bad);
+      }
+    }
+  }
+  return out;
+}
+
+function checkFigureShapes(solidShapes, textEntries, { title, alt, pages }) {
+  const boxes = solidShapes
+    .filter((sh) => sh.type === 'rect' && !sh.unparseableTransform && !sh.dashed && !sh.inDataSay && !isMoving(sh.motion)
+      && Math.abs(sh.matrix[1]) < 0.01 && Math.abs(sh.matrix[2]) < 0.01)
+    .map((sh) => ({ ...shapeBox(sh), order: sh.order, alpha: sh.fillAlpha, stepStart: sh.stepStart, stepEnd: sh.stepEnd }));
+  const overlaps = new Map();
+  const bars = new Map();
+  if (boxes.length < 2 || boxes.length > MAX_CHECKED_BOXES) return { overlaps: [], bars: [] };
+  const allLines = textLineBoxes(textEntries, true);
+  const said = [title, ...allLines.map((t) => t.text)].join('\n');
+  const lines = allLines.filter((t) => !t.inDataSay).map((t) => ({ ...t, num: readLabelNumber(t.text) }));
+  const checkOverlap = !OVERLAP_ON_PURPOSE_RE.test(`${said}\n${alt || ''}`);
+  const checkScale = !SCALE_FREE_RE.test(said);
+  for (let page = 1; page <= pages; page++) {
+    const on = pages > 1 ? `第 ${page} 页` : '';
+    const seenBoxes = boxes.filter((b) => isOnPage(b, page));
+    const seenLines = lines.filter((t) => isOnPage(t, page));
+    if (checkOverlap) {
+      const solid = seenBoxes.filter((b) => b.alpha >= BOX_OVERLAP_MIN_ALPHA);
+      const owned = labelsByBox(solid, seenLines);
+      const named = solid.filter((b) => owned.get(b).length);
+      named.forEach((a, i) => named.slice(i + 1).forEach((b) => {
+        const key = `${a.order}-${b.order}`;
+        if (overlaps.has(key) || !boxesCollide(a, b, owned)) return;
+        overlaps.set(key, `${on}${quoteLabel(owned.get(a)[0].text)}和${quoteLabel(owned.get(b)[0].text)}两个框互相压住了（重叠 ${Math.round(overlapX(a, b))}×${Math.round(overlapY(a, b))}）；挪开其中一个，中间至少留 8，和它相连的箭头、字一起挪；本来就要画成重叠的，把其中一个改成虚线框或半透明`);
+      }));
+    }
+    if (checkScale) {
+      for (const { top, wrong } of mismatchedBars(seenBoxes, seenLines.filter((t) => t.num))) {
+        const key = wrong.map((w) => w.bar.box.order).join('-');
+        if (bars.has(key)) continue;
+        const list = wrong.slice(0, 3).map((w) => `${quoteLabel(w.label.t.text)}该长约 ${Math.max(1, Math.round(w.want))}，现在是 ${Math.round(w.bar.len)}`).join('；');
+        bars.set(key, `${on}条的长短和数字对不上：照${quoteLabel(top.label.t.text)}画的 ${Math.round(top.bar.len)} 来算，${list}；同一组的条从 0 起按数字成比例，太小的画 4–6 宽、数字标在条外面，没法按比例就在图里写明「示意，不按比例」`);
+      }
+    }
+  }
+  return { overlaps: [...overlaps.values()], bars: [...bars.values()] };
 }
 
 const boxOf = (boxes) => ({
@@ -2704,6 +2945,8 @@ export function validateSvgMarkup(svg, opts = {}) {
     minStructuralTextCount = MIN_STRUCTURAL_TEXT_COUNT,
     highDensityTextWords = HIGH_DENSITY_TEXT_WORDS,
     checkDensity = true,
+    title = '',
+    alt = '',
     _suppressUnescapedLt = false,
   } = opts;
   const prefix = where ? `${where}：` : '';
@@ -2730,6 +2973,8 @@ export function validateSvgMarkup(svg, opts = {}) {
     hasStructuralEncoding: false,
     highlightInkMismatches: 0,
     alignmentIssues: 0,
+    boxOverlaps: 0,
+    barScaleMismatches: 0,
     dataSteps: [],
     dataSays: [],
   };
@@ -2836,6 +3081,8 @@ export function validateSvgMarkup(svg, opts = {}) {
     const curTextAnchor = parentFrame ? parentFrame.textAnchor : null;
     const curStepStart = parentFrame ? parentFrame.stepStart : 1;
     const curStepEnd = parentFrame ? parentFrame.stepEnd : Infinity;
+    const curDashed = parentFrame ? parentFrame.dashed : false;
+    const motion = { moving: false, parent: parentFrame ? parentFrame.motion : null };
 
     if (tok.type === 'open' || tok.type === 'self') {
       if (FORBIDDEN_SVG_TAG_SET.has(tok.lower)) {
@@ -2864,6 +3111,7 @@ export function validateSvgMarkup(svg, opts = {}) {
       const ownStepRange = parseStepRange(attrs);
       const effectiveStepStart = ownStepRange ? Math.max(curStepStart, ownStepRange[0]) : curStepStart;
       const effectiveStepEnd = ownStepRange ? Math.min(curStepEnd, ownStepRange[1]) : curStepEnd;
+      const effectiveDashed = parseDashed(attrs) ?? curDashed;
       const isSmil = SMIL_TAG_SET.has(tok.lower);
       if (isSmil) smilCount++;
       let smilAttrName = null;
@@ -2896,6 +3144,7 @@ export function validateSvgMarkup(svg, opts = {}) {
           }
           if (a.lower === 'attributename') {
             smilAttrName = val;
+            if (parentFrame && MOVING_ATTRS.has(val.toLowerCase())) parentFrame.motion.moving = true;
             if (!ALLOWED_SMIL_ATTR_NAME_SET.has(val.toLowerCase())) {
               smilViolations.push(`<${tok.tag}> 的 attributeName="${val}" 不在安全视觉属性白名单中`);
             }
@@ -3007,6 +3256,9 @@ export function validateSvgMarkup(svg, opts = {}) {
                 solidShapes.push({
                   type: 'rect',
                   ...localGeom,
+                  dashed: effectiveDashed,
+                  motion,
+                  inDataSay: curDataSayDepth > 0,
                   fill: resolvedShapeFill,
                   fillImplicit: shapeFillImplicit,
                   fillAlpha: effectiveFillAlpha,
@@ -3058,6 +3310,8 @@ export function validateSvgMarkup(svg, opts = {}) {
           dx: curOffset.dx + ownShift.dx,
           dy: curOffset.dy + ownShift.dy,
           matrix: effectiveMatrix,
+          dashed: effectiveDashed,
+          motion,
           unparseableTransform: effectiveUnparseableTransform,
           fill: effectiveFill,
           fillRule: effectiveFillRule,
@@ -3778,6 +4032,15 @@ export function validateSvgMarkup(svg, opts = {}) {
     }
   }
 
+  if (gates.svg_root_and_viewbox && textEntries.length > 0) {
+    const found = checkFigureShapes(solidShapes, textEntries, { title, alt, pages: Array.isArray(steps) ? steps.length : 1 });
+    metrics.boxOverlaps = found.overlaps.length;
+    metrics.barScaleMismatches = found.bars.length;
+    if (found.overlaps.length) gates.svg_box_overlap = false;
+    if (found.bars.length) gates.svg_bar_scale = false;
+    for (const msg of [...found.overlaps.slice(0, 5), ...found.bars.slice(0, 3)]) errors.push(prefix + msg);
+  }
+
   return {
     ok: errors.length === 0,
     errors,
@@ -3793,6 +4056,7 @@ export function validateViewBlock(b, opts = {}) {
   const errors = [];
   const warnings = [];
   const gates = createGateMap(true, VIEW_QUALITY_GATES);
+  const svgOpts = { ...opts, title: b?.title, alt: b?.alt };
   const mergeSvg = (r) => {
     for (const k of Object.keys(r.gates)) if (r.gates[k] === false) gates[k] = false;
     errors.push(...r.errors);
@@ -3813,7 +4077,7 @@ export function validateViewBlock(b, opts = {}) {
   );
   if (b.kind === 'draw') {
     mergeSvg(validateSvgMarkup(b.svg, {
-      ...opts,
+      ...svgOpts,
       where: `${where}(draw)`,
       _suppressUnescapedLt: hasSvgMathUnescapedLt(`${where}(draw)：`),
     }));
@@ -3829,7 +4093,7 @@ export function validateViewBlock(b, opts = {}) {
         errors.push(`${where}(steps)：steps 至少需要 2 步`);
       } else if (typeof b.svg === 'string') {
         mergeSvg(validateSvgMarkup(b.svg, {
-          ...opts,
+          ...svgOpts,
           where: `${where}(steps)`,
           steps,
           _suppressUnescapedLt: hasSvgMathUnescapedLt(`${where}(steps)：`),
@@ -3837,7 +4101,7 @@ export function validateViewBlock(b, opts = {}) {
       } else {
         steps.forEach((s, i) => {
           mergeSvg(validateSvgMarkup(s?.svg, {
-            ...opts,
+            ...svgOpts,
             where: `${where}(steps 第 ${i + 1} 步)`,
             _suppressUnescapedLt: hasSvgMathUnescapedLt(`${where}(steps[${i}].svg)：`),
           }));
@@ -3912,7 +4176,7 @@ export function validateBlocks(blocks, opts = {}) {
   return { ok: errors.length === 0, errors, warnings, gates, viewCount: views.length };
 }
 
-// 校验完整的模型原始文本输出（覆盖全部 10 项视觉质量门禁）
+// 校验完整的模型原始文本输出（覆盖全部视觉质量门禁）
 export function validateAnswer(text, opts = {}) {
   const parsed = parseAnswerObjects(text);
   if (!parsed.ok) {
@@ -3961,6 +4225,7 @@ export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt 
     '- 严禁使用平铺的纯文字矩形卡片框做文字幻灯片：请移除纯文字卡片框，每个标签 <text> 缩短到 ' + MAX_LABEL_UNITS + ' 字以内（汉字逐字计、英文按词计），整图标签合计不超过 ' + MAX_LABEL_TOTAL_UNITS + ' 字。\n' +
     '- 必须补充有效的视觉结构编码：至少包含关系连线/箭头（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的层级嵌套 <rect> 包含结构。\n' +
     '- 文字容器必须严格使用语义色白名单并满足浅色/暗色双主题 WCAG 对比度（≥ 4.5:1）：带文字图形严禁使用硬编码色值（hex/rgb/rgba）、color-mix(...) 或渐变（url(#...)）；推荐底色为 var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，fill:var(--marker) 必须配 style="fill:var(--marker-ink)"，fill:var(--accent) 必须配 style="fill:var(--accent-ink)"；--r-causes/--ok/--r-contrast/--err 仅限用于描边、箭头或文字本身，不可作实心文字框底色。\n' +
+    '- ' + SHAPE_RULE + '\n' +
     '- 数学公式必须符合 KaTeX 语法：花括号严格配对，JSON 中反斜杠写两个（\\\\），公式里的 % 必须转义为 \\%；SVG <text> 数学式里的小于号 < 必须写成 &lt;（如 $0 &lt; p &lt; 1$），且不要把同一个公式拆分在多个 <tspan> 中；formula 视图的 parts[].sym 仅写纯 LaTeX。\n' +
     (snippet ? `\n【你上一次的无效输出（供参考定位问题）】\n${snippet}` : '')
   );
