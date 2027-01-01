@@ -1074,6 +1074,7 @@ const runner = `<script>
         const li = inl.querySelectorAll('li');
         if (li.length !== 3 || !li[2].classList.contains('now') || !li[1].querySelector('[data-go="~r"]')) out.push({ where: '复述页', kind: '「这一页是怎么来的」不是 开头 → 复述 → 这一页', detail: inl.textContent });
       }
+      if (!document.querySelector('#main .rt-head [data-retell-new="zz-rt"]')) out.push({ where: '复述页', kind: '已有复述的页面顶部缺少「再复述一次」按钮', detail: '' });
       checkStream('复述页');
       document.querySelector('#main .keep[data-i="1"]').click();
     },
@@ -1083,6 +1084,18 @@ const runner = `<script>
       if (k.dataset.tip !== '已收进思维模型') out.push({ where: '复述页', kind: '收进以后提示没变', detail: k.dataset.tip || '' });
       k.click();
       if (document.querySelector('#main .keep.on[data-i="1"]')) out.push({ where: '复述页', kind: '再点一下没取消', detail: '' });
+      document.querySelector('#main .rt-head [data-retell-new="zz-rt"]').click();
+    },
+    () => {
+      const head = document.querySelector('#main .rt-head');
+      if (!head || document.querySelector('#main .qa')) { out.push({ where: '再复述一次', kind: '点「再复述一次」没进入空白盲测复述页', detail: '' }); return; }
+      const backOld = head.querySelector('.rt-rounds [data-go="zz-rt"]');
+      if (!backOld) { out.push({ where: '再复述一次', kind: '新盲测页顶部缺少历史复述切换入口', detail: head.innerHTML.slice(0, 200) }); return; }
+      if (head.querySelector('[data-retell-new]')) out.push({ where: '再复述一次', kind: '空白盲测页不该显示「再复述一次」', detail: '' });
+      backOld.click();
+    },
+    () => {
+      if (!document.querySelector('#main .qa[data-qa="zz-r1"]')) { out.push({ where: '再复述一次', kind: '点历史复述轮次没切回原复述记录', detail: '' }); return; }
       document.querySelector('#main [data-goqa="zz-check"]').click();
     },
     () => {

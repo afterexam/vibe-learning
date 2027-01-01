@@ -306,6 +306,10 @@ tspan.cm.on { fill: var(--accent); }
 .rt-title { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font: 700 22px/1.35 var(--f-display); overflow-wrap: anywhere; }
 .rt-title svg { flex: none; width: 20px; height: 20px; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .thread-head.rt-head[data-tag] .rt-title svg { stroke: var(--te); }
+.rt-rounds { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0 0; }
+.rt-round { display: inline-flex; align-items: center; padding: 3px 10px; border: 1px solid var(--rule-ui); border-radius: 999px; background: var(--sheet); color: var(--ink-2); font: inherit; font-size: 12.5px; line-height: 1.45; cursor: pointer; transition: color .12s, border-color .12s, background-color .12s; }
+button.rt-round:hover { color: var(--accent); border-color: var(--border-interactive-hover); }
+.rt-round.on { color: var(--accent); border-color: var(--border-interactive-active); background: var(--accent-soft); font-weight: 600; cursor: default; }
 .rt-list h1 { font: 700 26px/1.3 var(--f-display); margin: 0 0 18px; }
 .rt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
 .rt-card { display: flex; flex-direction: column; gap: 6px; min-height: 112px; padding: 13px 15px; border: 1px solid var(--rule); border-radius: 12px; background: var(--sheet); text-align: left; font: inherit; color: inherit; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
@@ -571,8 +575,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .st.layer .st-pic { grid-area: 2 / 1; }
 .st.layer .st-bar { grid-area: 3 / 1; }
 /* 声明式动效基础规则（@keyframes st-pulse、[data-anim]、[data-motion]、.st-draw、.st-off）由 vendor/vl-svg.css 提供 */
+.vl-svg-stage-canvas .st-dim:not(.st-off):not([opacity]),
 .st-pic .st-dim:not(.st-off):not([opacity]) { opacity: .72; }
-.st-pic .st-focus { filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 45%, transparent)); }
+.st-pic .st-focus,
+.vl-svg-stage-canvas .st-focus { filter: drop-shadow(0 0 6px color-mix(in srgb, var(--accent) 45%, transparent)); }
 .st-frame.st-replay-reset {
   opacity: 0 !important;
   transition: none !important;
@@ -598,7 +604,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .st.says .st-frame { display: none; }
 .st.says .st-pic { grid-area: 1 / 1; }
 .st.says .st-bar { grid-area: 2 / 1; }
-.st-pic [data-say] { transition: opacity var(--st-dur, .35s) ease var(--st-delay, 0s), visibility 0s linear 0s; }
+.st-pic [data-say],
+.vl-svg-stage-canvas [data-say] { transition: opacity var(--st-dur, .35s) ease var(--st-delay, 0s), visibility 0s linear 0s; }
+.vl-svg-stage-canvas .st-said:not(.st-off):not([opacity]),
 .st-pic .st-said:not(.st-off):not([opacity]) { opacity: .75; }
 /* 顶栏：预习、学、复习，和视频 */
 .parts-nav { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 9px; background: var(--paper); }
@@ -2473,17 +2481,18 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   async function ask(question, opt) {
     opt = opt || {};
     const t = opt.t != null ? opt.t : S.page;
+    const isReveal = opt.reveal === true;
     question = String(question || '').trim();
     // 拆过的话题，开头那一页是虚的根：在这里问，就多长一个叶子，去那一页问
     if (!t && !opt.card && isSplit() && question && !S.imgs.length) {
       try {
         const r = await fetch('api/leaf', { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ q: question }) });
         const j = r.ok ? await r.json() : null;
-        if (j && j.topic && j.leaf) { TOPIC = j.topic; $('ask-input').value = ''; autosize(); renderToc(); navigate(j.leaf.t); return; }
+        if (j && j.topic && j.leaf) { TOPIC = j.topic; $('ask-input').value = ''; delete S.inputs['']; autosize(); renderToc(); navigate(j.leaf.t); return; }
       } catch { /* 开不了新叶子就照旧问在开头那一页 */ }
     }
-    // 底部提问框附的图跟着这一问走（备注卡片里不带图）
-    const imgs = opt.card ? [] : arr(opt.imgs || S.imgs).slice();
+    // 底部提问框附的图跟着这一问走（备注卡片与「直接对答案」快捷动作不带图）
+    const imgs = opt.card || isReveal ? [] : arr(opt.imgs || S.imgs).slice();
     if (imgs.some((x) => !x.name)) { toast('附件还在上传，等一下再问。'); return; }
     if (!question && imgs.length) question = imgs.some((x) => x.file) ? '看看这' + (imgs.length > 1 ? '几个' : '个') + '附件' : '看看这' + (imgs.length > 1 ? '几' : '') + '张图';
     if (!question || !ready(t)) return;
@@ -2492,7 +2501,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     for (const x of imgs) if (x.file) fnames[x.name] = x.fname;
     const fn = Object.keys(fnames).length ? fnames : undefined;
     const draft = S.draft && S.draft.t === t ? S.draft : null;
-    const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, probe: retellOf(t) ? canProbe(t, opt.reveal) : undefined, images: images.length ? images : undefined, fnames: fn, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now(), scan: createScan(), tailRepair: createTailRepair(), renderedDone: 0, lastTailHTML: '', lastDropped: 0, svgPreview: null, textTail: null, scrollFrame: 0 };
+    const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, probe: retellOf(t) ? canProbe(t, isReveal) : undefined, images: images.length ? images : undefined, fnames: fn, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now(), scan: createScan(), tailRepair: createTailRepair(), renderedDone: 0, lastTailHTML: '', lastDropped: 0, svgPreview: null, textTail: null, scrollFrame: 0 };
     S.pends.set(t || '', p);
     const dropP = () => {
       clearPendingPreview(p);
@@ -2502,7 +2511,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (p.frame) { cancelAnimationFrame(p.frame); p.frame = 0; }
       if (S.pends.get(t || '') === p) S.pends.delete(t || '');
     };
-    if (p.card) { delete S.inputs[t]; S.active = t; } else if (!opt.bg) { $('ask-input').value = ''; autosize(); S.imgs = []; renderImgs(); }
+    if (p.card) { delete S.inputs[t]; S.active = t; } else if (!opt.bg && !isReveal) { $('ask-input').value = ''; delete S.inputs[t]; autosize(); S.imgs = []; renderImgs(); }
     if (!mountPending(p, !p.card && !p.near && !opt.bg)) renderStream(!p.card && !p.near && !opt.bg);
     // 课程里在某一块旁边问的：回答接在那一块后面，滚过去看它
     if (p.near) { const el = pendEl(p); if (el) el.closest('.qa').scrollIntoView({ block: 'start' }); }
@@ -2580,14 +2589,17 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (blocks.length && code !== 'cancelled') await settle(p, blocks, true);
       else {
         dropP();
-        if (p.card) S.inputs[t] = question;
-        else if (!$('ask-input').value) { $('ask-input').value = question; autosize(); }
-        if (!p.card && imgs.length && !S.imgs.length) { S.imgs = imgs; renderImgs(); }
+        if (!isReveal) {
+          if (p.card) S.inputs[t] = question;
+          else if (S.page === t) { if (!$('ask-input').value) { $('ask-input').value = question; autosize(); } }
+          else if (!S.inputs[t]) S.inputs[t] = question;
+          if (!p.card && imgs.length && !S.imgs.length) { S.imgs = imgs; renderImgs(); }
+        }
         renderStream();
       }
       if (code !== 'cancelled') {
-        const errMsg = (e && e.userMsg) || ERR[code] || ERR.upstream_error;
-        toast(errMsg, e && e.userMsg ? 9000 : undefined);
+        const errMsg = isReveal ? '对答案失败，点一下再试' : ((e && e.userMsg) || ERR[code] || ERR.upstream_error);
+        toast(errMsg, !isReveal && e && e.userMsg ? 9000 : undefined);
         if (window.VLA11y) window.VLA11y.announce(errMsg, { politeness: 'assertive', key: 'ask:' + p.qid, force: true });
       } else if (window.VLA11y) {
         window.VLA11y.announce('已停止回答', { key: 'ask:' + p.qid, force: true });
@@ -3303,8 +3315,21 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const r = retellOf(t);
     if (r) {
       const src = qaById(r.qa);
+      const hasQAs = pageQAs(t).length > 0;
+      const firstAt = (x) => { const qs = pageQAs(x); return qs.length ? String(qs[0].at || '') : ''; };
+      const rounds = retellsOf(r.qa).slice().sort((a, b) => firstAt(a).localeCompare(firstAt(b)));
+      let roundsHTML = '';
+      if (hasQAs ? rounds.length > 1 : rounds.length >= 1) {
+        const items = rounds.map((rt, i) => (rt === t
+          ? '<span class="rt-round on" aria-current="page">第 ' + (i + 1) + ' 次复述</span>'
+          : '<button type="button" class="rt-round" data-go="' + esc(rt) + '">第 ' + (i + 1) + ' 次</button>'));
+        if (!hasQAs) items.push('<span class="rt-round on" aria-current="page">第 ' + (rounds.length + 1) + ' 次复述</span>');
+        roundsHTML = '<div class="rt-rounds" role="navigation" aria-label="历次复述">' + items.join('') + '</div>';
+      }
       return '<section class="thread-head rt-head"' + tagAttr(t) + '><h1 class="rt-title">' + ICON_RETELL + '<span>复述「' + mathText(str(r.name) ? short(r.name, 40) : src ? short(src.q, 60) : '') + '」</span></h1><p class="hint">' +
-        (src ? '<button type="button" class="linkish" data-goqa="' + esc(src.id) + '">看原回答</button>' : '原来的回答找不到了') + (headOf(t) ? ' · ' + cpickHTML(t, 'cpick') : '') + '</p></section>';
+        (src ? '<button type="button" class="linkish" data-goqa="' + esc(src.id) + '">看原回答</button>' : '原来的回答找不到了') +
+        (src && hasQAs ? ' · <button type="button" class="linkish" data-retell-new="' + esc(t) + '">再复述一次</button>' : '') +
+        (headOf(t) ? ' · ' + cpickHTML(t, 'cpick') : '') + '</p>' + roundsHTML + '</section>';
     }
     const an = anchorOf(t);
     if (!an) return '<h1 class="sr-only">找不到这一页</h1><p class="hint">找不到这一页。<button type="button" class="linkish" data-go="">回到开头</button></p>';
@@ -3815,6 +3840,14 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       if (prevEl) {
         prevEl.querySelectorAll(':scope > .inv[data-invite], :scope > .inv[data-reveal]').forEach((b) => b.remove());
         prevEl.dataset.qaSig = qaDomSig(prevLast, notesOn(prevLast.id));
+      }
+    }
+    if (S.page) {
+      const hh = headHTML(S.page);
+      const hd = main.querySelector(':scope > .thread-head');
+      if (hd && hd.dataset.sig !== hh) {
+        const nextHd = buildEl(hh);
+        if (nextHd) { nextHd.dataset.sig = hh; hd.replaceWith(nextHd); }
       }
     }
     reconcileToc(S.page);
@@ -4450,8 +4483,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const list = pageQAs(t); // 和页面上的先后一样
     const from = list.indexOf(qa);
     const mine = list.slice(from < 0 ? 0 : from);
-    // 撤到这一页的第一个问答（带 anchor 或 retell 的那个），这一页就整个没了
+    // 撤到这一页的第一个问答（带 anchor 或 retell 的那个），普通备注页整个没了；复述页原地退回草稿态并放回原文
     const whole = mine.some((q) => q.anchor || q.retell);
+    const retellMeta = whole ? retellOf(t) : null;
+    const keepRetellDraft = !!(whole && retellMeta);
+    const retellAbout = retellMeta && (retellMeta.p != null || retellMeta.name != null)
+      ? Object.assign({}, retellMeta.p != null ? { p: retellMeta.p } : null, retellMeta.name != null ? { name: retellMeta.name } : null)
+      : undefined;
     const ts = [];
     // 一页连同它下面的叶子分支、复述，一路往下
     const rtOf = (qid) => retellPages().filter((x) => { const rr = retellOf(x); return rr && rr.qa === qid; });
@@ -4475,24 +4513,35 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     // 深的先删，每页带 anchor 的第一个最后删；这一页的从后往前删：中途删不下去，剩下的还连得上
     const gone = deep.sort((a, b) => (a.anchor || a.retell ? 1 : 0) - (b.anchor || b.retell ? 1 : 0) || ts.indexOf(pageOf(b)) - ts.indexOf(pageOf(a)))
       .concat(here.slice().reverse(), whole ? S.qas.filter((q) => pageOf(q) === t).sort((a, b) => (a.anchor || a.retell ? 1 : 0) - (b.anchor || b.retell ? 1 : 0)) : []);
-    if (whole && (ts.includes(S.page))) navigate(parentOf(t));
+    if (keepRetellDraft) {
+      if (S.page !== t && ts.includes(S.page)) navigate(t);
+    } else if (whole && ts.includes(S.page)) navigate(parentOf(t));
     else if (ts.includes(S.page)) navigate(t);
     S.qas = S.qas.filter((q) => !gone.includes(q));
     invalidateQAIndex();
     if (S.draft && ts.includes(S.draft.t)) S.draft = null;
     if (ts.includes(S.active)) S.active = null;
     for (const x of ts) delete S.inputs[x];
-    if (!whole) {
+    if (keepRetellDraft) {
+      S.draft = { t, retell: Object.assign({}, retellMeta) };
+      if (S.page === t) remember({ rt: retellMeta.qa, about: retellAbout });
+    }
+    if (!whole || keepRetellDraft) {
       if (S.page === t) { $('ask-input').value = qa.q; autosize(); }
       else S.inputs[t] = qa.q;
     }
     renderStream();
+    if (keepRetellDraft && S.page === t) {
+      autosize();
+      if (!$('ask-input').disabled) $('ask-input').focus({ preventScroll: true });
+    }
     if (!S.db) return;
     for (let i = 0; i < gone.length; i++) {
       try { await S.db.doc('qa/' + gone[i].id).delete(); } catch {
         const have = new Set(S.qas.map((q) => q.id));
         S.qas = S.qas.concat(gone.slice(i).filter((q) => !have.has(q.id))).sort((a, b) => String(a.at).localeCompare(String(b.at)));
         invalidateQAIndex();
+        if (keepRetellDraft && pageQAs(t).length && S.draft && S.draft.t === t) S.draft = null;
         toast('没能撤完，稍后再试。');
         renderStream();
         return;
@@ -4593,9 +4642,21 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     show({});
   }
   function enter(t, retell, about) {
+    const from = S.page;
+    const to = t || '';
+    if (to !== from) {
+      const inp = $('ask-input');
+      if (inp) {
+        if (from !== RT) {
+          if (inp.value) S.inputs[from] = inp.value;
+          else delete S.inputs[from];
+        }
+        inp.value = to === RT ? '' : (S.inputs[to] || '');
+      }
+      saveAt(t);
+    }
     if (leafOf(t)) setTimeout(() => askLeaf(t), 0);
-    if ((t || '') !== S.page) saveAt(t);
-    S.page = t || '';
+    S.page = to;
     if (S.draft && S.draft.t !== S.page && !pendOf(S.draft.t)) S.draft = null;
     if (retell && !pageQAs(S.page).length) S.draft = { t: S.page, retell: Object.assign({ qa: retell }, about) };
     S.active = null;
@@ -4630,6 +4691,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function show(opt) {
     if (opt.note) S.active = opt.note;
     renderStream();
+    if (!$('ask-form').hidden) autosize();
     // 从备注页点顶栏的「预习」「学」「复习」：回到开头那一页，再滚到那一段
     const part = opt.part ? $('part-' + opt.part) : null;
     if (part) { part.scrollIntoView({ block: 'start' }); markPart(); scheduleLayout(); return; }
@@ -5173,6 +5235,17 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (!v) return;
     hideBar();
     navigate(newId(), { retell: v.qa, about: { p: v.p, name: v.name } });
+    if (!$('ask-input').disabled) $('ask-input').focus({ preventScroll: true });
+  }
+  // 再复述一次：在已有复述页上新开一页空白盲测，看不到上次改错内容，保留原复述对象
+  function newRetellFrom(t) {
+    const r = retellOf(t);
+    if (!r || !qaById(r.qa)) return;
+    hideBar();
+    const about = r.p != null || r.name != null
+      ? Object.assign({}, r.p != null ? { p: r.p } : null, r.name != null ? { name: r.name } : null)
+      : undefined;
+    navigate(newId(), { retell: r.qa, about });
     if (!$('ask-input').disabled) $('ask-input').focus({ preventScroll: true });
   }
   // 收进思维模型：在这张图上记下收进来的时间，首页那一栏就有它了；再点一下取消
@@ -6054,6 +6127,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (ub) { undoQA(ub.dataset.undo); return; }
     const rtb = x.closest('[data-retell]');
     if (rtb) { openRetell(rtb.dataset.retell); return; }
+    const rtn = x.closest('[data-retell-new]');
+    if (rtn) { newRetellFrom(rtn.dataset.retellNew); return; }
     const rv = x.closest('[data-reveal]');
     if (rv) { const q = qaById(rv.dataset.reveal); if (q) ask(REVEAL, { t: pageOf(q), reveal: true }); return; }
     const iv = x.closest('[data-invite]');
@@ -6217,7 +6292,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       const r = await fetch('api/cancel?id=' + encodeURIComponent(L.id), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
       if (!r.ok) throw new Error('cancel');
     } catch { toast('没停下来，再点一次试试。'); return; }
-    if (S.page === page && !$('ask-input').value) { $('ask-input').value = L.q; autosize(); }
+    if (S.page === page && !$('ask-input').value && !(retellOf(page) && L.q === REVEAL)) { $('ask-input').value = L.q; autosize(); }
     if (S.db && S.db.resync) S.db.resync();
   }
   $('btn-map').addEventListener('click', openMap);
@@ -6797,6 +6872,15 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       S.homeQ = q;
       S.probeSel = {};
       renderStream();
+      // 页面里的 TOPIC 是渲染那一刻的；快速模型几秒就出完题，常常早于页面连上服务、记下第一个版本号，
+      // 那样轮询永远看不出变化、题也就永远不出现。所以还在出题时，自己隔两秒直接重拉一次话题。
+      if (TOPIC.probing) (async () => {
+        for (let n = 0; n < 15 && S.homeQ && TOPIC.probing; n++) {
+          await topicChanged();
+          if (!S.homeQ || !TOPIC.probing) return;
+          await sleep(2000);
+        }
+      })();
       // 出题太慢（半分钟还没出来）就不等了，直接答
       setTimeout(() => { if (S.homeQ && TOPIC.probing) probeFinish(true); }, 30000);
       return;

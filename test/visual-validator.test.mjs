@@ -683,7 +683,7 @@ test('Highlight token pairing: rejects omitted fill or --ink/--ink-2/--ink-3 ove
 });
 
 test('Gate 9 & 10 (svg_highlight_contrast & view_schema): all 5 failure paths flip gates, surface in buildRepairPrompt, and record fail in summarizeTelemetry', () => {
-  assert.equal(QUALITY_GATES.length, 12);
+  assert.equal(QUALITY_GATES.length, 14);
   assert.ok(QUALITY_GATES.includes('svg_highlight_contrast'));
   assert.ok(QUALITY_GATES.includes('svg_text_alignment'));
   assert.ok(QUALITY_GATES.includes('view_schema'));

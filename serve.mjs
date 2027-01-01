@@ -19,7 +19,7 @@ import { pipeline } from 'node:stream';
 import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HERE, SLUG, embed, renderTopicAsync, codeRevAsync, listTopicSlugsAsync, statTopicLightFingerprint, sameLightFingerprint, statTopicFingerprint, sameFingerprint, loadTopicAsync } from './render.mjs';
-import { SVG_POLICY, createGateMap, fixEscapes, hasNonFenceResidual, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, appendMathErrorTelemetry, summarizeTelemetry, isAskBack } from './visual-validator.mjs';
+import { SVG_POLICY, createGateMap, fixEscapes, hasNonFenceResidual, validateAnswer, validateBlocks, appendTelemetry, appendSvgStripTelemetry, appendMathErrorTelemetry, summarizeTelemetry, telemetryFilePath, isAskBack } from './visual-validator.mjs';
 import { HOST, UPLOAD_NAME, createAccess, randomToken, validAppToken, COMPRESS_MIN_BYTES, pickEncoding, compressBufferAsync, variantEtag, sendCompressed } from './access.mjs';
 import { appRule, createPermissions, grantTools, isPathInsideDir, topicFile } from './permissions.mjs';
 import { repairAnswer } from './answer-repair.mjs';
@@ -500,10 +500,11 @@ async function handle(req, res) {
   return json(res, 404, { error: 'not_found' });
 }
 
-// 首页：按项目缓存摘要、思维模型和文件指纹；常规校验只做目录级轻量指纹（topic.json + data/qa 目录），
-// 仅在缺失、标脏、轻量指纹变化或低频全量巡检到期时才逐文件扫描 data/qa；fs.watch 可用时启用短 TTL 突发合并，
-// 写操作与 fs.watch 事件立即失效，fs.watch 不可用时回落到无延迟的轻量目录校验。
-const HOME_CACHE = new Map(); // slug -> { slug, topic, models, fp, fullAuditedAt }
+// 首页：按项目缓存摘要、思维模型、轻量元数据索引（topicMeta + qaMeta）和文件指纹；
+// fs.watch 在根目录生效时启用短 TTL 突发合并，写操作与 fs.watch 事件立即失效；
+// 非递归平台（Linux）按最近活跃度优先为最多 24 个热主题挂载监听器（总句柄上限 48），
+// TTL 到期后跳过已完整监听主题的轻量 stat，仅校验未监听冷主题或周期巡检到期主题。
+const HOME_CACHE = new Map(); // slug -> { slug, topic, models, fp, topicMeta, qaMeta, fullAuditedAt }
 const HOME_DIRTY = new Set();
 const HOME_TTL_MS = (() => {
   const raw = process.env.VIBE_LEARNING_HOME_TTL_MS;
@@ -520,16 +521,32 @@ const HOME_AUDIT_MS = (() => {
 const HOME_WATCH_OFF = /^(?:off|0|false)$/i.test(String(process.env.VIBE_LEARNING_HOME_WATCH || '').trim());
 const HOME_WATCH_RECURSIVE = process.platform === 'darwin' || process.platform === 'win32';
 const HOME_MAX_WATCHERS = 48; // Linux 默认 inotify.max_user_instances=128，保守限制句柄数避免 EMFILE
+const HOME_MAX_HOT_TOPICS = Math.floor(HOME_MAX_WATCHERS / 2);
 const HOME_WATCHERS = new Map(); // key ("slug" 或 "slug/qa") -> FSWatcher（仅非递归模式使用）
 let homeMutationGen = 0;
 let homeInflight = null;
 let homeSnap = null;
 let homeSnapExpiresAt = 0;
 let homeWatcher = null;
-let homeWatchActive = false;
 let homeWatchBroken = false;
 let homeAuditAll = false;
 
+function canUseHomeTtl() {
+  return !HOME_WATCH_OFF && !homeWatchBroken && Boolean(homeWatcher) && HOME_TTL_MS > 0;
+}
+function homeTtlWindowMs() {
+  return HOME_AUDIT_MS > 0 ? Math.min(HOME_TTL_MS, HOME_AUDIT_MS) : HOME_TTL_MS;
+}
+function isTopicFullyWatched(slug, cached) {
+  if (HOME_WATCH_OFF || homeWatchBroken || !homeWatcher) return false;
+  if (HOME_WATCH_RECURSIVE) return true;
+  return Boolean(
+    cached?.fp
+    && cached.fp.qaDirMtimeMs !== null
+    && HOME_WATCHERS.has(slug)
+    && HOME_WATCHERS.has(slug + '/qa')
+  );
+}
 function invalidateHomeSnapCache() {
   homeSnapExpiresAt = 0;
   homeMutationGen++;
@@ -549,7 +566,6 @@ function unwatchTopic(slug) {
   }
 }
 function stopHomeWatch() {
-  homeWatchActive = false;
   homeSnapExpiresAt = 0;
   closeWatcher(homeWatcher);
   homeWatcher = null;
@@ -584,7 +600,6 @@ function attachTopicWatcher(key, dir, onEvent) {
     w.on('error', () => {
       if (HOME_WATCHERS.get(key) === w) HOME_WATCHERS.delete(key);
       closeWatcher(w);
-      homeWatchActive = false;
       homeSnapExpiresAt = 0;
     });
     w.on('close', () => {
@@ -599,33 +614,41 @@ function attachTopicWatcher(key, dir, onEvent) {
 function syncHomeTopicWatchers(slugs) {
   if (HOME_WATCH_RECURSIVE || HOME_WATCH_OFF || homeWatchBroken || !homeWatcher) return;
   const present = new Set(slugs);
+  const candidates = [];
+  for (const [slug, cached] of HOME_CACHE.entries()) {
+    if (present.has(slug)) candidates.push([slug, cached]);
+  }
+  candidates.sort((a, b) => String(b[1].topic?.at || '').localeCompare(String(a[1].topic?.at || '')) || a[0].localeCompare(b[0]));
+  const desired = new Map();
+  let slots = 0;
+  for (const [slug, cached] of candidates) {
+    if (desired.size >= HOME_MAX_HOT_TOPICS) break;
+    const needsQa = Boolean(cached.fp && cached.fp.qaDirMtimeMs !== null);
+    const needSlots = needsQa ? 2 : 1;
+    if (slots + needSlots > HOME_MAX_WATCHERS) break;
+    desired.set(slug, { cached, needsQa });
+    slots += needSlots;
+  }
   for (const [key, w] of [...HOME_WATCHERS.entries()]) {
-    const slug = key.endsWith('/qa') ? key.slice(0, -3) : key;
-    if (!present.has(slug) || !HOME_CACHE.has(slug)) {
+    const isQa = key.endsWith('/qa');
+    const slug = isQa ? key.slice(0, -3) : key;
+    const target = desired.get(slug);
+    if (!target || (isQa && !target.needsQa)) {
       HOME_WATCHERS.delete(key);
       closeWatcher(w);
     }
   }
-  let allCovered = true;
-  for (const [slug, cached] of HOME_CACHE.entries()) {
-    const okTopic = attachTopicWatcher(slug, path.join(ROOT, slug), (_ev, fn) => {
+  for (const [slug, { needsQa }] of desired.entries()) {
+    attachTopicWatcher(slug, path.join(ROOT, slug), (_ev, fn) => {
       if (!fn || fn === 'topic.json' || fn === 'data') markTopicDirty(slug);
       else if (fn === 'files') invalidateRevCache(path.join(ROOT, slug));
     });
-    if (!okTopic) allCovered = false;
-    const qaKey = slug + '/qa';
-    if (cached.fp && cached.fp.qaDirMtimeMs !== null) {
-      const okQa = attachTopicWatcher(qaKey, path.join(ROOT, slug, 'data', 'qa'), (_ev, fn) => {
+    if (needsQa) {
+      attachTopicWatcher(slug + '/qa', path.join(ROOT, slug, 'data', 'qa'), (_ev, fn) => {
         if (!fn || String(fn).endsWith('.json')) markTopicDirty(slug);
       });
-      if (!okQa) allCovered = false;
-    } else if (HOME_WATCHERS.has(qaKey)) {
-      const w = HOME_WATCHERS.get(qaKey);
-      HOME_WATCHERS.delete(qaKey);
-      closeWatcher(w);
     }
   }
-  homeWatchActive = allCovered;
 }
 function startHomeWatch() {
   stopHomeWatch();
@@ -643,12 +666,10 @@ function startHomeWatch() {
     w.on('close', () => {
       if (homeWatcher === w) {
         homeWatcher = null;
-        homeWatchActive = false;
         homeSnapExpiresAt = 0;
       }
     });
     homeWatcher = w;
-    homeWatchActive = HOME_WATCH_RECURSIVE;
   } catch {
     homeWatchBroken = true;
     stopHomeWatch();
@@ -676,11 +697,19 @@ function markTopicDirtyForPath(filePath) {
   }
   if (!SLUG.test(segs[0])) return;
   if (segs[1] === 'topic.json') {
+    const cached = HOME_CACHE.get(segs[0]);
+    if (cached) cached.topicMeta = null;
     markTopicDirty(segs[0], { skipColCache: true });
   } else if (segs[1] === 'data' && COLS.includes(segs[2])) {
     invalidateColCache(path.join(ROOT, segs[0], 'data', segs[2]), segs.length === 4 ? segs[3] : undefined);
     if (segs[2] === 'qa') {
-      const qaId = segs.length === 4 && segs[3].endsWith('.json') ? segs[3].slice(0, -5) : undefined;
+      const qaFile = segs.length === 4 && segs[3].endsWith('.json') ? segs[3] : undefined;
+      const cached = HOME_CACHE.get(segs[0]);
+      if (cached?.qaMeta) {
+        if (qaFile) cached.qaMeta.delete(qaFile);
+        else cached.qaMeta.clear();
+      }
+      const qaId = qaFile ? qaFile.slice(0, -5) : undefined;
       if (qaId) PROFILE_QA_CACHE.get(segs[0])?.delete(qaId);
       else PROFILE_QA_CACHE.delete(segs[0]);
     }
@@ -798,20 +827,20 @@ async function refreshHomeSnapshot() {
   await homeMapLimit(slugs, 4, async (slug) => {
     const cached = HOME_CACHE.get(slug);
     if (!cached || dirty.has(slug)) {
-      const entry = await loadTopicAsync(ROOT, slug);
+      const entry = await loadTopicAsync(ROOT, slug, { prev: cached });
       if (entry) { entry.fullAuditedAt = now; HOME_CACHE.set(slug, entry); changed = true; }
-      else if (cached) { HOME_CACHE.delete(slug); changed = true; }
+      else if (cached) { HOME_CACHE.delete(slug); unwatchTopic(slug); changed = true; }
       return;
     }
     const needAudit = auditAll || (HOME_AUDIT_MS > 0 && auditBudget > 0 && now - (cached.fullAuditedAt || 0) >= HOME_AUDIT_MS);
     if (needAudit) {
       if (!auditAll) auditBudget--;
       const fp = await statTopicFingerprint(ROOT, slug);
-      if (!fp) { HOME_CACHE.delete(slug); changed = true; return; }
+      if (!fp) { HOME_CACHE.delete(slug); unwatchTopic(slug); changed = true; return; }
       if (!sameFingerprint(cached.fp, fp)) {
-        const entry = await loadTopicAsync(ROOT, slug, { fp });
+        const entry = await loadTopicAsync(ROOT, slug, { fp, prev: cached });
         if (entry) { entry.fullAuditedAt = now; HOME_CACHE.set(slug, entry); }
-        else HOME_CACHE.delete(slug);
+        else { HOME_CACHE.delete(slug); unwatchTopic(slug); }
         changed = true;
       } else {
         cached.fp = fp;
@@ -819,19 +848,21 @@ async function refreshHomeSnapshot() {
       }
       return;
     }
+    if (HOME_TTL_MS > 0 && isTopicFullyWatched(slug, cached)) return;
     const lightFp = await statTopicLightFingerprint(ROOT, slug);
     if (!lightFp) {
       HOME_CACHE.delete(slug);
+      unwatchTopic(slug);
       changed = true;
       return;
     }
     if (!sameLightFingerprint(cached.fp, lightFp)) {
       const fp = await statTopicFingerprint(ROOT, slug);
-      if (!fp) { HOME_CACHE.delete(slug); changed = true; return; }
+      if (!fp) { HOME_CACHE.delete(slug); unwatchTopic(slug); changed = true; return; }
       if (!sameFingerprint(cached.fp, fp)) {
-        const entry = await loadTopicAsync(ROOT, slug, { fp });
+        const entry = await loadTopicAsync(ROOT, slug, { fp, prev: cached });
         if (entry) { entry.fullAuditedAt = now; HOME_CACHE.set(slug, entry); }
-        else HOME_CACHE.delete(slug);
+        else { HOME_CACHE.delete(slug); unwatchTopic(slug); }
         changed = true;
       } else {
         cached.fp = fp;
@@ -841,8 +872,8 @@ async function refreshHomeSnapshot() {
   });
   syncHomeTopicWatchers(slugs);
   const setExpiry = () => {
-    homeSnapExpiresAt = (homeWatchActive && HOME_TTL_MS > 0 && homeMutationGen === gen && HOME_DIRTY.size === 0)
-      ? Date.now() + HOME_TTL_MS
+    homeSnapExpiresAt = (canUseHomeTtl() && homeMutationGen === gen && HOME_DIRTY.size === 0)
+      ? Date.now() + homeTtlWindowMs()
       : 0;
   };
   const modesKey = modes.join(',');
@@ -896,8 +927,7 @@ function getCourseHomeSnapshot(baseSnap, courseId) {
 async function getHomeSnapshot() {
   const wantGen = homeMutationGen;
   if (
-    homeWatchActive
-    && HOME_TTL_MS > 0
+    canUseHomeTtl()
     && homeSnap
     && homeSnap.gen === wantGen
     && HOME_DIRTY.size === 0
@@ -1133,6 +1163,8 @@ function deleteTopic(res, slug) {
   unwatchTopic(slug);
   fs.mkdirSync(path.dirname(to), { recursive: true });
   fs.renameSync(dir, to);
+  HOME_CACHE.delete(slug);
+  homeSnap = null;
   PROFILE_CACHE.delete(slug);
   PROFILE_QA_CACHE.delete(slug);
   markTopicDirty(slug);
@@ -1613,6 +1645,7 @@ function extractTopicMeta(slug, topic) {
   return {
     slug,
     title: topic.title || '',
+    scope: typeof topic.scope === 'string' ? topic.scope : '',
     mode: topic.mode,
     preparing: !!topic.preparing,
     probing: !!topic.probing,
@@ -2615,13 +2648,45 @@ async function profileView() {
   return (await getProfileSnapshot()).data;
 }
 // 给 Claude、Antigravity、Gemini 读的口子：通行证 access.mjs 已经验过，这里递进去的都是只读的
+async function mcpTopics(slug, root = ROOT) {
+  if (slug !== undefined) {
+    if (typeof slug !== 'string' || !SLUG.test(slug)) return [];
+    const meta = (await readTopicMetaAsync(path.join(root, slug)))?.topicMeta;
+    if (!meta) return [];
+    const title = typeof meta.title === 'string' && meta.title.trim() ? meta.title : meta.slug;
+    const scope = typeof meta.scope === 'string' && meta.scope.trim() ? meta.scope : '';
+    return [{ slug: meta.slug, title, scope }];
+  }
+  return (await getHomeSnapshot()).topics;
+}
+const withBlocks = (data) => (data && !Array.isArray(data.blocks) && typeof data.raw === 'string' ? { ...data, blocks: rawBlocks(data.raw) } : data);
+// 一个回答的检查记录（写在 data/telemetry/ 里）：只看文件最后 1 MB，同一个回答有几条时取最后一条
+const TELEMETRY_TAIL = 1 << 20;
+async function answerRecord(slug, id) {
+  let fh;
+  try {
+    fh = await fsp.open(telemetryFilePath(path.join(ROOT, slug)), 'r');
+    const { size } = await fh.stat();
+    const buf = Buffer.alloc(Math.min(size, TELEMETRY_TAIL));
+    await fh.read(buf, 0, buf.length, size - buf.length);
+    for (const line of buf.toString('utf8').split('\n').reverse()) {
+      if (!line.includes(id)) continue;
+      try { const r = JSON.parse(line); if (r?.qaId === id) return r; } catch { /* 开头那行可能只有半截 */ }
+    }
+  } catch { /* 没有记录 */ } finally { await fh?.close(); }
+  return null;
+}
 const mcpRead = createMcpRead({
   root: ROOT,
   version: JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')).version,
   profile: profileView,
-  topics: async () => (await getHomeSnapshot()).topics,
+  topics: mcpTopics,
   dream: async (slug) => (await readTopicMetaAsync(path.join(ROOT, slug)))?.topicMeta?.dream,
-  qas: async (slug) => (await listColAsync(path.join(ROOT, slug, 'data'), 'qa', 'at')).map(({ data }) => (data && !Array.isArray(data.blocks) && typeof data.raw === 'string' ? { ...data, blocks: rawBlocks(data.raw) } : data)),
+  qas: readMcpQasAsync,
+  qa: async (slug, id) => (ID.test(id) ? withBlocks(await readJsonAsync(path.join(ROOT, slug, 'data', 'qa', id + '.json'))) : null),
+  made: async (slug, id) => ({ record: await answerRecord(slug, id), vote: (await readReactions(ROOT, slug)).get(id) }),
+  theme: fs.readFileSync(path.join(HERE, 'vendor', 'vl-theme.css'), 'utf8'),
+  svgTags: SVG_POLICY.allowedTags,
 });
 async function mcpRoute(req, res) {
   if (req.method !== 'POST') { res.setHeader('Allow', 'POST'); return json(res, 405, { error: 'method' }); }
@@ -2769,6 +2834,7 @@ const COL_CACHE = new Map(); // resolved colDir -> snapshot object
 const COL_INFLIGHT = new Map(); // resolved colDir -> Promise<snapshot>
 const COL_GEN = new Map(); // resolved colDir -> number
 const COL_WATCHERS = new Map(); // resolved colDir -> FSWatcher
+let colSnapSeq = 0;
 let colCacheTotalBytes = 0;
 
 function estimateColEntryBytes(entry) {
@@ -2882,6 +2948,7 @@ function attachColWatcher(key) {
 function invalidateColCache(colDir, fileName, { keepEntries = false } = {}) {
   if (!colDir) return;
   const key = path.resolve(colDir);
+  invalidateMcpQaCache(key, fileName);
   if (COL_CACHE.has(key) || COL_INFLIGHT.has(key)) {
     COL_GEN.set(key, (COL_GEN.get(key) || 0) + 1);
   }
@@ -3003,6 +3070,7 @@ async function loadColSnapshot(colDir) {
     const p = scanColDirAsync(key, prevEntries)
       .then(({ exists, dirMtimeMs, entries, docs, baseBytes }) => {
         const snap = {
+          snapId: ++colSnapSeq,
           key,
           exists,
           dirMtimeMs,
@@ -3114,6 +3182,215 @@ async function listColAsync(data, col, orderBy) {
   const docs = snap.docs.map((d) => ({ id: d.id, data: d.data }));
   if (orderBy) docs.sort((a, b) => String(a.data[orderBy] ?? '').localeCompare(String(b.data[orderBy] ?? '')));
   return docs;
+}
+
+// MCP 专用轻量问答投影读取器：仅保留 mcp-read.mjs 所需文本字段，绝不写入 COL_CACHE；
+// 命中新鲜 COL_CACHE 时直接从内存投影，否则有界并发读盘并受条目数+总字节双上界 LRU 缓存约束。
+const MCP_QA_CACHE_MAX_DIRS = 8;
+const MCP_QA_CACHE_MAX_BYTES = 2 * 1024 * 1024;
+const MCP_QA_CACHE = new Map(); // resolved colDir -> { dirMtimeMs, colSnapId, entries, list, bytes }
+let mcpQaCacheBytes = 0;
+
+function estimateMcpQaBytes(qa) {
+  return Buffer.byteLength(JSON.stringify(qa), 'utf8');
+}
+
+function deleteMcpQaCache(key) {
+  const prev = MCP_QA_CACHE.get(key);
+  if (!prev) return;
+  MCP_QA_CACHE.delete(key);
+  mcpQaCacheBytes = Math.max(0, mcpQaCacheBytes - prev.bytes);
+}
+
+function invalidateMcpQaCache(colDir, fileName) {
+  if (!colDir) return;
+  const key = path.resolve(colDir);
+  const prev = MCP_QA_CACHE.get(key);
+  if (!prev) return;
+  if (fileName) {
+    const removed = prev.entries.get(fileName);
+    if (removed) {
+      prev.entries.delete(fileName);
+      prev.bytes = Math.max(0, prev.bytes - removed.bytes);
+      mcpQaCacheBytes = Math.max(0, mcpQaCacheBytes - removed.bytes);
+    }
+    prev.dirMtimeMs = null;
+    prev.colSnapId = 0;
+  } else {
+    deleteMcpQaCache(key);
+  }
+}
+
+function setMcpQaCache(key, entry) {
+  deleteMcpQaCache(key);
+  if (entry.bytes > MCP_QA_CACHE_MAX_BYTES) return;
+  while (
+    MCP_QA_CACHE.size > 0 &&
+    (MCP_QA_CACHE.size >= MCP_QA_CACHE_MAX_DIRS || mcpQaCacheBytes + entry.bytes > MCP_QA_CACHE_MAX_BYTES)
+  ) {
+    const oldestKey = MCP_QA_CACHE.keys().next().value;
+    deleteMcpQaCache(oldestKey);
+  }
+  MCP_QA_CACHE.set(key, entry);
+  mcpQaCacheBytes += entry.bytes;
+}
+
+function touchMcpQaCache(key, entry) {
+  if (MCP_QA_CACHE.get(key) !== entry) return;
+  MCP_QA_CACHE.delete(key);
+  MCP_QA_CACHE.set(key, entry);
+}
+
+function projectMcpBlock(b) {
+  if (!b || typeof b !== 'object') return null;
+  if (b.t === 'text') {
+    return typeof b.md === 'string' ? { t: 'text', md: b.md } : null;
+  }
+  if (b.t === 'view') {
+    const out = { t: 'view' };
+    if (typeof b.title === 'string' && b.title) out.title = b.title;
+    if (typeof b.alt === 'string' && b.alt) out.alt = b.alt;
+    if (Array.isArray(b.steps) && b.steps.length) {
+      const steps = [];
+      for (const s of b.steps) {
+        if (!s || typeof s !== 'object') continue;
+        const step = {};
+        if (typeof s.say === 'string' && s.say) step.say = s.say;
+        if (typeof s.md === 'string' && s.md) step.md = s.md;
+        if (step.say || step.md) steps.push(step);
+      }
+      if (steps.length) out.steps = steps;
+    }
+    return out;
+  }
+  if (b.t === 'fold') {
+    const out = { t: 'fold' };
+    if (typeof b.kind === 'string' && b.kind) out.kind = b.kind;
+    if (typeof b.title === 'string' && b.title) out.title = b.title;
+    return out;
+  }
+  if (b.t === 'saved') return { t: 'saved' };
+  return null;
+}
+
+function projectMcpQa(doc) {
+  if (!doc || typeof doc !== 'object') return null;
+  const raw = (!Array.isArray(doc.blocks) || !doc.blocks.length) && typeof doc.raw === 'string' ? rawBlocks(doc.raw) : doc.blocks;
+  const blocks = [];
+  if (Array.isArray(raw)) {
+    for (const b of raw) {
+      const p = projectMcpBlock(b);
+      if (p) blocks.push(p);
+    }
+  }
+  const out = {
+    at: doc.at == null ? '' : String(doc.at),
+    q: typeof doc.q === 'string' ? doc.q : '',
+    blocks,
+  };
+  if (typeof doc.id === 'string' && doc.id) out.id = doc.id;
+  if (doc.retell) out.retell = true;
+  if (doc.anchor) out.anchor = { text: typeof doc.anchor?.text === 'string' ? doc.anchor.text : '' };
+  return out;
+}
+
+function buildMcpQaListFromEntries(entries) {
+  const list = [];
+  for (const entry of entries.values()) {
+    if (entry.qa) list.push(entry.qa);
+  }
+  list.sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? '')));
+  return list;
+}
+
+async function readMcpQasDirAsync(colDir) {
+  const key = path.resolve(colDir);
+  const colCached = COL_CACHE.get(key);
+  const wantGen = COL_GEN.get(key) || 0;
+  if (colCached && await isColSnapshotFreshAsync(key, colCached, wantGen)) {
+    const prev = MCP_QA_CACHE.get(key);
+    if (prev && prev.colSnapId === colCached.snapId) {
+      touchMcpQaCache(key, prev);
+      return prev.list;
+    }
+    const nextEntries = new Map();
+    let totalBytes = 0;
+    for (const [name, entry] of colCached.entries) {
+      const prevEntry = prev?.entries?.get(name);
+      if (prevEntry && prevEntry.mtimeMs === entry.mtimeMs && prevEntry.size === entry.size) {
+        nextEntries.set(name, prevEntry);
+        totalBytes += prevEntry.bytes;
+      } else {
+        const qa = projectMcpQa(entry.data);
+        const bytes = qa ? estimateMcpQaBytes(qa) : 0;
+        nextEntries.set(name, { mtimeMs: entry.mtimeMs, size: entry.size, qa, bytes });
+        totalBytes += bytes;
+      }
+    }
+    const list = buildMcpQaListFromEntries(nextEntries);
+    setMcpQaCache(key, { dirMtimeMs: colCached.dirMtimeMs, colSnapId: colCached.snapId, entries: nextEntries, list, bytes: totalBytes });
+    return list;
+  }
+
+  let dirSt;
+  try {
+    dirSt = await fsp.stat(key);
+  } catch {
+    deleteMcpQaCache(key);
+    return [];
+  }
+  let names;
+  try {
+    names = await fsp.readdir(key);
+  } catch {
+    deleteMcpQaCache(key);
+    return [];
+  }
+  const jsonNames = names.filter((n) => n.endsWith('.json'));
+  const prev = MCP_QA_CACHE.get(key);
+  let unchanged = !!prev && prev.dirMtimeMs === dirSt.mtimeMs && prev.entries.size === jsonNames.length;
+  const items = await homeMapLimit(jsonNames, REV_STAT_CONCURRENCY, async (n) => {
+    const full = path.join(key, n);
+    let st;
+    try {
+      st = await fsp.stat(full);
+    } catch {
+      unchanged = false;
+      return null;
+    }
+    const prevEntry = prev?.entries?.get(n);
+    if (prevEntry && prevEntry.mtimeMs === st.mtimeMs && prevEntry.size === st.size) {
+      return { name: n, entry: prevEntry };
+    }
+    unchanged = false;
+    const parsed = await readJsonAsync(full);
+    const qa = projectMcpQa(parsed);
+    const bytes = qa ? estimateMcpQaBytes(qa) : 0;
+    return { name: n, entry: { mtimeMs: st.mtimeMs, size: st.size, qa, bytes } };
+  });
+  if (unchanged && prev) {
+    touchMcpQaCache(key, prev);
+    return prev.list;
+  }
+  const nextEntries = new Map();
+  let totalBytes = 0;
+  for (const item of items) {
+    if (!item) continue;
+    nextEntries.set(item.name, item.entry);
+    totalBytes += item.entry.bytes;
+  }
+  const list = buildMcpQaListFromEntries(nextEntries);
+  setMcpQaCache(key, { dirMtimeMs: dirSt.mtimeMs, colSnapId: 0, entries: nextEntries, list, bytes: totalBytes });
+  return list;
+}
+
+async function readMcpQasAsync(slug) {
+  if (typeof slug !== 'string' || !SLUG.test(slug)) return [];
+  return readMcpQasDirAsync(path.join(ROOT, slug, 'data', 'qa'));
+}
+
+function getMcpQaCacheStats() {
+  return { dirs: MCP_QA_CACHE.size, bytes: mcpQaCacheBytes, maxDirs: MCP_QA_CACHE_MAX_DIRS, maxBytes: MCP_QA_CACHE_MAX_BYTES };
 }
 
 // ---------- 资料：files/ 下 AI 存的东西 ----------
@@ -5094,6 +5371,10 @@ export {
   COL_WATCHERS,
   REV_CACHE,
   REV_GEN,
+  MCP_QA_CACHE,
+  mcpTopics,
+  readMcpQasDirAsync,
+  getMcpQaCacheStats,
   dreamSlugs,
   doneQAs,
   topicDreamGate,
