@@ -538,7 +538,7 @@ process.stdin.on('end', () => {
   }
 });
 
-test('topicDream preserves title changes made after model answers and before write-back without async read-write gap', async () => {
+test('topicDream preserves title changes made after model answers and serializes concurrent write-back via enqueuePathWrite with zero fs.*Sync', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-dream-writeback-'));
   const binDir = path.join(tmp, 'bin');
   const root = path.join(tmp, 'home');
@@ -558,8 +558,8 @@ test('topicDream preserves title changes made after model answers and before wri
     writeJson(path.join(dir, 'data', 'qa', `q${i}.json`), makeQa(`q${i}`), oldTime + i * 1000);
   }
 
-  // Stub claude: update topic.json atomically (temp file + renameSync) before emitting the answer,
-  // simulating a concurrent title/mode edit after topicDream's initial read and before write-back without a race.
+  // Stub claude: update topic.json atomically before emitting the answer,
+  // simulating a concurrent title/mode edit while topicDream is waiting for the model.
   const stub = `#!/usr/bin/env node
 const fs = require('node:fs');
 const topicFile = ${JSON.stringify(topicFile)};
@@ -585,37 +585,46 @@ process.stdin.on('end', () => {
   fs.writeFileSync(path.join(binDir, 'claude'), stub, { mode: 0o755 });
 
   const origPath = process.env.PATH;
-  const origFspReadFile = fsp.readFile;
   process.env.PATH = `${binDir}${path.delimiter}${origPath}`;
+  const mod = await loadServeWithEnv(root);
+  const probe = instrumentFs(root);
+  let concurrentEditPromise = null;
+  const origFspReadFile = fsp.readFile;
   let topicAsyncReads = 0;
-  // Also trap any second async read of topic.json (if write-back regresses to await readJsonAsync)
-  // by mutating the title while the async read is in flight, reproducing the lost-update race.
+  // When topicDream starts its queued async re-read for write-back, reset probe and enqueue a concurrent
+  // updateJsonAsync on topic.json; PATH_WRITE_QUEUES must serialize them so neither update is lost
+  // and write-back itself performs zero sync fs calls.
   fsp.readFile = async function (p, ...args) {
     if (String(p) === topicFile) {
       topicAsyncReads++;
-      if (topicAsyncReads >= 2) {
-        const stale = await origFspReadFile.call(this, p, ...args);
-        const cur = JSON.parse(fs.readFileSync(topicFile, 'utf8'));
-        cur.title = '并发插队的新标题';
-        fs.writeFileSync(topicFile, JSON.stringify(cur, null, 2) + '\n', 'utf8');
-        return stale;
+      if (topicAsyncReads === 2 && !concurrentEditPromise) {
+        probe.reset();
+        concurrentEditPromise = mod.updateJsonAsync(topicFile, (cur) => {
+          cur.background = '并发补充的学习基础';
+          return { write: true, data: cur, value: cur };
+        });
       }
     }
     return origFspReadFile.call(this, p, ...args);
   };
   try {
-    const mod = await loadServeWithEnv(root);
     await mod.topicDream(dir);
+    if (concurrentEditPromise) await concurrentEditPromise;
+    await new Promise((r) => setImmediate(r));
 
-    assert.equal(topicAsyncReads, 1, 'topicDream write-back must re-read topic.json synchronously (only 1 initial async read)');
+    assert.deepEqual(probe.syncCalls, [], `topicDream write-back must not call sync fs APIs, got: ${JSON.stringify(probe.syncCalls)}`);
+    assert.ok(topicAsyncReads >= 2, 'topicDream write-back must re-read topic.json asynchronously inside enqueuePathWrite');
+    assert.equal(mod.PATH_WRITE_QUEUES.size, 0, 'PATH_WRITE_QUEUES must delete drained keys');
     const finalTopic = JSON.parse(fs.readFileSync(topicFile, 'utf8'));
     assert.equal(finalTopic.title, '模型答完后改的新标题', 'title updated after model answered must be preserved');
     assert.equal(finalTopic.mode, 'deep', 'mode updated after model answered must be preserved');
+    assert.equal(finalTopic.background, '并发补充的学习基础', 'concurrent queued update during write-back must be preserved');
     assert.equal(finalTopic.brief, '整理后的底稿。');
     assert.equal(finalTopic.dream?.digest?.subject, '计算机');
     assert.ok(finalTopic.dream?.qaIds?.includes('q3'));
   } finally {
     fsp.readFile = origFspReadFile;
+    probe.restore();
     process.env.PATH = origPath;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
