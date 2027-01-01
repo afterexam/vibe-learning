@@ -379,3 +379,32 @@ test('POST /:slug/api/prompt and POST /:slug/api/submit + DELETE /api/project wo
   assert.equal(delRes.status, 200);
   assert.equal(fs.existsSync(path.join(vlHome, slug)), false);
 });
+
+test('开题还没写完就删项目，删掉的不会又冒出来', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-delete-while-opening-'));
+  const api = http.createServer((req, res) => { req.resume(); res.writeHead(200, { 'Content-Type': 'text/event-stream' }); res.write(': hi\n\n'); });
+  await new Promise((r) => api.listen(0, '127.0.0.1', r));
+  const port = await getFreePort();
+  const base = `http://127.0.0.1:${port}`;
+  const child = spawn(process.execPath, [SERVE, 'run'], {
+    env: { ...process.env, VIBE_LEARNING_HOME: root, VIBE_LEARNING_PORT: String(port), VIBE_LEARNING_AGENT: 'openai', VIBE_LEARNING_OPENAI_BASE: `http://127.0.0.1:${api.address().port}`, VIBE_LEARNING_OPENAI_MODEL: 'm', VIBE_LEARNING_OPENAI_KEY: 'k', VIBE_LEARNING_FAST_KEY: '', VIBE_LEARNING_WAJO_KEY: '' },
+    stdio: 'ignore',
+  });
+  t.after(async () => {
+    child.kill();
+    await new Promise((r) => (child.exitCode !== null || child.signalCode !== null ? r() : child.once('exit', r)));
+    api.closeAllConnections();
+    api.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  for (let i = 0; i < 100 && !(await fetch(base + '/').then((r) => r.ok, () => false)); i++) await wait(100);
+  const headers = { 'Content-Type': 'application/json', Origin: base };
+  for (let i = 0; i < 5; i++) {
+    const { slug } = await (await fetch(base + '/api/new', { method: 'POST', headers, body: JSON.stringify({ q: '什么是导数' }) })).json();
+    await wait(150);
+    assert.equal((await fetch(base + '/api/project?slug=' + slug, { method: 'DELETE', headers })).status, 200);
+    await wait(250);
+    assert.equal(fs.existsSync(path.join(root, slug)), false, '删掉的项目又出现在数据目录里');
+  }
+});

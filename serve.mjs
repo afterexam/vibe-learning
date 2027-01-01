@@ -1170,7 +1170,7 @@ async function deleteTopic(res, slug) {
   const to = path.join(ROOT, '_deleted', stamp + '-' + slug);
   unwatchTopic(slug);
   await fsp.mkdir(path.dirname(to), { recursive: true });
-  await fsp.rename(dir, to);
+  await enqueuePathWrite(topicFilePath, () => fsp.rename(dir, to));
   HOME_CACHE.delete(slug);
   homeSnap = null;
   PROFILE_CACHE.delete(slug);
