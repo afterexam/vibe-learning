@@ -237,7 +237,7 @@ test('Layer 2: visual-validator.mjs svg_text_alignment catches missing text-anch
 });
 
 test('Layer 2b: visual-validator.mjs svg_text_alignment Rule D catches static text overlap while allowing valid spacing, exclusive steps, and guardrails', () => {
-  assert.equal(QUALITY_GATES.length, 12, 'QUALITY_GATES must remain 12 gates');
+  assert.equal(QUALITY_GATES.length, 14, 'QUALITY_GATES must remain 14 gates');
   assert.match(QUALITY_GATE_HINTS.svg_text_alignment, /1\.5 \* fontSize/);
 
   const wrapView = (svg) => [
