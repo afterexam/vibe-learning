@@ -13,6 +13,10 @@ export default [
     rules,
   },
   {
+    files: ['test/*.mjs'],
+    rules: { 'max-lines-per-function': 'off' },
+  },
+  {
     files: ['vendor/vl-*.js'],
     languageOptions: {
       ecmaVersion: 2024,
