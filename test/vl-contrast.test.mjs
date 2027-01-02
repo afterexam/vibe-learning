@@ -100,9 +100,10 @@ test('vendor/vl-theme.css light & dark tokens satisfy WCAG 2.2 SC 1.4.3 and SC 1
     const paper = parseHex(t['--paper']);
     const codeBg = parseHex(t['--code-bg']);
     const accentSoft = parseHex(t['--accent-soft']);
+    const okSoft = parseHex(t['--ok-soft']);
 
     // SC 1.4.3: Normal text >= 4.5:1
-    for (const tok of ['--ink', '--ink-2', '--ink-3', '--accent', '--err', '--ok']) {
+    for (const tok of ['--ink', '--ink-2', '--ink-3', '--accent', '--err', '--ok', '--r-causes', '--r-contrast']) {
       const fg = parseHex(t[tok]);
       for (const [bgName, bg] of [['--sheet', sheet], ['--paper', paper]]) {
         const cr = contrastRatio(fg, bg);
@@ -113,6 +114,11 @@ test('vendor/vl-theme.css light & dark tokens satisfy WCAG 2.2 SC 1.4.3 and SC 1
     for (const [bgName, bg] of [['--code-bg', codeBg], ['--accent-soft', accentSoft]]) {
       const cr = contrastRatio(parseHex(t['--ink-3']), bg);
       assert.ok(cr >= 4.5, `${mode} --ink-3 on ${bgName} contrast ${cr.toFixed(2)}:1 < 4.5:1`);
+    }
+
+    for (const [bgName, bg] of [['--code-bg', codeBg], ['--accent-soft', accentSoft], ['--ok-soft', okSoft]]) {
+      const cr = contrastRatio(parseHex(t['--r-causes']), bg);
+      assert.ok(cr >= 4.5, `${mode} --r-causes (${t['--r-causes']}) on ${bgName} (${t[bgName]}) contrast ${cr.toFixed(2)}:1 < 4.5:1`);
     }
 
     assert.ok(

@@ -1589,24 +1589,35 @@ test('Dual-theme WCAG gate preserves legal semantic token usages and applies 3.0
   assert.equal(rLegal.ok, true, rLegal.errors.join('; '));
   assert.equal(rLegal.gates.svg_highlight_contrast, true);
 
-  // Large text threshold: --r-causes text on --paper has light=4.36:1 (between 3.0 and 4.5) and dark=8.90:1
+  // Normal-size --r-causes text on --paper now meets WCAG AA 4.5:1 in both light (4.92:1) and dark (8.90:1)
+  const orangeOnPaperSvg =
+    '<svg viewBox="0 0 360 120">' +
+    '<rect x="20" y="20" width="200" height="70" rx="8" style="fill:var(--paper)"/>' +
+    '<text x="120" y="60" text-anchor="middle" font-size="15" style="fill:var(--r-causes)">橙色常规字</text>' +
+    '<line x1="220" y1="55" x2="320" y2="55" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const rOrangeOnPaper = validateSvgMarkup(orangeOnPaperSvg);
+  assert.equal(rOrangeOnPaper.ok, true, `15px --r-causes text on --paper should pass 4.5:1 threshold: ${rOrangeOnPaper.errors.join('; ')}`);
+  assert.equal(rOrangeOnPaper.gates.svg_highlight_contrast, true);
+
+  // Large text threshold: --ink-2 @ fill-opacity=0.75 on --paper has light=3.89:1 (between 3.0 and 4.5) and dark=5.32:1
   const normalSizeSvg =
     '<svg viewBox="0 0 360 120">' +
     '<rect x="20" y="20" width="200" height="70" rx="8" style="fill:var(--paper)"/>' +
-    '<text x="120" y="60" text-anchor="middle" font-size="15" style="fill:var(--r-causes)">常规字号</text>' +
+    '<text x="120" y="60" text-anchor="middle" font-size="15" style="fill:var(--ink-2);fill-opacity:0.75">常规字号</text>' +
     '<line x1="220" y1="55" x2="320" y2="55" style="stroke:var(--ink-2)"/>' +
     '</svg>';
   const rNormal = validateSvgMarkup(normalSizeSvg);
-  assert.equal(rNormal.ok, false, '15px text with 4.36:1 light contrast must fail 4.5:1 threshold');
+  assert.equal(rNormal.ok, false, '15px text with 3.89:1 light contrast must fail 4.5:1 threshold');
   assert.equal(rNormal.gates.svg_highlight_contrast, false);
 
   const large24Svg = normalSizeSvg.replace('font-size="15"', 'font-size="24"');
   const rLarge24 = validateSvgMarkup(large24Svg);
-  assert.equal(rLarge24.ok, true, `24px large text with 4.36:1 light contrast should pass 3.0:1 threshold: ${rLarge24.errors.join('; ')}`);
+  assert.equal(rLarge24.ok, true, `24px large text with 3.89:1 light contrast should pass 3.0:1 threshold: ${rLarge24.errors.join('; ')}`);
 
   const largeBold19Svg = normalSizeSvg.replace('font-size="15"', 'font-size="19" font-weight="bold"');
   const rLargeBold19 = validateSvgMarkup(largeBold19Svg);
-  assert.equal(rLargeBold19.ok, true, `19px bold large text with 4.36:1 light contrast should pass 3.0:1 threshold: ${rLargeBold19.errors.join('; ')}`);
+  assert.equal(rLargeBold19.ok, true, `19px bold large text with 3.89:1 light contrast should pass 3.0:1 threshold: ${rLargeBold19.errors.join('; ')}`);
 });
 
 test('buildRepairPrompt includes actionable guidance for removing card grids, shortening labels, and adding structural encoding', () => {
@@ -1625,6 +1636,7 @@ test('buildRepairPrompt includes actionable guidance for removing card grids, sh
   assert.ok(prompt.includes('嵌套'));
   assert.ok(prompt.includes('var(--marker-ink)'));
   assert.ok(prompt.includes('var(--accent-ink)'));
+  assert.ok(prompt.includes('严禁用于 --paper/--sheet'));
 });
 
 test('render.mjs checkTopic uses shared validator for SVG warnings without breaking existing checks', () => {

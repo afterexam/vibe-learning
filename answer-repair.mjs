@@ -6,7 +6,7 @@ import { fixEscapes, hasNonFenceResidual, validateViewBlock, validateBlockMath, 
 export const DEFAULT_REPAIR_ATTEMPTS = 2;
 const OUTER_PROSE_WARN_CHARS = 80;
 const NEIGHBOR_CHARS = 600;
-const ANSWER_CONTEXT_CHARS = 3000;
+const ANSWER_CONTEXT_CHARS = 2800;
 const QUESTION_CHARS = 1200;
 const ANCHOR_CHARS = 200;
 const BRIEF_CHARS = 600;
@@ -137,7 +137,7 @@ const RULES_VIEW_SCHEMA_WIDE = '- 仅 draw 与 steps 视图使用 svg 字段；�
 const RULES_VIEW_SCHEMA_CARD = '- 侧栏备注卡片仅允许 draw 视图使用 svg 字段（禁用 steps 翻页图）；其余 11 类结构化视图（tree/web/flow/compare/cause/analogy/layers/instance/timeline/scale/formula）不使用 svg，必须补齐该类型对应的必填结构化字段（若需画自定义 SVG 请改用 kind: "draw"）。';
 const RULES_VIEW_COMMON = [
   '- svg 是完整的 `<svg viewBox=\'0 0 宽 高\'>…</svg>`（写 viewBox，不写 width/height），体积小于 30KB，所有标签严格闭合。',
-  '- 不用 `<style>`、`<script>`、`<image>`、`<foreignObject>`、`<a>`、外部链接和 onclick 之类的事件属性；带文字图形必须用语义色变量写在 style 里，严禁硬编码色值（hex/rgb/rgba）、color-mix(...) 或渐变（url(#...)）填充；推荐底色为 var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，fill:var(--marker) 必须配 fill:var(--marker-ink)，fill:var(--accent) 必须配 fill:var(--accent-ink)；--r-causes/--ok/--r-contrast/--err 仅限描边、箭头或文字本身，不可作实心文字框底色。',
+  '- 不用 `<style>`、`<script>`、`<image>`、`<foreignObject>`、`<a>`、外部链接和 onclick 之类的事件属性；带文字图形必须用语义色变量写在 style 里，严禁硬编码色值（hex/rgb/rgba）、color-mix(...) 或渐变（url(#...)）填充；推荐底色为 var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，fill:var(--marker) 必须配 fill:var(--marker-ink)，fill:var(--accent) 必须配 fill:var(--accent-ink)，且 var(--marker-ink) 与 var(--accent-ink) 仅限用于对应的实心 --marker/--accent 底框内，严禁用于 --paper/--sheet/其他浅色底框或裸画布文字；--r-causes/--ok/--r-contrast/--err 仅限描边、箭头或文字本身，不可作实心文字框底色。',
   `- 用位置、包含、箭头和颜色表达结构：不用平铺的文字卡片，补充关系连线（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的嵌套包含结构；每个标签 \`<text>\` 不超过 ${MAX_LABEL_UNITS} 字（汉字逐字计、英文按词计），整图标签合计不超过 ${MAX_LABEL_TOTAL_UNITS} 字，不写成文字幻灯片。`,
   '- 文字排版：位于 `<rect>` 等容器中心放置的标签必须显式写 `text-anchor="middle"`（默认 `start`，漏写会偏右溢出）；多行使用 `<tspan dy="...">` 换行时必须显式写 `x`，与首行对齐；同一步可见的文本行严禁重叠，行距不低于 `1.5 * fontSize` 或左右错开。',
   '- ' + SHAPE_RULE,
