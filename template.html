@@ -627,6 +627,19 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
 .modal-body { padding: 16px 20px 24px; overflow: auto; }
 .modal-body pre.raw { white-space: pre-wrap; font: 13px/1.6 var(--f-mono); margin: 0; }
 .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--ink); color: var(--paper); padding: 8px 14px; border-radius: 8px; font-size: 13px; z-index: 70; max-width: calc(100% - 32px); }
+/* 失败位置内联持久错误卡片：支持一键重试与换模式，适配亮暗主题与窄屏 */
+.err-card { margin: 0 0 28px; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--err) 34%, var(--rule)); border-left: 3px solid var(--err); border-radius: var(--r); background: var(--sheet); box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.err-card.asked { margin-left: 22px; box-shadow: none; }
+.err-card.in-card { margin: 8px 0 0; padding: 10px 12px; box-shadow: none; gap: 8px; }
+.err-q { font: 600 15px/1.45 var(--f-display); color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.err-body { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
+.err-ico { flex: none; width: 20px; height: 20px; margin-top: 2px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, var(--err) 14%, var(--sheet)); color: var(--err); font-size: 12px; font-weight: 700; line-height: 1; }
+.err-msg { margin: 0; flex: 1; min-width: 0; color: var(--ink); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.err-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.err-acts .err-close { margin-left: auto; color: var(--ink-2); }
+.err-card.in-card .err-msg { font-size: 13px; }
+.err-card.in-card .err-acts { gap: 6px; }
+.err-card.in-card .err-acts .err-close { margin-left: 0; }
 
 @media (max-width: 720px) {
   .grid { padding-left: 14px; padding-right: 14px; }
@@ -683,6 +696,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     border-radius: 10px;
   }
   .fb-b svg { width: 17px; height: 17px; }
+  .err-card { padding: 12px 14px; }
+  .err-card.asked { margin-left: 12px; }
+  .err-acts .btn { min-height: 36px; }
+  .err-acts .err-close { margin-left: 0; }
 }
 @media (max-width: 640px) {
   .top { position: relative; gap: 8px; padding-right: calc(max(16px, env(safe-area-inset-right, 0px)) + 44px); }
@@ -819,8 +836,21 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   const hasCustom = () => !!(VLC && VLC.get());
   let askMode = ['fast', 'balanced'].includes(TOPIC.mode) ? TOPIC.mode : TOPIC.mode === 'custom' && hasCustom() ? 'custom' : 'deep';
   const MODE_LABEL = { deep: '深度思考', fast: '快速', balanced: '均衡', custom: '自定义 API' };
+  function availableModes() {
+    const out = [];
+    for (const m of (S.modes || ['deep']).concat(hasCustom() ? ['custom'] : [])) {
+      if (m && !out.includes(m)) out.push(m);
+    }
+    return out;
+  }
+  function nextAskMode() {
+    const ms = availableModes();
+    if (ms.length < 2) return '';
+    const idx = ms.indexOf(askMode);
+    return ms[(idx + 1) % ms.length] || '';
+  }
   function renderAskModes() {
-    const ms = (S.modes || ['deep']).concat(hasCustom() ? ['custom'] : []);
+    const ms = availableModes();
     if (askMode === 'custom' && !hasCustom()) askMode = 'deep';
     $('ask-modes').hidden = ms.length < 2 && !VLC;
     $('ask-modes-cur').textContent = MODE_LABEL[askMode] || askMode;
@@ -1143,6 +1173,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     db: null,
     qas: [],
     pends: new Map(), // 正在回答的：分支（'' 是开头那一页，否则是某条备注）-> 那次提问。不同分支可以同时答，同一分支一次一个
+    errs: new Map(), // 最近一次失败：分支 -> { id, t, code, msg, q, imgs, card, near, reveal, mode, partialQaId, at }
     lives: [], // 别的页面（别的人）正在答的，每条分支至多一个
     liveAt: 0,
     page: '', // 现在打开的是哪一页：'' 是开头那一页，否则是某条备注
@@ -2477,6 +2508,55 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (liveOn(t)) { toast(ERR.busy); return false; }
     return true;
   }
+  const errOf = (t) => (S.errs && S.errs.get(t || '')) || null;
+  function errSig(err) {
+    if (!err) return '';
+    return JSON.stringify([err.id, err.code, err.msg, err.q, !!err.card, err.near || '', err.partialQaId || '', askMode, availableModes()]);
+  }
+  function errCardHTML(err, inCard) {
+    if (!err) return '';
+    const next = nextAskMode();
+    const cls = 'err-card' + (inCard ? ' in-card' : err.near ? ' asked' : '');
+    const qHTML = !inCard && !err.partialQaId && str(err.q) ? '<div class="err-q">' + esc(err.q) + '</div>' : '';
+    const switchBtn = next
+      ? '<button type="button" class="btn sm" data-err-switch="' + esc(err.t) + '" title="' + esc('切换为「' + (MODE_LABEL[next] || next) + '」模式并重发') + '">换个模式再问</button>'
+      : '';
+    return '<section class="' + cls + '" role="alert" data-err-t="' + esc(err.t) + '" data-err-code="' + esc(err.code) + '" data-err-sig="' + esc(errSig(err)) + '">' +
+      qHTML +
+      '<div class="err-body"><span class="err-ico" aria-hidden="true">!</span><p class="err-msg">' + esc(err.msg) + '</p></div>' +
+      '<div class="err-acts">' +
+      '<button type="button" class="btn primary sm" data-err-retry="' + esc(err.t) + '">重试</button>' +
+      switchBtn +
+      '<button type="button" class="btn sm err-close" data-err-dismiss="' + esc(err.t) + '" aria-label="关闭错误提示">关闭</button>' +
+      '</div></section>';
+  }
+  function clearErr(t) {
+    const k = t || '';
+    if (!S.errs.has(k)) return;
+    S.errs.delete(k);
+    renderStream();
+  }
+  function retryErr(t, switchMode) {
+    const k = t || '';
+    const err = S.errs.get(k);
+    if (!err) return;
+    let retryImgs = arr(err.imgs).slice();
+    if (switchMode) {
+      const next = nextAskMode();
+      if (next) {
+        const hadComposerFiles = askMode === 'balanced' && S.imgs && S.imgs.some((x) => x.file);
+        setAskMode(next);
+        if (askMode !== 'balanced' && retryImgs.some((x) => x.file)) {
+          retryImgs = retryImgs.filter((x) => !x.file);
+          if (!hadComposerFiles) toast('只有均衡模式能读附件，附的文件先去掉了，图还在。');
+        }
+      }
+    } else if (askMode !== 'balanced' && retryImgs.some((x) => x.file)) {
+      retryImgs = retryImgs.filter((x) => !x.file);
+    }
+    S.errs.delete(k);
+    ask(err.q, { t: k, imgs: retryImgs, card: !!err.card, reveal: !!err.reveal });
+  }
   // t：问在哪一页（默认是现在打开的这一页）；card：在侧栏的备注卡片里问
   async function ask(question, opt) {
     opt = opt || {};
@@ -2502,6 +2582,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const fn = Object.keys(fnames).length ? fnames : undefined;
     const draft = S.draft && S.draft.t === t ? S.draft : null;
     const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, probe: retellOf(t) ? canProbe(t, isReveal) : undefined, images: images.length ? images : undefined, fnames: fn, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now(), scan: createScan(), tailRepair: createTailRepair(), renderedDone: 0, lastTailHTML: '', lastDropped: 0, svgPreview: null, textTail: null, scrollFrame: 0 };
+    if (S.errs) S.errs.delete(t || '');
     S.pends.set(t || '', p);
     const dropP = () => {
       clearPendingPreview(p);
@@ -2586,9 +2667,19 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         toast('连接断了一下，回答还在后台接着写，好了会自己出来。');
         return;
       }
-      if (blocks.length && code !== 'cancelled') await settle(p, blocks, true);
-      else {
+      const errMsg = code !== 'cancelled'
+        ? (isReveal ? '对答案失败，点一下再试' : ((e && str(e.userMsg)) || ERR[code] || (e && str(e.serverMsg)) || ERR.upstream_error))
+        : '';
+      const errRec = code !== 'cancelled'
+        ? { id: p.qid, t: t || '', code, msg: errMsg, q: question, imgs: imgs.slice(), card: !!p.card, near: p.near || null, reveal: isReveal, mode: askMode, partialQaId: blocks.length ? p.qid : null, at: Date.now() }
+        : null;
+      if (blocks.length && code !== 'cancelled') {
+        await settle(p, blocks, true);
+        if (errRec && S.errs) S.errs.set(t || '', errRec);
+        renderStream();
+      } else {
         dropP();
+        if (errRec && S.errs) S.errs.set(t || '', errRec);
         if (!isReveal) {
           if (p.card) S.inputs[t] = question;
           else if (S.page === t) { if (!$('ask-input').value) { $('ask-input').value = question; autosize(); } }
@@ -2598,8 +2689,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         renderStream();
       }
       if (code !== 'cancelled') {
-        const errMsg = isReveal ? '对答案失败，点一下再试' : ((e && e.userMsg) || ERR[code] || ERR.upstream_error);
-        toast(errMsg, !isReveal && e && e.userMsg ? 9000 : undefined);
+        if (isReveal) toast(errMsg);
         if (window.VLA11y) window.VLA11y.announce(errMsg, { politeness: 'assertive', key: 'ask:' + p.qid, force: true });
       } else if (window.VLA11y) {
         window.VLA11y.announce('已停止回答', { key: 'ask:' + p.qid, force: true });
@@ -2637,6 +2727,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (p.scrollFrame) { cancelAnimationFrame(p.scrollFrame); p.scrollFrame = 0; }
     if (p.frame) { cancelAnimationFrame(p.frame); p.frame = 0; }
     if (S.pends.get(p.t || '') === p) S.pends.delete(p.t || '');
+    if (!interrupted && S.errs) S.errs.delete(p.t || '');
     const qa = { id: p.qid || newId(), at: p.at || now(), q: p.q, images: p.images, fnames: p.fnames, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, card: p.card || undefined, blocks, interrupted: interrupted || undefined, dropped: dropped > 0 ? dropped : undefined };
     if (!p.card && !interrupted) qa.invite = pickInvite(qa) || undefined;
     const pre = 'pending:' + p.qid + ':';
@@ -2975,12 +3066,15 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   }
   function streamHTML(t, qs) {
     const p = pendOf(t);
+    const err = !p ? errOf(t) : null;
+    const inlineErr = err && !err.card ? err : null;
     const L = liveOn(t);
     if (L) qs = qs.filter((q) => !(q.pending && q.id === L.id));
     const tail = L ? liveHTML(L) : '';
     const pend = () => '<article class="qa' + (p.near ? ' asked' : '') + '"><div class="q">' + mathText(p.q) + '</div>' + qImgs(p.images, p.fnames) + '<div class="a" data-pend="' + esc(p.qid) + '" aria-busy="true">' + pendingInner(p) + '</div></article>';
+    const errHTML = () => (inlineErr ? errCardHTML(inlineErr, false) : '');
     const lessons = !t && COURSE() ? qs.filter(isLesson) : [];
-    const body = qs.map(qaHTML).join('') + (p ? pend() : '') + tail;
+    const body = qs.map(qaHTML).join('') + (p ? pend() : errHTML()) + tail;
     if (!lessons.length) return (!t && body ? '<h1 class="sr-only">' + esc(TOPIC.title || 'Vibe Learning') + '</h1>' : '') + body;
     const ids = new Set(lessons.map((q) => q.id));
     const after = {};
@@ -2991,9 +3085,9 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     for (const l of lessons) {
       const k = PARTS[l.lesson.part] ? l.lesson.part : '';
       if (k && k !== part) { part = k; h += '<h2 class="part" id="part-' + k + '">' + PARTS[k][0] + '<small>' + PARTS[k][1] + '</small></h2>'; }
-      h += qaHTML(l) + (after[l.id] || []).map(qaHTML).join('') + (p && p.near === l.id ? pend() : '');
+      h += qaHTML(l) + (after[l.id] || []).map(qaHTML).join('') + (p && p.near === l.id ? pend() : inlineErr && inlineErr.near === l.id ? errHTML() : '');
     }
-    return h + loose.map(qaHTML).join('') + (p && !ids.has(p.near) ? pend() : '') + tail;
+    return h + loose.map(qaHTML).join('') + (p && !ids.has(p.near) ? pend() : inlineErr && !ids.has(inlineErr.near) ? errHTML() : '') + tail;
   }
   function lessonHeadHTML() {
     const c = COURSE();
@@ -3343,11 +3437,13 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function cardHTML(n) {
     const qs = pageQAs(n.t);
     const pend = pendOf(n.t);
+    const err = !pend ? errOf(n.t) : null;
     const draft = S.draft && S.draft.t === n.t;
     const count = qs.length + (pend ? 1 : 0);
     // 卡片里的一步步的图也记着翻到哪一页，和整页里同一个回答用同一个记号
     let body = qs.map((q) => '<div class="cq">' + mathText(q.q) + '</div><div class="ca">' + arr(q.blocks).map((b, i) => keyedBlockHTML(b, q.id + ':' + i)).join('') + '</div>' + fbHTML(q)).join('');
     if (pend) body += '<div class="cq">' + mathText(pend.q) + '</div><div class="ca" data-pend="' + esc(pend.qid) + '" aria-busy="true">' + pendingInner(pend) + '</div>';
+    if (err) body += errCardHTML(err, true);
     const btns = (count > 1 ? '<span>' + count + ' 条问答</span>' : '<span></span>') +
       (draft && !pend ? '<button type="button" class="linkish" data-cancel>取消</button>' : qs.length ? '<span class="card-acts">' + cpickHTML(n.t, 'cpick') + delHTML(n.t) + '</span>' : '');
     return '<div class="card' + (S.active === n.t ? ' on' : '') + '" data-t="' + esc(n.t) + '" data-qa="' + esc(n.anchor.qa) + '"' + tagAttr(n.t) + (qs.length ? ' title="点一下展开成整页"' : '') + '>' +
@@ -3618,6 +3714,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function cardSig(n) {
     const qs = pageQAs(n.t);
     const pend = pendOf(n.t);
+    const err = !pend && typeof errOf === 'function' ? errOf(n.t) : null;
     const qParts = qs.map((q) => {
       const openIdx = [];
       if (S.open && S.open.size) {
@@ -3630,6 +3727,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       n.t, n.anchor.qa, n.anchor.text, colorOf(n.t) || '',
       !!(S.draft && S.draft.t === n.t), delArm === n.t,
       pend ? pend.qid : '',
+      err && typeof errSig === 'function' ? errSig(err) : '',
     ]) + '\n' + qParts.join('\n');
   }
   function postProcessQAs(items) {
@@ -3753,7 +3851,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function streamModeOf(t, qs) {
     if (t === RT) return 'retells';
     if (t && !leafOf(t) && !retellOf(t) && !anchorOf(t)) return 'missing';
-    if (!t && !qs.length && !pendOf('') && !liveOn('')) return 'empty';
+    const rootErr = !t ? errOf('') : null;
+    if (!t && !qs.length && !pendOf('') && !liveOn('') && !(rootErr && !rootErr.card)) return 'empty';
     if (!t && COURSE() && qs.some(isLesson)) return 'course';
     return 'normal';
   }
@@ -3787,6 +3886,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (stream.dataset.page !== S.page || stream.dataset.narrow !== (NARROW.matches ? '1' : '0') || (mode !== 'normal' && mode !== 'course')) return false;
     const fresh = buildEl(pendingArticleHTML(p));
     if (!fresh) return false;
+    main.querySelectorAll(':scope > .err-card').forEach((el) => el.remove());
     let inserted = false;
     if (p.near && mode === 'course') {
       const qs = pageQAs(S.page);
@@ -3832,6 +3932,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const qaNotes = notesOn(qa.id);
     fresh.dataset.qaSig = qaDomSig(qa, qaNotes);
     pendArt.replaceWith(fresh);
+    if (!qa.interrupted) main.querySelectorAll(':scope > .err-card').forEach((el) => el.remove());
     postProcessQAs([{ el: fresh, qa, notes: qaNotes }]);
     const qs = pageQAs(S.page);
     const prevLast = qs.length >= 2 ? qs[qs.length - 2] : null;
@@ -3884,6 +3985,8 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       reconcileToc(t);
       const main = $('main');
       const p = pendOf(t);
+      const err = !p ? errOf(t) : null;
+      const inlineErr = err && !err.card ? err : null;
       const L = liveOn(t);
       const visQs = L ? qs.filter((q) => !(q.pending && q.id === L.id)) : qs;
       const existingQAs = new Map();
@@ -3891,6 +3994,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       let existingTrail = null;
       let existingHead = null;
       let existingPend = null;
+      let existingErr = null;
       let existingLive = null;
       const staleCandidates = [];
       for (const ch of [...main.children]) {
@@ -3900,6 +4004,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         else if (ch.classList.contains('trail')) existingTrail = ch;
         else if (ch.classList.contains('thread-head') || ch.classList.contains('lesson-head') || (ch.tagName === 'H1' && ch.classList.contains('sr-only'))) existingHead = ch;
         else if (ch.classList.contains('live-qa')) existingLive = ch;
+        else if (ch.classList.contains('err-card')) existingErr = ch;
         else if (ch.classList.contains('qa') && ch.querySelector('[data-pend]')) existingPend = ch;
         else staleCandidates.push(ch);
       }
@@ -3975,6 +4080,17 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         const fresh = buildEl(pendingArticleHTML(p));
         if (fresh) { desired.push(fresh); used.add(fresh); freshPendOrLive.push(fresh); }
       };
+      const pushErr = () => {
+        if (!inlineErr) return;
+        const sig = errSig(inlineErr);
+        if (existingErr && existingErr.dataset.errSig === sig) {
+          desired.push(existingErr);
+          used.add(existingErr);
+          return;
+        }
+        const fresh = buildEl(errCardHTML(inlineErr, false));
+        if (fresh) { fresh.dataset.errSig = sig; desired.push(fresh); used.add(fresh); }
+      };
       if (mode === 'course') {
         const lessons = visQs.filter(isLesson);
         const ids = new Set(lessons.map((q) => q.id));
@@ -3997,12 +4113,15 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
           pushQA(l);
           for (const q of (after[l.id] || [])) pushQA(q);
           if (p && p.near === l.id) pushPend();
+          else if (inlineErr && inlineErr.near === l.id) pushErr();
         }
         for (const q of loose) pushQA(q);
         if (p && !ids.has(p.near)) pushPend();
+        else if (inlineErr && !ids.has(inlineErr.near)) pushErr();
       } else {
         for (const q of visQs) pushQA(q);
         if (p) pushPend();
+        else if (inlineErr) pushErr();
       }
       if (L) {
         const lBox = existingLive && existingLive.querySelector('#live');
@@ -6076,6 +6195,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   // ---------- 点击和输入 ----------
   document.addEventListener('click', (e) => {
     const x = e.target;
+    const errRetry = x.closest('[data-err-retry]');
+    if (errRetry) { retryErr(errRetry.dataset.errRetry, false); return; }
+    const errSwitch = x.closest('[data-err-switch]');
+    if (errSwitch) { retryErr(errSwitch.dataset.errSwitch, true); return; }
+    const errDismiss = x.closest('[data-err-dismiss]');
+    if (errDismiss) { clearErr(errDismiss.dataset.errDismiss); return; }
     // 删除备注：第一下变成「确定删除」，再点一下才删；点到别处就恢复
     const del = x.closest('[data-del]');
     if (del) { if (del.dataset.del === delArm) deleteNote(del.dataset.del); else armDelete(del.dataset.del); return; }
@@ -6425,6 +6550,12 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   if (window.__VL_DATA) {
     window.__VL_TEST = {
       setLive(L) { S.lives = L ? [L] : []; S.liveAt = Date.now(); liveChanged(); },
+      setErr(t, err) {
+        const k = t || '';
+        if (err) S.errs.set(k, Object.assign({ t: k, id: 'zz-err', code: 'timeout', msg: ERR.timeout, q: '测试问题', imgs: [], card: false, near: null, reveal: false, mode: askMode, partialQaId: null, at: Date.now() }, err));
+        else S.errs.delete(k);
+        renderStream();
+      },
       scan,
       pendingInner,
     };
@@ -6739,7 +6870,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         S.lives = lv;
         S.liveAt = Date.now();
         if (changed) liveChanged();
-        if (Array.isArray(r.modes) && r.modes.length) { S.modes = r.modes; renderAskModes(); }
+        if (Array.isArray(r.modes) && r.modes.length) { S.modes = r.modes; renderAskModes(); if (S.errs && S.errs.size && typeof renderStream === 'function') renderStream(); }
         if (r.page !== page) { page = r.page; pageChanged(); }
         if (r.topic !== topicRev) { topicRev = r.topic; topicChanged(); }
         lastRevEtag = etag || '';
@@ -6847,7 +6978,10 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         }
       } catch { throw fail(aborted() ? 'cancelled' : 'upstream_error', { text, broken: true }); }
       if (!end) throw fail('upstream_error', { text, broken: true });
-      if (end.error) throw fail(end.error, { text: end.text || text, message: end.message });
+      if (end.error) {
+        const serverMsg = typeof end.message === 'string' ? end.message.trim() : '';
+        throw fail(end.error, { text: end.text || text, message: end.message, serverMsg: serverMsg || undefined });
+      }
       // 服务端定向修过图：end.text 是拼好的整段；修不好去掉的块数在 droppedBlocks
       return { text: end.text || text, dropped: Number(end.droppedBlocks) || 0 };
     }

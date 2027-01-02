@@ -94,12 +94,12 @@ const HTML = fs.readFileSync(path.join(REPO, 'template.html'), 'utf8');
 const cut = (from, to) => { const a = HTML.indexOf(from); const b = HTML.indexOf(to, a); assert.ok(a > 0 && b > a, '找不到 ' + from); return HTML.slice(a, b); };
 
 async function failAsk(error, { rev, text = '', stopAt = 0 }) {
-  const seen = { toasts: [], settled: [], resync: 0, input: { value: '' } };
+  const seen = { toasts: [], settled: [], resync: 0, input: { value: '' }, errs: new Map() };
   let waits = 0;
   const p0 = {};
   const known = {
     S: {
-      page: '', imgs: [], inputs: {}, pends: new Map(), draft: null, db: { resync: () => { seen.resync++; } },
+      page: '', imgs: [], inputs: {}, pends: new Map(), errs: seen.errs, draft: null, db: { resync: () => { seen.resync++; } },
       sample: async (_turns, o) => { p0.signal = o.signal; o.onText({ text }); throw Object.assign(new Error(error.code), { text }, error); },
     },
     window: {}, VLC: null, ERR: { upstream_error: '出错', rate_limited: '问得太多' }, AbortController, console,
@@ -111,6 +111,7 @@ async function failAsk(error, { rev, text = '', stopAt = 0 }) {
     parseObjects: (s) => s.split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }),
     toBlocks: (xs) => xs,
     arr: (v) => (Array.isArray(v) ? v : []),
+    str: (v) => (v == null ? '' : String(v)),
     toast: (m) => seen.toasts.push(m),
     settle: async (_p, blocks, interrupted) => { seen.settled.push({ n: blocks.length, interrupted }); },
     pendOf: () => null,
@@ -127,7 +128,9 @@ const BLOCK = JSON.stringify({ t: 'text', md: '第一块' }) + '\n';
 
 test('页面：模型报错就把错误说出来，问题放回输入框', async () => {
   const s = await failAsk({ code: 'rate_limited' }, { rev: () => revOf({ lives: [{ id: 'q1', done: true }], docs: {} }) });
-  assert.deepEqual(s.toasts, ['问得太多']);
+  assert.equal(s.errs.get('')?.msg, '问得太多');
+  assert.equal(s.errs.get('')?.code, 'rate_limited');
+  assert.deepEqual(s.toasts, []);
   assert.equal(s.input.value, '问题');
 });
 
@@ -152,5 +155,6 @@ test('页面：重连的时候点停止，就按停止收', async () => {
   const s = await failAsk({ code: 'upstream_error', broken: true }, { text: BLOCK, stopAt: 2, rev: () => { throw new TypeError('offline'); } });
   assert.deepEqual(s.settled, []);
   assert.deepEqual(s.toasts, []);
+  assert.equal(s.errs.size, 0);
   assert.equal(s.input.value, '问题');
 });
