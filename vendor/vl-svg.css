@@ -536,6 +536,111 @@ html.vl-svg-modal-open {
   vertical-align: baseline;
 }
 
+/* 底部可折叠滚动步骤说明抽屉：与 .vl-svg-stage 同级，确保触控/滚轮滚动不穿透到画布 */
+.vl-svg-cap {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-height: min(30vh, 220px);
+  background: var(--sheet);
+  color: var(--ink);
+  border-top: 1px solid var(--rule);
+}
+.vl-svg-cap[hidden] {
+  display: none;
+}
+.vl-svg-cap-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px max(14px, env(safe-area-inset-right, 0px)) 6px max(16px, env(safe-area-inset-left, 0px));
+  border-bottom: 1px solid var(--rule);
+  background: var(--sheet);
+}
+.vl-svg-cap.is-collapsed .vl-svg-cap-head {
+  border-bottom: 0;
+  padding-bottom: max(6px, env(safe-area-inset-bottom, 0px));
+}
+.vl-svg-cap-label {
+  min-width: 0;
+  font: 500 13.5px/1.4 var(--f-body);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.vl-svg-cap-toggle {
+  flex: none;
+  min-height: 40px;
+  padding: 6px 12px;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--ink-2);
+}
+.vl-svg-cap-toggle:hover:not(:disabled) {
+  color: var(--accent);
+}
+.vl-svg-cap-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px max(16px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+  background: var(--sheet);
+  color: var(--ink);
+  font-size: 14.5px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.vl-svg-cap.is-collapsed .vl-svg-cap-body {
+  display: none;
+}
+.vl-svg-cap-body > * {
+  max-width: 780px;
+  margin-left: auto;
+  margin-right: auto;
+}
+.vl-svg-cap-body > :first-child {
+  margin-top: 0;
+}
+.vl-svg-cap-body > :last-child {
+  margin-bottom: 0;
+}
+.vl-svg-cap-body p {
+  margin: 0 0 .55em;
+}
+.vl-svg-cap-body ul,
+.vl-svg-cap-body ol {
+  margin: 0 0 .55em;
+  padding-left: 1.35em;
+  color: var(--ink-2);
+}
+.vl-svg-cap-body li + li {
+  margin-top: .25em;
+}
+.vl-svg-cap-body strong,
+.vl-svg-cap-body b {
+  color: var(--ink);
+}
+.vl-svg-cap-body code {
+  font-family: var(--f-mono);
+  font-size: .88em;
+  padding: .12em .38em;
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--accent);
+}
+.vl-svg-cap-body .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin: .5em 0;
+}
+
 @media (max-width: 640px) {
   .vl-svg-bar {
     padding: max(8px, env(safe-area-inset-top, 0px)) 10px 8px;
@@ -578,5 +683,19 @@ html.vl-svg-modal-open {
   }
   .vl-svg-stage-canvas {
     padding: 8px;
+  }
+  .vl-svg-cap {
+    max-height: min(32vh, 200px);
+  }
+  .vl-svg-cap-head {
+    padding: 6px max(10px, env(safe-area-inset-right, 0px)) 6px max(12px, env(safe-area-inset-left, 0px));
+  }
+  .vl-svg-cap.is-collapsed .vl-svg-cap-head {
+    padding-bottom: max(6px, env(safe-area-inset-bottom, 0px));
+  }
+  .vl-svg-cap-body {
+    padding: 10px max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
+    font-size: 14px;
+    line-height: 1.6;
   }
 }
