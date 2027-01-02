@@ -740,24 +740,179 @@ function etagMatches(header, etag) {
   if (s === '*') return true;
   return s.split(',').some((t) => t.trim().replace(/^W\//, '') === etag);
 }
+function parseEnvNonNegInt(name, fallback) {
+  const raw = process.env[name];
+  if (raw == null || raw === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
 const HOME_MODELS_INITIAL_LIMIT = 12;
 const HOME_MODELS_MAX_LIMIT = 50;
-const HOME_MODELS_PAGE_CACHE_MAX = 24;
+const HOME_MODELS_PAGE_CACHE_MAX = parseEnvNonNegInt('VIBE_LEARNING_HOME_MODEL_PAGES_MAX', 8);
+const HOME_MODELS_PAGE_CACHE_MAX_BYTES = parseEnvNonNegInt('VIBE_LEARNING_HOME_MODEL_PAGES_MAX_BYTES', 4 * 1024 * 1024);
+const HOME_SVG_CACHE_MAX_ENTRIES = parseEnvNonNegInt('VIBE_LEARNING_HOME_SVG_CACHE_MAX_ENTRIES', 120);
+const HOME_SVG_CACHE_MAX_BYTES = parseEnvNonNegInt('VIBE_LEARNING_HOME_SVG_CACHE_MAX_BYTES', 4 * 1024 * 1024);
+const HOME_FULL_SNAP_MAX_BYTES = parseEnvNonNegInt('VIBE_LEARNING_HOME_FULL_SNAP_MAX_BYTES', 2 * 1024 * 1024);
+const HOME_SVG_HYDRATE_CONCURRENCY = 4;
+
+// 首页热区思维模型原始 SVG 的双上界 LRU 缓存（条目数 + 总字节上限）
+const HOME_SVG_CACHE = new Map(); // key -> { svg, bytes }
+const HOME_SVG_INFLIGHT = new Map(); // fullPath -> Promise<object|null>
+let homeSvgCacheBytes = 0;
+
+function homeSvgCacheKey(slug, qaFile, i, mtimeMs, size) {
+  return `${slug}\0${qaFile}\0${i}\0${mtimeMs}\0${size}`;
+}
+function getHomeSvgCache(key) {
+  const entry = HOME_SVG_CACHE.get(key);
+  if (!entry) return undefined;
+  HOME_SVG_CACHE.delete(key);
+  HOME_SVG_CACHE.set(key, entry);
+  return entry.svg;
+}
+function evictHomeSvgCacheIfNeeded() {
+  while (
+    HOME_SVG_CACHE.size > HOME_SVG_CACHE_MAX_ENTRIES
+    || (HOME_SVG_CACHE.size > 0 && homeSvgCacheBytes > HOME_SVG_CACHE_MAX_BYTES)
+  ) {
+    const oldestKey = HOME_SVG_CACHE.keys().next().value;
+    const evicted = HOME_SVG_CACHE.get(oldestKey);
+    HOME_SVG_CACHE.delete(oldestKey);
+    if (evicted) homeSvgCacheBytes = Math.max(0, homeSvgCacheBytes - evicted.bytes);
+  }
+}
+function putHomeSvgCache(key, svg) {
+  if (typeof svg !== 'string' || !svg) return false;
+  const prev = HOME_SVG_CACHE.get(key);
+  if (prev) {
+    homeSvgCacheBytes = Math.max(0, homeSvgCacheBytes - prev.bytes);
+    HOME_SVG_CACHE.delete(key);
+  }
+  const bytes = Buffer.byteLength(svg, 'utf8');
+  if (HOME_SVG_CACHE_MAX_ENTRIES <= 0 || HOME_SVG_CACHE_MAX_BYTES <= 0 || bytes > HOME_SVG_CACHE_MAX_BYTES) {
+    return false;
+  }
+  HOME_SVG_CACHE.set(key, { svg, bytes });
+  homeSvgCacheBytes += bytes;
+  evictHomeSvgCacheIfNeeded();
+  return HOME_SVG_CACHE.has(key);
+}
+function pruneHomeSvgCacheForSlug(slug) {
+  if (!slug || !HOME_SVG_CACHE.size) return;
+  const prefix = slug + '\0';
+  for (const [k, entry] of [...HOME_SVG_CACHE.entries()]) {
+    if (k.startsWith(prefix)) {
+      HOME_SVG_CACHE.delete(k);
+      homeSvgCacheBytes = Math.max(0, homeSvgCacheBytes - entry.bytes);
+    }
+  }
+}
+function cacheHomeSvgFromLoad({ slug, qaFile, i, mtimeMs, size, svg }) {
+  putHomeSvgCache(homeSvgCacheKey(slug, qaFile, i, mtimeMs, size), svg);
+}
+function getQaFromFreshColCache(slug, qaFile, mtimeMs, size) {
+  const colKey = path.resolve(ROOT, slug, 'data', 'qa');
+  const colSnap = COL_CACHE.get(colKey);
+  if (!colSnap || colSnap.dirty) return null;
+  const entry = colSnap.entries?.get(qaFile);
+  if (!entry || !entry.data) return null;
+  if (entry.mtimeMs !== mtimeMs || entry.size !== size) return null;
+  return entry.data;
+}
+function readQaForSvgAsync(fullPath) {
+  const inflight = HOME_SVG_INFLIGHT.get(fullPath);
+  if (inflight) return inflight;
+  const p = readJsonAsync(fullPath).finally(() => {
+    if (HOME_SVG_INFLIGHT.get(fullPath) === p) HOME_SVG_INFLIGHT.delete(fullPath);
+  });
+  HOME_SVG_INFLIGHT.set(fullPath, p);
+  return p;
+}
+async function hydrateHomeModelsAsync(modelRefs) {
+  if (!modelRefs || !modelRefs.length) return [];
+  const svgs = new Array(modelRefs.length);
+  const missingByFile = new Map();
+  for (let idx = 0; idx < modelRefs.length; idx++) {
+    const m = modelRefs[idx];
+    if (typeof m.svg === 'string' && m.svg.trim()) {
+      svgs[idx] = m.svg;
+      continue;
+    }
+    const key = homeSvgCacheKey(m.slug, m.qaFile, m.i, m.mtimeMs, m.size);
+    const hit = getHomeSvgCache(key);
+    if (hit !== undefined) {
+      svgs[idx] = hit;
+      continue;
+    }
+    const fileKey = `${m.slug}\0${m.qaFile}`;
+    let group = missingByFile.get(fileKey);
+    if (!group) {
+      group = { slug: m.slug, qaFile: m.qaFile, mtimeMs: m.mtimeMs, size: m.size, items: [] };
+      missingByFile.set(fileKey, group);
+    }
+    group.items.push({ idx, m, key });
+  }
+  if (missingByFile.size > 0) {
+    await homeMapLimit([...missingByFile.values()], HOME_SVG_HYDRATE_CONCURRENCY, async (group) => {
+      let qa = getQaFromFreshColCache(group.slug, group.qaFile, group.mtimeMs, group.size);
+      if (!qa) {
+        qa = await readQaForSvgAsync(path.join(ROOT, group.slug, 'data', 'qa', group.qaFile));
+      }
+      const blocks = Array.isArray(qa?.blocks) ? qa.blocks : null;
+      if (!blocks) return;
+      for (const item of group.items) {
+        const svg = blocks[item.m.i]?.svg;
+        if (typeof svg === 'string' && svg.trim()) {
+          svgs[item.idx] = svg;
+          putHomeSvgCache(item.key, svg);
+        }
+      }
+    });
+  }
+  const out = [];
+  for (let idx = 0; idx < modelRefs.length; idx++) {
+    const svg = svgs[idx];
+    if (typeof svg !== 'string' || !svg.trim()) continue;
+    const m = modelRefs[idx];
+    out.push({
+      slug: m.slug,
+      project: m.project,
+      qa: m.qa,
+      thread: m.thread,
+      i: m.i,
+      title: m.title,
+      alt: m.alt,
+      svg,
+      at: m.at,
+    });
+  }
+  return out;
+}
+function getHomeCacheStats() {
+  return {
+    topics: HOME_CACHE.size,
+    svgEntries: HOME_SVG_CACHE.size,
+    svgBytes: homeSvgCacheBytes,
+    svgMaxEntries: HOME_SVG_CACHE_MAX_ENTRIES,
+    svgMaxBytes: HOME_SVG_CACHE_MAX_BYTES,
+    modelPages: homeSnap?.modelPageSnaps?.size || 0,
+    modelPageBytes: homeSnap?.modelPageSnapBytes || 0,
+    modelPageMaxEntries: HOME_MODELS_PAGE_CACHE_MAX,
+    modelPageMaxBytes: HOME_MODELS_PAGE_CACHE_MAX_BYTES,
+    hasFullSnap: Boolean(homeSnap?.fullSnap),
+    hasFullSnapMeta: Boolean(homeSnap?.fullSnapMeta),
+    fullSnapMaxBytes: HOME_FULL_SNAP_MAX_BYTES,
+  };
+}
 
 function computeModelsVersion(models) {
   if (!models.length) return '0';
-  const h = crypto.createHash('sha256');
-  for (const m of models) {
-    h.update(String(m.slug || '')).update('\0')
-      .update(String(m.qa || '')).update('\0')
-      .update(String(m.thread || '')).update('\0')
-      .update(String(m.i ?? '')).update('\0')
-      .update(String(m.title || '')).update('\0')
-      .update(String(m.alt || '')).update('\0')
-      .update(String(m.at || '')).update('\0')
-      .update(String(m.svg || '')).update('\n');
+  const parts = new Array(models.length);
+  for (let i = 0; i < models.length; i++) {
+    const m = models[i];
+    parts[i] = `${m.slug || ''}\0${m.qa || ''}\0${m.thread || ''}\0${m.i ?? ''}\0${m.title || ''}\0${m.alt || ''}\0${m.at || ''}\0${m.svgHash || m.svg || ''}\n`;
   }
-  return h.digest('base64url').slice(0, 16);
+  return crypto.createHash('sha256').update(parts.join('')).digest('base64url').slice(0, 16);
 }
 function parseBoundedInt(raw, fallback, min, max) {
   if (raw === null || raw === undefined || raw === '') return fallback;
@@ -770,40 +925,118 @@ function buildJsonSnap(data) {
   const etag = '"' + crypto.createHash('sha256').update(body).digest('base64url') + '"';
   return { data, body, etag };
 }
-function getFullHomeSnapshot(baseSnap) {
-  if (!baseSnap.fullSnap) {
-    baseSnap.fullSnap = buildJsonSnap({
-      topics: baseSnap.topics,
-      models: baseSnap.models,
-      page: baseSnap.page,
-      modes: baseSnap.modes,
+function buildRawJsonSnap(data) {
+  const raw = Buffer.from(JSON.stringify(data), 'utf8');
+  const etag = '"' + crypto.createHash('sha256').update(raw).digest('base64url') + '"';
+  return { raw, etag };
+}
+function estimateFullHomeBytes(baseSnap) {
+  let total = baseSnap.summarySnap?.raw?.length || Buffer.byteLength(baseSnap.summarySnap?.body || '', 'utf8');
+  for (const m of baseSnap.models) total += (m.svgBytes || 0) + 256;
+  return total;
+}
+async function getFullHomeSnapshot(baseSnap) {
+  if (baseSnap.fullSnap) return baseSnap.fullSnap;
+  if (!baseSnap.fullSnapInflight) {
+    baseSnap.fullSnapInflight = (async () => {
+      const estimated = estimateFullHomeBytes(baseSnap);
+      const models = await hydrateHomeModelsAsync(baseSnap.models);
+      const snap = buildRawJsonSnap({
+        topics: baseSnap.topics,
+        models,
+        page: baseSnap.page,
+        modes: baseSnap.modes,
+      });
+      baseSnap.fullSnapMeta = { etag: snap.etag, rawLength: snap.raw.length };
+      if (estimated <= HOME_FULL_SNAP_MAX_BYTES && snap.raw.length <= HOME_FULL_SNAP_MAX_BYTES) {
+        baseSnap.fullSnap = snap;
+        return snap;
+      }
+      snap.cacheCompressed = false;
+      return snap;
+    })().finally(() => {
+      baseSnap.fullSnapInflight = null;
     });
   }
-  return baseSnap.fullSnap;
+  return baseSnap.fullSnapInflight;
 }
-function getHomeModelsSnapshot(baseSnap, offsetRaw, limitRaw) {
+function evictModelPageSnapsIfNeeded(baseSnap) {
+  while (
+    baseSnap.modelPageSnaps.size > HOME_MODELS_PAGE_CACHE_MAX
+    || (baseSnap.modelPageSnaps.size > 0 && baseSnap.modelPageSnapBytes > HOME_MODELS_PAGE_CACHE_MAX_BYTES)
+  ) {
+    const oldestKey = baseSnap.modelPageSnaps.keys().next().value;
+    const evicted = baseSnap.modelPageSnaps.get(oldestKey);
+    baseSnap.modelPageSnaps.delete(oldestKey);
+    if (evicted) {
+      baseSnap.modelPageSnapBytes = Math.max(0, baseSnap.modelPageSnapBytes - (evicted.accountedBytes || 0));
+      evicted.accountedBytes = 0;
+    }
+  }
+}
+async function getHomeModelsSnapshot(baseSnap, offsetRaw, limitRaw) {
   const offset = parseBoundedInt(offsetRaw, 0, 0, Number.MAX_SAFE_INTEGER);
   const limit = parseBoundedInt(limitRaw, HOME_MODELS_INITIAL_LIMIT, 1, HOME_MODELS_MAX_LIMIT);
   const key = offset + ':' + limit;
   if (!baseSnap.modelPageSnaps) baseSnap.modelPageSnaps = new Map();
+  if (!baseSnap.modelPageInflight) baseSnap.modelPageInflight = new Map();
+  if (typeof baseSnap.modelPageSnapBytes !== 'number') baseSnap.modelPageSnapBytes = 0;
   const cached = baseSnap.modelPageSnaps.get(key);
-  if (cached) return cached;
-  const items = baseSnap.models.slice(offset, offset + limit);
-  const total = baseSnap.modelsTotal;
-  const snap = buildJsonSnap({
-    models: items,
-    total,
-    offset,
-    limit,
-    hasMore: offset + items.length < total,
-    version: baseSnap.modelsVersion,
-  });
-  if (baseSnap.modelPageSnaps.size >= HOME_MODELS_PAGE_CACHE_MAX) {
-    const oldestKey = baseSnap.modelPageSnaps.keys().next().value;
-    if (oldestKey !== undefined) baseSnap.modelPageSnaps.delete(oldestKey);
+  if (cached) {
+    baseSnap.modelPageSnaps.delete(key);
+    baseSnap.modelPageSnaps.set(key, cached);
+    return cached;
   }
-  baseSnap.modelPageSnaps.set(key, snap);
-  return snap;
+  const inflight = baseSnap.modelPageInflight.get(key);
+  if (inflight) return inflight;
+  const p = (async () => {
+    const items = await hydrateHomeModelsAsync(baseSnap.models.slice(offset, offset + limit));
+    const total = baseSnap.modelsTotal;
+    const snap = buildRawJsonSnap({
+      models: items,
+      total,
+      offset,
+      limit,
+      hasMore: offset + items.length < total,
+      version: baseSnap.modelsVersion,
+    });
+    if (
+      HOME_MODELS_PAGE_CACHE_MAX <= 0
+      || HOME_MODELS_PAGE_CACHE_MAX_BYTES <= 0
+      || snap.raw.length > HOME_MODELS_PAGE_CACHE_MAX_BYTES
+    ) {
+      snap.cacheCompressed = false;
+      return snap;
+    }
+    snap.accountedBytes = snap.raw.length;
+    snap.onCompressed = (enc, buf) => {
+      if (baseSnap.modelPageSnaps.get(key) !== snap) {
+        snap[enc] = null;
+        return;
+      }
+      if (snap.accountedBytes + buf.length > HOME_MODELS_PAGE_CACHE_MAX_BYTES) {
+        snap[enc] = null;
+        return;
+      }
+      snap.accountedBytes += buf.length;
+      baseSnap.modelPageSnapBytes += buf.length;
+      evictModelPageSnapsIfNeeded(baseSnap);
+    };
+    const prev = baseSnap.modelPageSnaps.get(key);
+    if (prev) {
+      baseSnap.modelPageSnapBytes = Math.max(0, baseSnap.modelPageSnapBytes - (prev.accountedBytes || 0));
+      prev.accountedBytes = 0;
+      baseSnap.modelPageSnaps.delete(key);
+    }
+    baseSnap.modelPageSnaps.set(key, snap);
+    baseSnap.modelPageSnapBytes += snap.accountedBytes;
+    evictModelPageSnapsIfNeeded(baseSnap);
+    return snap;
+  })().finally(() => {
+    if (baseSnap.modelPageInflight.get(key) === p) baseSnap.modelPageInflight.delete(key);
+  });
+  baseSnap.modelPageInflight.set(key, p);
+  return p;
 }
 async function refreshHomeSnapshot() {
   const gen = homeMutationGen;
@@ -822,6 +1055,7 @@ async function refreshHomeSnapshot() {
   for (const slug of [...HOME_CACHE.keys()]) {
     if (!present.has(slug)) {
       HOME_CACHE.delete(slug);
+      pruneHomeSvgCacheForSlug(slug);
       unwatchTopic(slug);
       changed = true;
     }
@@ -831,20 +1065,20 @@ async function refreshHomeSnapshot() {
   await homeMapLimit(slugs, 4, async (slug) => {
     const cached = HOME_CACHE.get(slug);
     if (!cached || dirty.has(slug)) {
-      const entry = await loadTopicAsync(ROOT, slug, { prev: cached });
+      const entry = await loadTopicAsync(ROOT, slug, { prev: cached, lightModels: true, onSvg: cacheHomeSvgFromLoad });
       if (entry) { entry.fullAuditedAt = now; HOME_CACHE.set(slug, entry); changed = true; }
-      else if (cached) { HOME_CACHE.delete(slug); unwatchTopic(slug); changed = true; }
+      else if (cached) { HOME_CACHE.delete(slug); pruneHomeSvgCacheForSlug(slug); unwatchTopic(slug); changed = true; }
       return;
     }
     const needAudit = auditAll || (HOME_AUDIT_MS > 0 && auditBudget > 0 && now - (cached.fullAuditedAt || 0) >= HOME_AUDIT_MS);
     if (needAudit) {
       if (!auditAll) auditBudget--;
       const fp = await statTopicFingerprint(ROOT, slug);
-      if (!fp) { HOME_CACHE.delete(slug); unwatchTopic(slug); changed = true; return; }
+      if (!fp) { HOME_CACHE.delete(slug); pruneHomeSvgCacheForSlug(slug); unwatchTopic(slug); changed = true; return; }
       if (!sameFingerprint(cached.fp, fp)) {
-        const entry = await loadTopicAsync(ROOT, slug, { fp, prev: cached });
+        const entry = await loadTopicAsync(ROOT, slug, { fp, prev: cached, lightModels: true, onSvg: cacheHomeSvgFromLoad });
         if (entry) { entry.fullAuditedAt = now; HOME_CACHE.set(slug, entry); }
-        else { HOME_CACHE.delete(slug); unwatchTopic(slug); }
+        else { HOME_CACHE.delete(slug); pruneHomeSvgCacheForSlug(slug); unwatchTopic(slug); }
         changed = true;
       } else {
         cached.fp = fp;
@@ -856,17 +1090,18 @@ async function refreshHomeSnapshot() {
     const lightFp = await statTopicLightFingerprint(ROOT, slug);
     if (!lightFp) {
       HOME_CACHE.delete(slug);
+      pruneHomeSvgCacheForSlug(slug);
       unwatchTopic(slug);
       changed = true;
       return;
     }
     if (!sameLightFingerprint(cached.fp, lightFp)) {
       const fp = await statTopicFingerprint(ROOT, slug);
-      if (!fp) { HOME_CACHE.delete(slug); unwatchTopic(slug); changed = true; return; }
+      if (!fp) { HOME_CACHE.delete(slug); pruneHomeSvgCacheForSlug(slug); unwatchTopic(slug); changed = true; return; }
       if (!sameFingerprint(cached.fp, fp)) {
-        const entry = await loadTopicAsync(ROOT, slug, { fp, prev: cached });
+        const entry = await loadTopicAsync(ROOT, slug, { fp, prev: cached, lightModels: true, onSvg: cacheHomeSvgFromLoad });
         if (entry) { entry.fullAuditedAt = now; HOME_CACHE.set(slug, entry); }
-        else { HOME_CACHE.delete(slug); unwatchTopic(slug); }
+        else { HOME_CACHE.delete(slug); pruneHomeSvgCacheForSlug(slug); unwatchTopic(slug); }
         changed = true;
       } else {
         cached.fp = fp;
@@ -907,8 +1142,12 @@ async function refreshHomeSnapshot() {
     gen,
     summarySnap,
     fullSnap: null,
+    fullSnapMeta: null,
+    fullSnapInflight: null,
     courseSnaps: new Map(),
     modelPageSnaps: new Map(),
+    modelPageSnapBytes: 0,
+    modelPageInflight: new Map(),
   };
   setExpiry();
   return homeSnap;
@@ -957,8 +1196,10 @@ async function getCompressedCached(entry, enc) {
     if (!entry.brPromise) {
       entry.brPromise = compressBufferAsync(entry.raw, 'br')
         .then((out) => {
-          entry.br = out;
-          if (typeof entry.onCompressed === 'function') entry.onCompressed('br', out);
+          if (entry.cacheCompressed !== false) {
+            entry.br = out;
+            if (typeof entry.onCompressed === 'function') entry.onCompressed('br', out);
+          }
           return out;
         })
         .finally(() => { entry.brPromise = null; });
@@ -970,8 +1211,10 @@ async function getCompressedCached(entry, enc) {
     if (!entry.gzipPromise) {
       entry.gzipPromise = compressBufferAsync(entry.raw, 'gzip')
         .then((out) => {
-          entry.gzip = out;
-          if (typeof entry.onCompressed === 'function') entry.onCompressed('gzip', out);
+          if (entry.cacheCompressed !== false) {
+            entry.gzip = out;
+            if (typeof entry.onCompressed === 'function') entry.onCompressed('gzip', out);
+          }
           return out;
         })
         .finally(() => { entry.gzipPromise = null; });
@@ -1025,16 +1268,33 @@ async function sendJsonSnapshot(req, res, snap, cacheControl) {
 }
 async function sendHome(req, res, course, modelsMode) {
   const baseSnap = await getHomeSnapshot();
-  const snap = course
-    ? getCourseHomeSnapshot(baseSnap, course)
-    : modelsMode === 'none'
-      ? baseSnap.summarySnap
-      : getFullHomeSnapshot(baseSnap);
+  if (course) {
+    return sendJsonSnapshot(req, res, getCourseHomeSnapshot(baseSnap, course), 'no-cache');
+  }
+  if (modelsMode === 'none') {
+    return sendJsonSnapshot(req, res, baseSnap.summarySnap, 'no-cache');
+  }
+  if (!baseSnap.fullSnap && baseSnap.fullSnapMeta && req) {
+    const enc = baseSnap.fullSnapMeta.rawLength >= COMPRESS_MIN_BYTES
+      ? pickEncoding(req.headers?.['accept-encoding'])
+      : '';
+    const etag = variantEtag(baseSnap.fullSnapMeta.etag, enc);
+    if (etagMatches(req.headers['if-none-match'], etag)) {
+      res.writeHead(304, {
+        ETag: etag,
+        'Cache-Control': 'no-cache',
+        Vary: 'Accept-Encoding',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      return res.end();
+    }
+  }
+  const snap = await getFullHomeSnapshot(baseSnap);
   return sendJsonSnapshot(req, res, snap, 'no-cache');
 }
 async function sendHomeModels(req, res, offsetRaw, limitRaw) {
   const baseSnap = await getHomeSnapshot();
-  const snap = getHomeModelsSnapshot(baseSnap, offsetRaw, limitRaw);
+  const snap = await getHomeModelsSnapshot(baseSnap, offsetRaw, limitRaw);
   return sendJsonSnapshot(req, res, snap, 'no-cache');
 }
 // course：打开的是哪门课的页（没有就是首页）
@@ -1050,7 +1310,7 @@ async function homePage(req, course) {
     return shell.before !== null ? shell.before + jsonText + shell.after : shell.versionedTpl.replace('__HOME_JSON__', () => jsonText);
   }
   const { etag } = snapshotVariant(req, baseSnap.summarySnap);
-  const initialModels = baseSnap.models.slice(0, HOME_MODELS_INITIAL_LIMIT);
+  const initialModels = await hydrateHomeModelsAsync(baseSnap.models.slice(0, HOME_MODELS_INITIAL_LIMIT));
   const jsonText = embed({
     ...baseSnap.summarySnap.data,
     models: initialModels,
@@ -1172,6 +1432,7 @@ async function deleteTopic(res, slug) {
   await fsp.mkdir(path.dirname(to), { recursive: true });
   await enqueuePathWrite(topicFilePath, () => fsp.rename(dir, to));
   HOME_CACHE.delete(slug);
+  pruneHomeSvgCacheForSlug(slug);
   homeSnap = null;
   PROFILE_CACHE.delete(slug);
   PROFILE_QA_CACHE.delete(slug);
@@ -5538,6 +5799,15 @@ export {
   getColSerialized,
   snapshotVariant,
   getCompressedCached,
+  HOME_CACHE,
+  HOME_SVG_CACHE,
+  getHomeCacheStats,
+  getHomeSnapshot,
+  refreshHomeSnapshot,
+  getHomeModelsSnapshot,
+  getFullHomeSnapshot,
+  computeModelsVersion,
+  hydrateHomeModelsAsync,
   COL_CACHE,
   COL_WATCHERS,
   REV_CACHE,
