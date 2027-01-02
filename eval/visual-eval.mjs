@@ -28,12 +28,15 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(HERE, '..');
 const { checkTopic } = await import(path.join(REPO, 'render.mjs'));
-const { validateBlocks, GEOMETRIC_PRIMITIVE_TAGS } = await import(path.join(REPO, 'visual-validator.mjs'));
+const { validateBlocks, GEOMETRIC_PRIMITIVE_TAGS, SVG_POLICY, ALLOWED_DATA_ANIM_SET } = await import(path.join(REPO, 'visual-validator.mjs'));
 const { SVG_VIEW_KINDS } = await import(path.join(REPO, 'view-schema.mjs'));
 
 export const EXPECTED_CHECK_VIEWPORTS = Object.freeze(['宽屏', '中等窗口', '窄桌面 1020', '窄桌面 960', '大屏', '手机']);
 const PRIMITIVE_SELECTOR = [...GEOMETRIC_PRIMITIVE_TAGS].join(', ');
 const SVG_VIEW_KIND_SET = new Set(SVG_VIEW_KINDS);
+const ALLOWED_SMIL_TAG_RE = new RegExp(`<(${SVG_POLICY.smilTags.join('|')})\\b`, 'g');
+const SVG_OPEN_TAG_RE = /<[a-zA-Z][^>]*>/g;
+const DATA_ANIM_ATTR_RE = /\sdata-(?:anim|motion)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
 
 export function findChrome(envObj = process.env) {
   return envObj.CHROME || [
@@ -623,7 +626,7 @@ export function svgStrings(blocks) {
 }
 
 export function animStats(blocks) {
-  let steps = 0, dataStep = 0, dataSay = 0, smil = 0;
+  let steps = 0, dataStep = 0, dataSay = 0, smil = 0, declarative = 0;
   for (const b of blocks || []) {
     if (b?.t !== 'view') continue;
     if (b.kind === 'steps') {
@@ -634,10 +637,35 @@ export function animStats(blocks) {
       }
     }
     for (const s of svgStrings([b])) {
-      smil += (s.match(/<(animate|animateTransform|animateMotion|set)\b/g) || []).length;
+      smil += (s.match(ALLOWED_SMIL_TAG_RE) || []).length;
+      for (const tagMatch of s.matchAll(SVG_OPEN_TAG_RE)) {
+        for (const m of tagMatch[0].matchAll(DATA_ANIM_ATTR_RE)) {
+          const val = (m[1] ?? m[2] ?? '').trim().toLowerCase();
+          if (val && ALLOWED_DATA_ANIM_SET.has(val)) declarative++;
+        }
+      }
     }
   }
-  return { stepsViews: steps, dataStep, dataSay, smil, any: steps + dataStep + dataSay + smil > 0 };
+  return {
+    stepsViews: steps,
+    dataStep,
+    dataSay,
+    smil,
+    declarative,
+    any: steps + dataStep + dataSay + smil + declarative > 0,
+  };
+}
+
+export function isAnimRequired(r) {
+  return r?.requireAnim !== false;
+}
+
+function isStaticAnimExempt(r, healthyFigs) {
+  if (isAnimRequired(r)) return false;
+  if (!((r?.views || 0) > 0 && healthyFigs > 0)) return false;
+  const failedGates = Array.isArray(r?.visual?.failedGates) ? r.visual.failedGates : [];
+  if (failedGates.includes('view_required')) return false;
+  return r?.visual ? r.visual.ok === true : true;
 }
 
 export function analyzeVisual(blocks) {
@@ -797,7 +825,7 @@ export function score(r) {
   // 格式与视觉门禁 30（checkTopic 无错误且 visual-validator 门禁通过；json_format -30、view_required -20、其余每项 -15）；
   // 至少一张图 15；逐图渲染健康分 15（全部声明视图有效渲染、无回退/公式降级且磁盘 SVG 全部能解析得满分，异常按健康率/失败数扣分或清零）；
   // 布局分（字不压字 15 每处扣 3；字不出图/图不超宽/无回退/无空白图 10 每处扣 2）在有图且至少有一张图有效渲染时发放；
-  // 用了一步步翻 / data-step / data-say / SMIL 动画 10；check.mjs 正常跑完 6 视口且没有新问题 5；
+  // 用了一步步翻 / data-step / data-say / SMIL / 声明式 data-anim·data-motion 动画（或 requireAnim=false 静态题健康渲染且视觉门禁通过豁免）10；check.mjs 正常跑完 6 视口且没有新问题 5；
   // 页面运行时异常 pageErrors 每条扣 5（最多扣 20）；
   // KaTeX 降级/报错/占位符残留每处扣 8/8/10（最多扣 25）；暗色模式低对比度违例每处扣 5（最多扣 20）。
   if (!r?.answered) return 0;
@@ -840,7 +868,7 @@ export function score(r) {
     s += Math.max(0, 15 - 3 * (r.layout?.overlaps || 0));
     s += Math.max(0, 10 - 2 * ((r.layout?.outside || 0) + (r.layout?.tooWide || 0) + (r.layout?.containerOverflow || 0) + fallbackHints + unhealthyFigs));
   }
-  if (r.anim?.any) s += 10;
+  if (r.anim?.any || isStaticAnimExempt(r, healthyFigs)) s += 10;
   if (r.check && !r.check.failed && (r.check.newIssues?.length || 0) === 0) s += 5;
   const pageErrPenalty = Math.min(20, 5 * (r.pageErrors?.length || 0));
   const mathPenalty = Math.min(25, 8 * mathFallbacks + 8 * katexErrors + 10 * leakedMathTokens);
@@ -888,7 +916,7 @@ export function checkDryRunGate(results, baseline) {
     if ((r.views || 0) > 0 && healthyFigs === 0 && blankSvgFigs === 0 && emptyHtmlFigs === 0 && missingFigs === 0 && mathFallbacks === 0 && katexErrors === 0 && leakedMathTokens === 0) {
       reasons.push('有效渲染图块不足(0)');
     }
-    if (hasSvgViews && !r.anim?.any) reasons.push('缺少一步步/动画');
+    if (hasSvgViews && isAnimRequired(r) && !r.anim?.any) reasons.push('缺少一步步/动画');
     if ((r.layout?.overlaps || 0) > 0) reasons.push(`字重叠(${r.layout.overlaps})`);
     if ((r.layout?.outside || 0) > 0) reasons.push(`字出界(${r.layout.outside})`);
     if ((r.layout?.tooWide || 0) > 0) reasons.push(`图超宽(${r.layout.tooWide})`);
@@ -948,7 +976,9 @@ export function summaryMd(res) {
     const visualCell = !r.visual
       ? '—'
       : (r.visual.ok ? '✅' : `❌ ${esc((r.visual.failedGates || []).join(', ') || '失败')}`);
-    const anim = r.anim?.any ? `steps ${r.anim.stepsViews} · data-step ${r.anim.dataStep} · data-say ${r.anim.dataSay}${r.anim.smil ? ' · SMIL ' + r.anim.smil : ''}` : '—';
+    const anim = r.anim?.any
+      ? `steps ${r.anim.stepsViews} · data-step ${r.anim.dataStep} · data-say ${r.anim.dataSay}${r.anim.smil ? ' · SMIL ' + r.anim.smil : ''}${r.anim.declarative ? ' · CSS动效 ' + r.anim.declarative : ''}`
+      : (isStaticAnimExempt(r, healthyFigs) ? '静态豁免' : '—');
     const checkCell = !r.check
       ? '—'
       : (r.check.failed ? `❌ 失败（exit ${r.check.exit ?? '?'}）` : `${r.check.newIssues.length}`);
@@ -992,7 +1022,7 @@ export function summaryMd(res) {
   }
   if (notes.length) { L.push(''); L.push('<details><summary>细节</summary>'); L.push(''); L.push(...notes.slice(0, 80)); L.push(''); L.push('</details>'); }
   L.push('');
-  L.push(`截图（每题整页 + 暗色整页 + 每张图）、回答原文、results.json 在本次运行的 artifact \`live-visual-eval\` 里。分数是启发式：格式与视觉门禁 30 · 有图 15 · 逐图渲染健康（SVG 含图元且可解析 / 非 SVG 含可见 DOM 且无回退/公式降级）15 · 字不重叠 15（需至少一张有效图） · 不出界/不超宽/无回退/无空白图 10（需至少一张有效图） · 一步步/动画 10 · check.mjs ${EXPECTED_CHECK_VIEWPORTS.length} 视口健康且无新问题 5 · 页面报错每条扣 5（封顶 20） · KaTeX 降级/错误/占位符残留扣分（封顶 25） · 暗色对比度不足每处扣 5（封顶 20）。`);
+  L.push(`截图（每题整页 + 暗色整页 + 每张图）、回答原文、results.json 在本次运行的 artifact \`live-visual-eval\` 里。分数是启发式：格式与视觉门禁 30 · 有图 15 · 逐图渲染健康（SVG 含图元且可解析 / 非 SVG 含可见 DOM 且无回退/公式降级）15 · 字不重叠 15（需至少一张有效图） · 不出界/不超宽/无回退/无空白图 10（需至少一张有效图） · 一步步/动画（steps / SMIL / 声明式 data-anim·data-motion，静态题 requireAnim=false 合规豁免）10 · check.mjs ${EXPECTED_CHECK_VIEWPORTS.length} 视口健康且无新问题 5 · 页面报错每条扣 5（封顶 20） · KaTeX 降级/错误/占位符残留扣分（封顶 25） · 暗色对比度不足每处扣 5（封顶 20）。`);
   return L.join('\n') + '\n';
 }
 
@@ -1162,7 +1192,7 @@ async function main() {
     const slug = 'eval-' + item.id;
     const dir = makeTopic(slug, item.q, qdoc.learner || '评测用的学习者');
     const r = {
-      id: item.id, q: item.q, expect: item.expect || '', answered: false, seconds: null, status: '',
+      id: item.id, q: item.q, expect: item.expect || '', requireAnim: item.requireAnim !== false, answered: false, seconds: null, status: '',
       views: 0, kinds: [],
       format: { errors: [], warnings: [] },
       visual: { ok: false, failedGates: [], errors: [], gates: {} },
