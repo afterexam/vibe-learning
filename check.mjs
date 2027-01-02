@@ -511,6 +511,28 @@ const runner = `<script>
       const pHtmlTail = T.pendingInner({ qid: 'zz-p2', text: '{"t":"text","md":"还没写完', started: Date.now() });
       if (pHtmlTail.includes('drop-warn')) out.push({ where: 'pendingInner', kind: 'pendingInner 对未闭合流式尾巴误报了提示', detail: '' });
       T.setLive(null);
+      // 持久内联错误卡片：渲染 role="alert"、按钮齐全、不横向溢出、点「关闭」立即清除
+      if (typeof T.setErr === 'function') {
+        T.setErr('', { code: 'timeout', msg: '等太久了，这次没答完。换个更具体的问题，或者换个模式再问。', q: '超时错误卡片排版检查' });
+        const errCard = document.querySelector('#main > .err-card[role="alert"]');
+        if (!errCard) {
+          out.push({ where: 'err-card', kind: '未渲染持久内联错误卡片', detail: '' });
+        } else {
+          if (!errCard.querySelector('[data-err-retry]') || !errCard.querySelector('[data-err-dismiss]')) {
+            out.push({ where: 'err-card', kind: '错误卡片缺少重试或关闭按钮', detail: '' });
+          }
+          const mainR = document.getElementById('main').getBoundingClientRect();
+          const cardR = errCard.getBoundingClientRect();
+          if (cardR.right > mainR.right + 2) {
+            out.push({ where: 'err-card', kind: '错误卡片超出主栏宽度', detail: Math.round(cardR.right) + ' > ' + Math.round(mainR.right) });
+          }
+          errCard.querySelector('[data-err-dismiss]').click();
+          if (document.querySelector('#main > .err-card')) {
+            out.push({ where: 'err-card', kind: '点击关闭后错误卡片未清除', detail: '' });
+          }
+        }
+        T.setErr('', null);
+      }
     },
     () => {
       // 一张图分几页亮出来：只有一张图；第一页只有底子，翻一页多一样，只在第 2 页的那圈到第 3 页藏起来；最后停在第 2 页，看重画后还在不在
