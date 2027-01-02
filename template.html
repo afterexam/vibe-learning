@@ -2508,7 +2508,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (liveOn(t)) { toast(ERR.busy); return false; }
     return true;
   }
-  const errOf = (t) => S.errs.get(t || '') || null;
+  const errOf = (t) => (S.errs && S.errs.get(t || '')) || null;
   function errSig(err) {
     if (!err) return '';
     return JSON.stringify([err.id, err.code, err.msg, err.q, !!err.card, err.near || '', err.partialQaId || '', askMode, availableModes()]);
@@ -2582,7 +2582,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     const fn = Object.keys(fnames).length ? fnames : undefined;
     const draft = S.draft && S.draft.t === t ? S.draft : null;
     const p = { q: question, t, anchor: draft ? draft.anchor : null, retell: draft && !pageQAs(t).length ? draft.retell || null : null, card: !!opt.card, near: !t && !opt.card ? nearLesson() : null, probe: retellOf(t) ? canProbe(t, isReveal) : undefined, images: images.length ? images : undefined, fnames: fn, text: '', status: '', started: Date.now(), ctl: new AbortController(), qid: newId(), at: now(), scan: createScan(), tailRepair: createTailRepair(), renderedDone: 0, lastTailHTML: '', lastDropped: 0, svgPreview: null, textTail: null, scrollFrame: 0 };
-    S.errs.delete(t || '');
+    if (S.errs) S.errs.delete(t || '');
     S.pends.set(t || '', p);
     const dropP = () => {
       clearPendingPreview(p);
@@ -2675,11 +2675,11 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         : null;
       if (blocks.length && code !== 'cancelled') {
         await settle(p, blocks, true);
-        if (errRec) S.errs.set(t || '', errRec);
+        if (errRec && S.errs) S.errs.set(t || '', errRec);
         renderStream();
       } else {
         dropP();
-        if (errRec) S.errs.set(t || '', errRec);
+        if (errRec && S.errs) S.errs.set(t || '', errRec);
         if (!isReveal) {
           if (p.card) S.inputs[t] = question;
           else if (S.page === t) { if (!$('ask-input').value) { $('ask-input').value = question; autosize(); } }
@@ -2727,7 +2727,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
     if (p.scrollFrame) { cancelAnimationFrame(p.scrollFrame); p.scrollFrame = 0; }
     if (p.frame) { cancelAnimationFrame(p.frame); p.frame = 0; }
     if (S.pends.get(p.t || '') === p) S.pends.delete(p.t || '');
-    if (!interrupted) S.errs.delete(p.t || '');
+    if (!interrupted && S.errs) S.errs.delete(p.t || '');
     const qa = { id: p.qid || newId(), at: p.at || now(), q: p.q, images: p.images, fnames: p.fnames, thread: p.t || undefined, near: p.near || undefined, anchor: p.anchor || undefined, retell: p.retell || undefined, card: p.card || undefined, blocks, interrupted: interrupted || undefined, dropped: dropped > 0 ? dropped : undefined };
     if (!p.card && !interrupted) qa.invite = pickInvite(qa) || undefined;
     const pre = 'pending:' + p.qid + ':';
@@ -3714,7 +3714,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
   function cardSig(n) {
     const qs = pageQAs(n.t);
     const pend = pendOf(n.t);
-    const err = !pend ? errOf(n.t) : null;
+    const err = !pend && typeof errOf === 'function' ? errOf(n.t) : null;
     const qParts = qs.map((q) => {
       const openIdx = [];
       if (S.open && S.open.size) {
@@ -3727,7 +3727,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
       n.t, n.anchor.qa, n.anchor.text, colorOf(n.t) || '',
       !!(S.draft && S.draft.t === n.t), delArm === n.t,
       pend ? pend.qid : '',
-      err ? errSig(err) : '',
+      err && typeof errSig === 'function' ? errSig(err) : '',
     ]) + '\n' + qParts.join('\n');
   }
   function postProcessQAs(items) {
@@ -6870,7 +6870,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         S.lives = lv;
         S.liveAt = Date.now();
         if (changed) liveChanged();
-        if (Array.isArray(r.modes) && r.modes.length) { S.modes = r.modes; renderAskModes(); if (S.errs.size) renderStream(); }
+        if (Array.isArray(r.modes) && r.modes.length) { S.modes = r.modes; renderAskModes(); if (S.errs && S.errs.size && typeof renderStream === 'function') renderStream(); }
         if (r.page !== page) { page = r.page; pageChanged(); }
         if (r.topic !== topicRev) { topicRev = r.topic; topicChanged(); }
         lastRevEtag = etag || '';
