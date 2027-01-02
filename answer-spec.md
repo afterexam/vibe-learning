@@ -29,7 +29,7 @@
 - 重点用 `--marker`（黄）或 `--accent`（蓝）突出；一图一模型，最多两张。
 - `title` 点题；`alt` 一句话记画面与比喻，供后续回答和总结延续。
 - 技术规范：完整 `<svg viewBox='0 0 720 高'>`（无 `width`/`height`，高 220–460，≤12KB）；主标签 15–16px，短注 13–14px，标题 18px，不压字、不压线、不出界，箭头不从字上穿过；框内居中标签须显式写 `text-anchor="middle"`（默认 `start`）；`<tspan dy>` 换行须显式写 `x` 对齐；含 `$…$` 的 `<text>` 单行留宽；箭头用 `<marker>`。
-- 配色（写 `style`）：所有带文字图形必须用语义色变量，**严禁**硬编码色值（hex/`rgb()`/`rgba()`）、`color-mix(...)` 或渐变（`url(#...)`）填充。推荐文字框底色：`--paper`/`--sheet`/`--code-bg`/`--accent-soft`/`--ok-soft` 配 `--ink`（或 `--ink-2`）；`--marker` 必须配 `--marker-ink`；`--accent` 必须配 `--accent-ink`。`--r-causes`（橙）、`--ok`（绿）、`--r-contrast`（红）仅限用于描边、箭头或文字本身，**不可**作实心文字框底色；`--ink-3` 淡字/细线、`--rule` 浅线。
+- 配色（写 `style`）：所有带文字图形必须用语义色变量，**严禁**硬编码色值（hex/`rgb()`/`rgba()`）、`color-mix(...)` 或渐变（`url(#...)`）填充。推荐文字框底色：`--paper`/`--sheet`/`--code-bg`/`--accent-soft`/`--ok-soft` 配 `--ink`（或 `--ink-2`）；`--marker` 必须配 `--marker-ink`；`--accent` 必须配 `--accent-ink`；`--marker-ink` 与 `--accent-ink` 仅限用于对应的实心 `--marker` 或 `--accent` 底框内，**严禁**用于 `--paper`、`--sheet`、其他浅色底框或裸画布文字。`--r-causes`（橙）、`--ok`（绿）、`--r-contrast`（红）仅限用于描边、箭头或文字本身，**不可**作实心文字框底色；`--ink-3` 淡字/细线、`--rule` 浅线。
 - 安全限制：严禁 `<script>`、`<style>`、`<image>`、`<foreignObject>`、`<a>`、`<iframe>`、`<use>`、`<set>`、`<discard>`、`<mpath>`、外部链接（`href`/`xlink:href`/`url(...)` 仅限 `#id`）及内联事件（`on*`）。
 
 ## 一步步翻（steps）

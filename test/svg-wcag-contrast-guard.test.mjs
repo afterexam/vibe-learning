@@ -265,19 +265,28 @@ test('All 9 dark-mode contrast bypass classes are rejected by validateSvgMarkup(
     );
   }
 
-  // Verify WCAG 2.2 large-text (>= 24px / 18pt or bold >= 18.66px / 14pt) 3.0:1 vs normal 4.5:1 threshold
-  // Semantic token --r-causes on --paper has light ~4.36:1 (between 3.0 and 4.5) and dark ~8.90:1
+  // Normal-size --r-causes text on --paper now meets WCAG AA 4.5:1 in both light (4.92:1) and dark (8.90:1)
   const normalTextOrange =
     '<svg viewBox="0 0 400 140">' +
     '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--paper);stroke:var(--rule)"/>' +
     '<text x="120" y="66" text-anchor="middle" font-size="14" style="fill:var(--r-causes)">常规橙字</text>' +
     '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
     '</svg>';
-  const largeTextOrange = normalTextOrange.replace('font-size="14"', 'font-size="24"');
-  const bold19Orange = normalTextOrange.replace('font-size="14"', 'font-size="19" font-weight="bold"');
-  assert.equal(validateSvgMarkup(normalTextOrange).gates.svg_highlight_contrast, false);
-  assert.equal(validateSvgMarkup(largeTextOrange).gates.svg_highlight_contrast, true);
-  assert.equal(validateSvgMarkup(bold19Orange).gates.svg_highlight_contrast, true);
+  assert.equal(validateSvgMarkup(normalTextOrange).gates.svg_highlight_contrast, true);
+
+  // Verify WCAG 2.2 large-text (>= 24px / 18pt or bold >= 18.66px / 14pt) 3.0:1 vs normal 4.5:1 threshold
+  // Semantic token --ink-2 @ fill-opacity=0.75 on --paper has light ~3.89:1 (between 3.0 and 4.5) and dark ~5.32:1
+  const normalTextBorderline =
+    '<svg viewBox="0 0 400 140">' +
+    '<rect x="40" y="30" width="160" height="60" rx="8" style="fill:var(--paper);stroke:var(--rule)"/>' +
+    '<text x="120" y="66" text-anchor="middle" font-size="14" style="fill:var(--ink-2);fill-opacity:0.75">常规灰字</text>' +
+    '<line x1="200" y1="60" x2="300" y2="60" style="stroke:var(--ink-2)"/>' +
+    '</svg>';
+  const largeTextBorderline = normalTextBorderline.replace('font-size="14"', 'font-size="24"');
+  const bold19Borderline = normalTextBorderline.replace('font-size="14"', 'font-size="19" font-weight="bold"');
+  assert.equal(validateSvgMarkup(normalTextBorderline).gates.svg_highlight_contrast, false);
+  assert.equal(validateSvgMarkup(largeTextBorderline).gates.svg_highlight_contrast, true);
+  assert.equal(validateSvgMarkup(bold19Borderline).gates.svg_highlight_contrast, true);
 });
 
 test('answer-spec.md and answer-repair.mjs enforce dual-theme safe container/text pairing guardrails', () => {
@@ -288,6 +297,7 @@ test('answer-spec.md and answer-repair.mjs enforce dual-theme safe container/tex
   assert.match(spec, /--accent-soft/);
   assert.match(spec, /--marker-ink/);
   assert.match(spec, /--accent-ink/);
+  assert.match(spec, /`--marker-ink`\s*与\s*`--accent-ink`.*严禁.*`--paper`.*`--sheet`/);
 
   const prompt = buildBlockRepairPrompt({
     question: '演员-评论员架构怎么工作？',
@@ -298,6 +308,7 @@ test('answer-spec.md and answer-repair.mjs enforce dual-theme safe container/tex
   assert.match(prompt, /var\(--accent-soft\)/);
   assert.match(prompt, /color-mix/);
   assert.match(prompt, /1\.62:1/);
+  assert.match(prompt, /var\(--marker-ink\)\s*与\s*var\(--accent-ink\).*严禁用于\s*--paper\/--sheet/);
 });
 
 test('headless Chrome verifies vendor/vl-svg.js dark-mode contrast guard fixes bestEffort yellow/orange SVGs & tspan.hl and restores on light switch', { skip: !CHROME }, async (t) => {

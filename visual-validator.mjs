@@ -153,7 +153,7 @@ export const QUALITY_GATE_HINTS = Object.freeze({
   svg_forbidden_tags: '移除禁用标签（如 <style>/<script>/<foreignObject>/<image>/<a>/<iframe>/<use>）、外部引用与 on* 事件属性。',
   svg_step_parity: '确保 steps 至少有 2 步，且每步的 svg 或 data-step/data-say 页码与 steps 长度一致；data-step/data-say 仅允许用于 kind: "steps" 视图，静态 draw 视图禁止使用。前面画好的东西要一直留着，不要翻一页就消失。',
   svg_text_density: '精简图内 <text> 标签字数，避免纯文字矩形卡片网格，并补充连线/箭头或非矩形图元等结构编码。',
-  svg_highlight_contrast: '文字容器必须使用合法语义色令牌并通过浅色与暗色双主题 WCAG 对比度（常规文字 ≥ 4.5:1，大号文字 ≥ 3.0:1）：严禁在带文字图形上使用硬编码色值（hex/rgb/rgba）、color-mix(...) 或渐变（url(#...)）；推荐底色为 var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，fill:var(--marker) 必须配 style="fill:var(--marker-ink)"，fill:var(--accent) 必须配 style="fill:var(--accent-ink)"；--r-causes/--ok/--r-contrast/--err 仅限用于描边、箭头或文字本身，不可作实心文字框底色。',
+  svg_highlight_contrast: '文字容器必须使用合法语义色令牌并通过浅色与暗色双主题 WCAG 对比度（常规文字 ≥ 4.5:1，大号文字 ≥ 3.0:1）：严禁在带文字图形上使用硬编码色值（hex/rgb/rgba）、color-mix(...) 或渐变（url(#...)）；推荐底色为 var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，fill:var(--marker) 必须配 style="fill:var(--marker-ink)"，fill:var(--accent) 必须配 style="fill:var(--accent-ink)"，且 var(--marker-ink) 与 var(--accent-ink) 仅限用于对应的实心 --marker/--accent 底框内，严禁用于 --paper/--sheet/其他浅色底框或裸画布文字；--r-causes/--ok/--r-contrast/--err 仅限用于描边、箭头或文字本身，不可作实心文字框底色。',
   svg_text_alignment: '修正 SVG 文本对齐、换行坐标与静态文字重叠：位于 <rect> 等容器中心放置的标签必须显式写 text-anchor="middle"（SVG 默认 start，漏写会明显偏右甚至溢出容器右缘）；多行使用 <tspan dy="..."> 换行时必须显式写 x 与父 <text> 或首行对齐，严禁省略 x；箭头不要从字上穿过去，字挪到线旁边；同一步可见的文本行不要互相重叠，纵向行距建议不低于 1.5 * fontSize，或错开水平位置。',
   svg_box_overlap: '各有各的字的两个框互相压住了：挪开其中一个，中间至少留 8，和它相连的箭头、字一起挪；本来就要画成重叠的，把其中一个改成虚线框或半透明。',
   svg_bar_scale: '条的长短和标的数对不上：同一组的条都从 0 画起，长度按数字成比例；小到看不清的画 4–6 宽，数字标在条外面；没法按比例的，在图里写明「示意，不按比例」。',
@@ -1759,7 +1759,7 @@ export const THEME_COLOR_TOKENS = Object.freeze({
     '--r-contains': '#2E44C6',
     '--r-isa': '#6B4FBB',
     '--r-needs': '#0F7B8A',
-    '--r-causes': '#B4590A',
+    '--r-causes': '#A85208',
     '--r-contrast': '#B3261E',
     '--r-extends': '#1C7A51',
     '--r-example': '#606A78',
@@ -2014,7 +2014,7 @@ const MIN_SOLID_FILL_OPACITY = 0.5;
 const WCAG_NORMAL_TEXT_RATIO = 4.5;
 const WCAG_LARGE_TEXT_RATIO = 3.0;
 const WHITELIST_CONTAINER_GUIDANCE =
-  '请改用白名单底色（var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，或 var(--marker) 配 var(--marker-ink)、var(--accent) 配 var(--accent-ink)）';
+  '请改用白名单底色（var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，或 var(--marker) 配 var(--marker-ink)、var(--accent) 配 var(--accent-ink)；var(--marker-ink) 与 var(--accent-ink) 仅限用于对应的实心 --marker/--accent 底框内，严禁用于 --paper/--sheet/其他浅色底框或裸画布文字）';
 
 function parseCssColorRgba(raw) {
   const s = String(raw ?? '').trim();
@@ -4257,7 +4257,7 @@ export function buildRepairPrompt(basePrompt, failedOutput, validation, attempt 
     '- data-step / data-say 仅允许用于带 steps 数组的 kind: "steps" 视图，静态 draw 视图禁止使用；steps 图的 data-step / data-say 页码必须与 steps 数组长度严格对应，话写在图里时每页只写一句短话包在 <g data-say> 里（每页不超过 ' + MAX_SAY_UNITS_PER_STEP + ' 字），不要堆成段落。\n' +
     '- 严禁使用平铺的纯文字矩形卡片框做文字幻灯片：请移除纯文字卡片框，每个标签 <text> 缩短到 ' + MAX_LABEL_UNITS + ' 字以内（汉字逐字计、英文按词计），整图标签合计不超过 ' + MAX_LABEL_TOTAL_UNITS + ' 字。\n' +
     '- 必须补充有效的视觉结构编码：至少包含关系连线/箭头（line/polyline/path）、非矩形图元（circle/ellipse/polygon）或清晰的层级嵌套 <rect> 包含结构。\n' +
-    '- 文字容器必须严格使用语义色白名单并满足浅色/暗色双主题 WCAG 对比度（≥ 4.5:1）：带文字图形严禁使用硬编码色值（hex/rgb/rgba）、color-mix(...) 或渐变（url(#...)）；推荐底色为 var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，fill:var(--marker) 必须配 style="fill:var(--marker-ink)"，fill:var(--accent) 必须配 style="fill:var(--accent-ink)"；--r-causes/--ok/--r-contrast/--err 仅限用于描边、箭头或文字本身，不可作实心文字框底色。\n' +
+    '- 文字容器必须严格使用语义色白名单并满足浅色/暗色双主题 WCAG 对比度（≥ 4.5:1）：带文字图形严禁使用硬编码色值（hex/rgb/rgba）、color-mix(...) 或渐变（url(#...)）；推荐底色为 var(--paper)/var(--sheet)/var(--code-bg)/var(--accent-soft)/var(--ok-soft) 配 var(--ink)，fill:var(--marker) 必须配 style="fill:var(--marker-ink)"，fill:var(--accent) 必须配 style="fill:var(--accent-ink)"，且 var(--marker-ink) 与 var(--accent-ink) 仅限用于对应的实心 --marker/--accent 底框内，严禁用于 --paper/--sheet/其他浅色底框或裸画布文字；--r-causes/--ok/--r-contrast/--err 仅限用于描边、箭头或文字本身，不可作实心文字框底色。\n' +
     '- ' + SHAPE_RULE + '\n' +
     '- 数学公式必须符合 KaTeX 语法：花括号严格配对，JSON 中反斜杠写两个（\\\\），公式里的 % 必须转义为 \\%；SVG <text> 数学式里的小于号 < 必须写成 &lt;（如 $0 &lt; p &lt; 1$），且不要把同一个公式拆分在多个 <tspan> 中；formula 视图的 parts[].sym 仅写纯 LaTeX。\n' +
     (snippet ? `\n【你上一次的无效输出（供参考定位问题）】\n${snippet}` : '')
