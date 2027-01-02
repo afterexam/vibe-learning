@@ -1,5 +1,6 @@
 // 学习页的生成和检查。服务每次打开一个学习项目，都用这里现场把 topic.json 和回答格式（answer-spec.md）
 // 填进 template.html；改了模板，所有项目下次打开就是新的。build.mjs、check.mjs 也用这里。
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -243,29 +244,72 @@ function buildTopicSummaryFromMeta(slug, topicMeta, qas) {
 function buildTopicSummary(slug, topic, qas) {
   return buildTopicSummaryFromMeta(slug, extractTopicMeta(slug, topic), qas);
 }
-function extractQaKeptModels(qa) {
+function hashSvg(svg) {
+  return crypto.createHash('sha256').update(String(svg)).digest('base64url').slice(0, 24);
+}
+function extractQaKeptModels(qa, opts = null) {
   const out = [];
+  const light = Boolean(opts?.light);
   arr(qa.blocks).forEach((b, i) => {
     if (b?.t !== 'view' || b.kind !== 'draw' || !str(b.kept) || !str(b.svg)) return;
-    out.push({ qa: qa.id, thread: qa.thread || '', i, title: str(b.title) ? b.title : '', alt: str(b.alt) ? b.alt : '', svg: b.svg, at: b.kept });
+    const title = str(b.title) ? b.title : '';
+    const alt = str(b.alt) ? b.alt : '';
+    const thread = qa.thread || '';
+    if (light) {
+      if (typeof opts.onSvg === 'function') {
+        opts.onSvg({
+          slug: opts.slug,
+          qaFile: opts.qaFile,
+          i,
+          mtimeMs: opts.mtimeMs,
+          size: opts.size,
+          svg: b.svg,
+        });
+      }
+      out.push({
+        qa: qa.id,
+        qaFile: opts.qaFile,
+        thread,
+        i,
+        title,
+        alt,
+        at: b.kept,
+        mtimeMs: opts.mtimeMs,
+        size: opts.size,
+        svgHash: hashSvg(b.svg),
+        svgBytes: Buffer.byteLength(b.svg, 'utf8'),
+      });
+    } else {
+      out.push({ qa: qa.id, thread, i, title, alt, svg: b.svg, at: b.kept });
+    }
   });
   return out.length ? out : null;
 }
-function extractQaMeta(qStat, qa) {
+function extractQaMeta(qStat, qa, opts = null) {
   if (!qa || !str(qa.q)) {
     return { mtimeMs: qStat.mtimeMs, size: qStat.size, valid: false };
   }
+  const retell = Boolean(qa.retell);
+  const lesson = Boolean(qa.lesson);
   return {
     mtimeMs: qStat.mtimeMs,
     size: qStat.size,
     valid: true,
-    id: qa.id,
     at: qa.at ?? '',
-    q: qa.q,
+    q: (retell || lesson) ? '' : qa.q,
     thread: qa.thread || '',
-    retell: Boolean(qa.retell),
-    lesson: Boolean(qa.lesson),
-    models: extractQaKeptModels(qa),
+    retell,
+    lesson,
+    models: extractQaKeptModels(qa, opts?.lightModels
+      ? {
+          light: true,
+          slug: opts.slug,
+          qaFile: qStat.name,
+          mtimeMs: qStat.mtimeMs,
+          size: qStat.size,
+          onSvg: opts.onSvg,
+        }
+      : null),
   };
 }
 function extractTopicModels(slug, topic, qas) {
@@ -368,9 +412,12 @@ export async function loadTopicAsync(root, slug, opts = {}) {
       toRead.push(qStat);
     }
   }
+  const metaOpts = opts.lightModels
+    ? { lightModels: true, slug, onSvg: opts.onSvg }
+    : null;
   const freshEntries = await mapLimit(toRead, fileConcurrency, async (qStat) => {
     const qa = await readJsonAsync(path.join(qaDir, qStat.name));
-    return [qStat.name, extractQaMeta(qStat, qa)];
+    return [qStat.name, extractQaMeta(qStat, qa, metaOpts)];
   });
   const fresh = new Map(freshEntries);
   const qaMeta = new Map();
