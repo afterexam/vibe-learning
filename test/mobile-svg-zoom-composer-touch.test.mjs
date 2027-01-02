@@ -490,6 +490,8 @@ setTimeout(() => {
           res.openBack2 = readModalStepState(modal);
 
           // 关闭灯箱并打开普通单图，确认切步控件隐藏且 .st-pic 已移除
+          const cap = modal.querySelector('[data-role="step-cap"]');
+          res.saysCapHidden = !!cap && cap.hidden;
           document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
           const canvas = modal.querySelector('.vl-svg-stage-canvas');
           res.closedCanvasHasStPic = canvas.classList.contains('st-pic');
@@ -498,6 +500,7 @@ setTimeout(() => {
           plainZoomBtn.click();
           res.plainStepCtrlsHidden = stepCtrls.hidden;
           res.plainCanvasHasStPic = canvas.classList.contains('st-pic');
+          res.plainCapHidden = !!cap && cap.hidden;
           res.errors = window.__E;
 
           const pre = document.createElement('pre');
@@ -559,10 +562,309 @@ setTimeout(() => {
       assert.equal(r.openBack2.sayVis['2'].visibility, 'visible', `${w}x${h} data-say="2" visible again on step 2`);
       assert.equal(r.openBack2.sayVis['3'].visibility, 'hidden', `${w}x${h} data-say="3" hidden again on step 2`);
 
+      assert.equal(r.saysCapHidden, true, `${w}x${h} caption drawer hidden for pure says stepper`);
       assert.equal(r.closedCanvasHasStPic, false, `${w}x${h} .st-pic removed on close`);
       assert.equal(r.closedStepCtrlsHidden, true, `${w}x${h} step controls hidden on close`);
       assert.equal(r.plainStepCtrlsHidden, true, `${w}x${h} step controls hidden for plain single .dw`);
       assert.equal(r.plainCanvasHasStPic, false, `${w}x${h} .st-pic absent for plain single .dw`);
+      assert.equal(r.plainCapHidden, true, `${w}x${h} caption drawer hidden for plain single .dw`);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+const STEPPER_MD_LAYER_SVG =
+  '<svg viewBox="0 0 840 240">' +
+  '<g data-step="1" data-focus="dim">' +
+    '<rect x="24" y="48" width="216" height="140" rx="10" style="fill:var(--sheet);stroke:var(--rule-ui)"/>' +
+    '<text x="132" y="106" text-anchor="middle" font-size="16">初始化输入</text>' +
+    '<text x="132" y="138" text-anchor="middle" font-size="12" style="fill:var(--ink-2)">q, k_i, v_i 向量映射</text>' +
+  '</g>' +
+  '<g data-step="2">' +
+    '<rect x="312" y="48" width="216" height="140" rx="10" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+    '<text x="420" y="106" text-anchor="middle" font-size="16">缩放与归一化</text>' +
+    '<text x="420" y="138" text-anchor="middle" font-size="12" style="fill:var(--accent)">softmax(q·k_i / √d)</text>' +
+  '</g>' +
+  '<g data-step="3">' +
+    '<rect x="600" y="48" width="216" height="140" rx="10" style="fill:var(--sheet);stroke:var(--rule-ui)"/>' +
+    '<text x="708" y="106" text-anchor="middle" font-size="16">输出加权特征</text>' +
+    '<text x="708" y="138" text-anchor="middle" font-size="12" style="fill:var(--ink-2)">Σ α_i · v_i 聚合输出</text>' +
+  '</g>' +
+  '</svg>';
+
+const PER_FRAME_SVG_1 =
+  '<svg viewBox="0 0 640 200">' +
+  '<rect x="40" y="36" width="560" height="128" rx="12" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+  '<text x="320" y="108" text-anchor="middle" font-size="18">独立帧 1：前向编码</text>' +
+  '</svg>';
+
+const PER_FRAME_SVG_2 =
+  '<svg viewBox="0 0 640 200">' +
+  '<rect x="40" y="36" width="560" height="128" rx="12" style="fill:var(--sheet);stroke:var(--accent)"/>' +
+  '<text x="320" y="108" text-anchor="middle" font-size="18">独立帧 2：梯度回传</text>' +
+  '</svg>';
+
+test('template.html: steps[].md（layer 与 per-frame 模式）在灯箱底部展示可折叠滚动说明抽屉并同步 KaTeX 与切步', { skip: !CHROME }, () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vl-tpl-step-cap-'));
+  try {
+    const dir = path.join(tmp, 't-step-cap');
+    fs.mkdirSync(path.join(dir, 'data', 'qa'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'topic.json'), JSON.stringify({
+      title: '分步说明抽屉测试',
+      scope: '验证 layer 与 per-frame 模式在灯箱内同步 steps[].md 与 KaTeX',
+      modes: ['deep', 'fast', 'balanced'],
+    }));
+    const qas = [
+      {
+        id: 'q-cap',
+        at: '2026-12-01T10:00:00Z',
+        q: '分步讲解注意力权重计算与反向传播',
+        blocks: [
+          {
+            t: 'view',
+            kind: 'steps',
+            title: '三步演进图：注意力权重计算',
+            alt: '三步演进图：注意力权重计算',
+            svg: STEPPER_MD_LAYER_SVG,
+            steps: [
+              {
+                md: '在「初始化输入」阶段，输入序列通过线性变换映射为 $q, k_i, v_i$ 三组向量。\n\n- 线性投影：使用独立权重矩阵生成 Query、Key、Value。\n- 维度对齐：确保 $q$ 与 $k_i$ 维度一致为 $d$。\n- 补充长说明 A：用于触发抽屉内纵向滚动条，验证切步后自动回到顶部。\n- 补充长说明 B：验证移动端窄屏下不发生横向溢出且触控不穿透画布。\n- 补充长说明 C：保留完整的 Markdown 列表与公式渲染结构。',
+              },
+              {
+                md: '在「缩放与归一化」阶段，通过 $\\alpha_i = \\operatorname{softmax}(q \\cdot k_i / \\sqrt{d})$ 将相关性得分转化为概率分布。\n\n- 点积缩放（`/ √d`）：防止高维空间点积过大导致梯度饱和。\n- 概率归一化：保证所有权重 $\\alpha_i$ 非负且总和为 1。',
+              },
+              {
+                md: '在「输出加权特征」阶段，计算 $\\sum_i \\alpha_i v_i$ 得到融合上下文语义的最终表征。',
+              },
+            ],
+          },
+          {
+            t: 'view',
+            kind: 'steps',
+            title: '双帧独立分步图',
+            alt: '双帧独立分步图',
+            steps: [
+              {
+                svg: PER_FRAME_SVG_1,
+                md: '独立帧第 1 步：前向编码计算隐状态 $h_t = f(x_t, h_{t-1})$。',
+              },
+              {
+                svg: PER_FRAME_SVG_2,
+                md: '独立帧第 2 步：利用链式法则 $\\frac{\\partial L}{\\partial W}$ 回传梯度并更新参数。',
+              },
+            ],
+          },
+          {
+            t: 'view',
+            kind: 'draw',
+            title: '普通单图',
+            alt: '普通单图',
+            svg: SAMPLE_SVG,
+          },
+        ],
+      },
+    ];
+
+    const baseHtml = renderTopic(dir).replaceAll('"/_vendor/', '"' + VENDOR_URL);
+    const probe = `<script>window.__VL_DATA = ${JSON.stringify({ qa: qas }).replace(/</g, '\\u003c')}; window.__E = []; addEventListener('error', (e) => __E.push(String(e.message)));</script>`;
+    const runner = `<script>
+setTimeout(() => {
+  const res = {};
+  const layerSt = document.querySelector('#main .st.layer');
+  const perFrameSt = [...document.querySelectorAll('#main .st')].find((el) => !el.classList.contains('layer'));
+  const plainZoomBtn = [...document.querySelectorAll('#main .vl-svg-zoom-btn')].find((b) => !b.closest('.st'));
+
+  // 给第一帧说明里人为挂一个测试 id，验证克隆时会被剥离以避免重复 id
+  const firstCapP = layerSt.querySelector('.st-frame.on .st-cap p');
+  if (firstCapP) firstCapP.id = 'dup-cap-id';
+
+  const layerZoomBtn = layerSt.querySelector('.st-pic .vl-svg-zoom-btn');
+  layerZoomBtn.click();
+
+  const modal = document.getElementById('vl-svg-modal');
+  const dialog = modal.querySelector('.vl-svg-dialog');
+  const stage = modal.querySelector('.vl-svg-stage');
+  const cap = modal.querySelector('[data-role="step-cap"]');
+  const capLabel = modal.querySelector('[data-role="step-cap-label"]');
+  const capBody = modal.querySelector('[data-role="step-cap-body"]');
+  const toggleBtn = modal.querySelector('[data-act="toggle-cap"]');
+  const nextBtn = modal.querySelector('[data-act="next-step"]');
+  const prevBtn = modal.querySelector('[data-act="prev-step"]');
+  const btnIn = modal.querySelector('[data-act="in"]');
+
+  const activeIdx = (st) => [...st.querySelectorAll('.st-frame')].findIndex((f) => f.classList.contains('on'));
+
+  setTimeout(() => {
+    res.layerStep1Visible = !!cap && !cap.hidden && getComputedStyle(cap).display !== 'none';
+    res.layerStep1Label = capLabel.textContent.trim();
+    res.layerStep1Text = capBody.textContent.trim();
+    res.layerStep1Katex = capBody.querySelectorAll('.katex').length;
+    res.layerStep1DupIdCount = document.querySelectorAll('#dup-cap-id').length;
+    res.layerToggleHeight = Math.round(toggleBtn.getBoundingClientRect().height);
+    res.layerModalOverflowX = modal.scrollWidth > modal.clientWidth + 1;
+    res.layerCapHeight = Math.round(cap.getBoundingClientRect().height);
+
+    // 滚动抽屉正文，验证切步后 scrollTop 重置为 0
+    capBody.scrollTop = 60;
+    res.scrollBeforeStep = capBody.scrollTop;
+
+    // 放大后用「下一步」切到第 2 步
+    btnIn.click();
+    res.scaleBeforeCollapse = window.VLSvgViewer.getState().scale;
+    nextBtn.click();
+    setTimeout(() => {
+      res.layerStep2Label = capLabel.textContent.trim();
+      res.layerStep2Text = capBody.textContent.trim();
+      res.layerStep2Katex = capBody.querySelectorAll('.katex').length;
+      res.layerStep2InlineIdx = activeIdx(layerSt);
+      res.scrollAfterStep = capBody.scrollTop;
+
+      // 用键盘 PageDown 切到第 3 步，再用 PageUp 切回第 2 步
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true, cancelable: true }));
+      setTimeout(() => {
+        res.layerStep3Label = capLabel.textContent.trim();
+        res.layerStep3Text = capBody.textContent.trim();
+        res.layerStep3InlineIdx = activeIdx(layerSt);
+
+        dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true, cancelable: true }));
+        setTimeout(() => {
+          res.layerBack2Label = capLabel.textContent.trim();
+          res.layerBack2InlineIdx = activeIdx(layerSt);
+
+          // 收起说明 -> 检查正文隐藏、stage 高度增大、缩放倍率保持、无横向溢出
+          const stageHExpanded = stage.getBoundingClientRect().height;
+          toggleBtn.click();
+          const stageHCollapsed = stage.getBoundingClientRect().height;
+          res.collapsedHasClass = cap.classList.contains('is-collapsed');
+          res.collapsedAria = toggleBtn.getAttribute('aria-expanded');
+          res.collapsedBtnText = toggleBtn.textContent.trim();
+          res.collapsedBodyHidden = getComputedStyle(capBody).display === 'none';
+          res.stageGrewOnCollapse = stageHCollapsed > stageHExpanded + 10;
+          res.scaleAfterCollapse = window.VLSvgViewer.getState().scale;
+          res.collapsedOverflowX = modal.scrollWidth > modal.clientWidth + 1;
+
+          // 展开说明 -> 恢复显示
+          toggleBtn.click();
+          res.reExpandedAria = toggleBtn.getAttribute('aria-expanded');
+          res.reExpandedBtnText = toggleBtn.textContent.trim();
+          res.reExpandedBodyVisible = getComputedStyle(capBody).display !== 'none';
+
+          // 暗色主题验证抽屉背景适配
+          const lightCapBg = getComputedStyle(cap).backgroundColor;
+          document.documentElement.setAttribute('data-theme', 'dark');
+          window.dispatchEvent(new CustomEvent('vl-theme-change', { detail: { theme: 'dark' } }));
+          const darkCapBg = getComputedStyle(cap).backgroundColor;
+          res.capThemeAdapted = lightCapBg !== darkCapBg;
+          document.documentElement.removeAttribute('data-theme');
+
+          // 再次收起后关闭灯箱，确认关闭清理并恢复默认展开态
+          toggleBtn.click();
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          res.closedCapHidden = cap.hidden;
+          res.closedCapEmpty = capBody.innerHTML === '';
+          res.closedCapResetExpanded = !cap.classList.contains('is-collapsed') && toggleBtn.getAttribute('aria-expanded') === 'true';
+
+          // 打开 per-frame 分步图灯箱并切步
+          const perFrameZoomBtn = perFrameSt.querySelector('.st-frame.on .vl-svg-zoom-btn');
+          perFrameZoomBtn.click();
+          setTimeout(() => {
+            res.pfStep1Visible = !cap.hidden;
+            res.pfStep1Label = capLabel.textContent.trim();
+            res.pfStep1Text = capBody.textContent.trim();
+            res.pfStep1Katex = capBody.querySelectorAll('.katex').length;
+
+            nextBtn.click();
+            setTimeout(() => {
+              res.pfStep2Label = capLabel.textContent.trim();
+              res.pfStep2Text = capBody.textContent.trim();
+              res.pfStep2Katex = capBody.querySelectorAll('.katex').length;
+              res.pfStep2InlineIdx = activeIdx(perFrameSt);
+
+              prevBtn.click();
+              setTimeout(() => {
+                res.pfBack1Label = capLabel.textContent.trim();
+                res.pfBack1InlineIdx = activeIdx(perFrameSt);
+
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+                plainZoomBtn.click();
+                res.plainCapHidden = cap.hidden;
+                res.errors = window.__E;
+
+                const pre = document.createElement('pre');
+                pre.id = 'test-result';
+                pre.textContent = JSON.stringify(res);
+                document.body.appendChild(pre);
+              }, 350);
+            }, 350);
+          }, 350);
+        }, 350);
+      }, 350);
+    }, 350);
+  }, 400);
+}, 900);
+</script>`;
+
+    const file = path.join(tmp, 'stepper-caption-drawer.html');
+    fs.writeFileSync(
+      file,
+      baseHtml
+        .replace('<div class="app"', probe + '\n<div class="app"')
+        .replace(/<\/html>\s*$/, runner + '\n</html>\n'),
+    );
+
+    for (const [w, h] of [[375, 812], [320, 568], [1280, 800]]) {
+      const r = runChromeDump(tmp, file, w, h);
+      assert.deepEqual(r.errors, [], `${w}x${h} has no runtime errors`);
+      assert.equal(r.layerStep1Visible, true, `${w}x${h} layer mode caption drawer visible on open`);
+      assert.equal(r.layerStep1Label, '步骤说明 · 1 / 3', `${w}x${h} layer step 1 label`);
+      assert.match(r.layerStep1Text, /初始化输入/, `${w}x${h} layer step 1 caption text`);
+      assert.ok(r.layerStep1Katex >= 1, `${w}x${h} layer step 1 renders KaTeX`);
+      assert.equal(r.layerStep1DupIdCount, 1, `${w}x${h} cloned caption strips duplicate element id`);
+      assert.ok(r.layerToggleHeight >= 40, `${w}x${h} toggle button height >= 40px, got ${r.layerToggleHeight}`);
+      assert.equal(r.layerModalOverflowX, false, `${w}x${h} modal has no horizontal overflow with drawer open`);
+
+      assert.equal(r.layerStep2Label, '步骤说明 · 2 / 3', `${w}x${h} layer step 2 label`);
+      assert.match(r.layerStep2Text, /缩放与归一化/, `${w}x${h} layer step 2 caption text`);
+      assert.ok(r.layerStep2Katex >= 1, `${w}x${h} layer step 2 renders KaTeX`);
+      assert.equal(r.layerStep2InlineIdx, 1, `${w}x${h} background stepper synced to step 2`);
+      assert.equal(r.scrollAfterStep, 0, `${w}x${h} caption scrollTop resets to 0 on step change`);
+
+      assert.equal(r.layerStep3Label, '步骤说明 · 3 / 3', `${w}x${h} PageDown advances to step 3`);
+      assert.match(r.layerStep3Text, /输出加权特征/, `${w}x${h} layer step 3 caption text`);
+      assert.equal(r.layerStep3InlineIdx, 2, `${w}x${h} background stepper synced to step 3`);
+
+      assert.equal(r.layerBack2Label, '步骤说明 · 2 / 3', `${w}x${h} PageUp returns to step 2`);
+      assert.equal(r.layerBack2InlineIdx, 1, `${w}x${h} background stepper synced back to step 2`);
+
+      assert.equal(r.collapsedHasClass, true, `${w}x${h} collapsed class set`);
+      assert.equal(r.collapsedAria, 'false', `${w}x${h} aria-expanded false when collapsed`);
+      assert.equal(r.collapsedBtnText, '展开说明', `${w}x${h} toggle button says 展开说明`);
+      assert.equal(r.collapsedBodyHidden, true, `${w}x${h} caption body hidden when collapsed`);
+      assert.equal(r.stageGrewOnCollapse, true, `${w}x${h} stage grows vertically when drawer collapsed`);
+      assert.equal(r.scaleAfterCollapse, r.scaleBeforeCollapse, `${w}x${h} zoom scale preserved on collapse`);
+      assert.equal(r.collapsedOverflowX, false, `${w}x${h} no horizontal overflow when collapsed`);
+
+      assert.equal(r.reExpandedAria, 'true', `${w}x${h} aria-expanded true when re-expanded`);
+      assert.equal(r.reExpandedBtnText, '收起说明', `${w}x${h} toggle button says 收起说明`);
+      assert.equal(r.reExpandedBodyVisible, true, `${w}x${h} caption body visible when re-expanded`);
+      assert.equal(r.capThemeAdapted, true, `${w}x${h} caption drawer adapts to dark theme`);
+
+      assert.equal(r.closedCapHidden, true, `${w}x${h} caption drawer hidden on close`);
+      assert.equal(r.closedCapEmpty, true, `${w}x${h} caption body cleared on close`);
+      assert.equal(r.closedCapResetExpanded, true, `${w}x${h} drawer reset to expanded on close`);
+
+      assert.equal(r.pfStep1Visible, true, `${w}x${h} per-frame caption drawer visible on step 1`);
+      assert.equal(r.pfStep1Label, '步骤说明 · 1 / 2', `${w}x${h} per-frame step 1 label`);
+      assert.match(r.pfStep1Text, /前向编码/, `${w}x${h} per-frame step 1 text`);
+      assert.ok(r.pfStep1Katex >= 1, `${w}x${h} per-frame step 1 KaTeX`);
+      assert.equal(r.pfStep2Label, '步骤说明 · 2 / 2', `${w}x${h} per-frame step 2 label`);
+      assert.match(r.pfStep2Text, /链式法则/, `${w}x${h} per-frame step 2 text`);
+      assert.ok(r.pfStep2Katex >= 1, `${w}x${h} per-frame step 2 KaTeX`);
+      assert.equal(r.pfStep2InlineIdx, 1, `${w}x${h} per-frame background synced to step 2`);
+      assert.equal(r.pfBack1Label, '步骤说明 · 1 / 2', `${w}x${h} per-frame prev returns to step 1`);
+      assert.equal(r.pfBack1InlineIdx, 0, `${w}x${h} per-frame background synced back to step 1`);
+      assert.equal(r.plainCapHidden, true, `${w}x${h} caption drawer hidden for plain single .dw`);
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

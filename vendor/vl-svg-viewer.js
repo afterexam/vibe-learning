@@ -26,6 +26,10 @@
   let btnPrevStep = null;
   let stepIndEl = null;
   let btnNextStep = null;
+  let capEl = null;
+  let capLabelEl = null;
+  let btnToggleCap = null;
+  let capBodyEl = null;
 
   let state = null;
   let resizeObs = null;
@@ -367,6 +371,85 @@
     return st.querySelector('.st-frame.on .dw > svg');
   }
 
+  function cloneCaptionContent(srcCap) {
+    const frag = document.createDocumentFragment();
+    for (const node of srcCap.childNodes) {
+      const clone = node.cloneNode(true);
+      if (clone.nodeType === 1) {
+        if (clone.hasAttribute('id')) clone.removeAttribute('id');
+        clone.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+      }
+      frag.appendChild(clone);
+    }
+    return frag;
+  }
+
+  function setCaptionCollapsed(collapsed, opts) {
+    if (!capEl || !btnToggleCap) return;
+    const isCollapsed = !!collapsed;
+    if (state) state.capCollapsed = isCollapsed;
+    capEl.classList.toggle('is-collapsed', isCollapsed);
+    btnToggleCap.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
+    btnToggleCap.textContent = isCollapsed ? '展开说明' : '收起说明';
+    if (!opts || !opts.skipFit) {
+      fitBaseSize();
+    }
+  }
+
+  function syncStepCaption(opts) {
+    if (!capEl || !capBodyEl) return false;
+    const wasHidden = capEl.hidden;
+    const st = state && (state.stepper || (state.sourceSvg && state.sourceSvg.closest('.st')));
+    if (!st || !st.isConnected) {
+      capEl.hidden = true;
+      capBodyEl.innerHTML = '';
+      capBodyEl.scrollTop = 0;
+      if (state) {
+        state.capFrame = null;
+        state.capHtml = '';
+      }
+      return wasHidden !== capEl.hidden;
+    }
+
+    const info = getStepperInfo(st);
+    const activeFrame = info.frames[info.index] || st.querySelector('.st-frame.on');
+    const srcCap = activeFrame ? activeFrame.querySelector('.st-cap') : null;
+    const hasContent = !!(srcCap && (srcCap.textContent.trim() || srcCap.querySelector('svg, img, .katex, math, table, pre')));
+
+    if (!hasContent) {
+      capEl.hidden = true;
+      capBodyEl.innerHTML = '';
+      capBodyEl.scrollTop = 0;
+      if (state) {
+        state.capFrame = null;
+        state.capHtml = '';
+      }
+      return wasHidden !== capEl.hidden;
+    }
+
+    if (capLabelEl) {
+      capLabelEl.textContent = info.total > 1
+        ? '步骤说明 · ' + (info.index + 1) + ' / ' + info.total
+        : '步骤说明';
+    }
+
+    const srcHtml = srcCap.innerHTML;
+    const changed = !state || state.capFrame !== activeFrame || state.capHtml !== srcHtml;
+    if (changed) {
+      capBodyEl.innerHTML = '';
+      capBodyEl.appendChild(cloneCaptionContent(srcCap));
+      if (state) {
+        state.capFrame = activeFrame;
+        state.capHtml = srcHtml;
+      }
+    }
+    if ((opts && opts.resetScroll) || changed) {
+      capBodyEl.scrollTop = 0;
+    }
+    capEl.hidden = false;
+    return wasHidden !== capEl.hidden;
+  }
+
   function syncStepUi() {
     if (!stepCtrlsEl) return;
     if (!state || !state.stepper || !state.stepper.isConnected) {
@@ -427,6 +510,7 @@
       return false;
     }
     btn.click();
+    syncStepCaption({ resetScroll: true });
     const activeSvg = getActiveStepSvg(st);
     if (activeSvg) {
       const clone = prepareClone(activeSvg);
@@ -441,8 +525,13 @@
       const mySeq = ++state.stepSeq;
       requestAnimationFrame(() => {
         if (!state || state.stepSeq !== mySeq || state.stepper !== st || !st.isConnected) return;
+        const capChanged = syncStepCaption({ resetScroll: false });
         const latestSvg = getActiveStepSvg(st);
-        if (!latestSvg) return;
+        if (!latestSvg) {
+          if (capChanged) fitBaseSize();
+          syncStepUi();
+          return;
+        }
         if (latestSvg !== state.sourceSvg || !syncStepClassesFromSource(latestSvg, state.svg)) {
           const refreshed = prepareClone(latestSvg);
           canvasEl.innerHTML = '';
@@ -452,6 +541,8 @@
           state.sourceSvg = latestSvg;
           fitBaseSize();
           applyTransform();
+        } else if (capChanged) {
+          fitBaseSize();
         }
         syncStepUi();
       });
@@ -486,6 +577,13 @@
         '<div class="vl-svg-stage" tabindex="0" aria-label="图解预览区，支持双指捏合缩放、拖拽平移和双击还原">' +
           '<div class="vl-svg-stage-canvas"></div>' +
         '</div>' +
+        '<section class="vl-svg-cap" data-role="step-cap" aria-label="步骤说明" hidden>' +
+          '<div class="vl-svg-cap-head">' +
+            '<span class="vl-svg-cap-label" data-role="step-cap-label">步骤说明</span>' +
+            '<button type="button" class="vl-svg-btn vl-svg-cap-toggle" data-act="toggle-cap" aria-expanded="true" aria-controls="vl-svg-cap-body">收起说明</button>' +
+          '</div>' +
+          '<div class="vl-svg-cap-body md" id="vl-svg-cap-body" data-role="step-cap-body" aria-live="polite"></div>' +
+        '</section>' +
       '</div>';
     document.body.appendChild(modalEl);
 
@@ -502,6 +600,10 @@
     btnIn = modalEl.querySelector('[data-act="in"]');
     btnReset = modalEl.querySelector('[data-act="reset"]');
     btnClose = modalEl.querySelector('[data-act="close"]');
+    capEl = modalEl.querySelector('[data-role="step-cap"]');
+    capLabelEl = modalEl.querySelector('[data-role="step-cap-label"]');
+    btnToggleCap = modalEl.querySelector('[data-act="toggle-cap"]');
+    capBodyEl = modalEl.querySelector('[data-role="step-cap-body"]');
 
     btnPrevStep.addEventListener('click', () => stepInModal(-1));
     btnNextStep.addEventListener('click', () => stepInModal(1));
@@ -510,6 +612,7 @@
     btnReset.addEventListener('click', () => resetView());
     pctEl.addEventListener('click', () => resetView());
     btnClose.addEventListener('click', () => close());
+    btnToggleCap.addEventListener('click', () => state && setCaptionCollapsed(!state.capCollapsed));
 
     modalEl.addEventListener('click', (e) => {
       if (e.target === modalEl) close();
@@ -664,6 +767,19 @@
       canvasEl.classList.remove('st-pic');
     }
     if (stepCtrlsEl) stepCtrlsEl.hidden = true;
+    if (capBodyEl) {
+      capBodyEl.innerHTML = '';
+      capBodyEl.scrollTop = 0;
+    }
+    if (capLabelEl) capLabelEl.textContent = '步骤说明';
+    if (capEl) {
+      capEl.hidden = true;
+      capEl.classList.remove('is-collapsed');
+    }
+    if (btnToggleCap) {
+      btnToggleCap.setAttribute('aria-expanded', 'true');
+      btnToggleCap.textContent = '收起说明';
+    }
     document.documentElement.classList.remove('vl-svg-modal-open');
   }
 
@@ -702,13 +818,18 @@
       sourceSvg: svg,
       stepper: hasMultiSteps ? st : null,
       stepSeq: 0,
+      capCollapsed: false,
+      capFrame: null,
+      capHtml: '',
       trigger: o.trigger || document.activeElement,
       scale: 1,
       tx: 0,
       ty: 0,
     };
 
+    setCaptionCollapsed(false, { skipFit: true });
     syncStepUi();
+    syncStepCaption({ resetScroll: true });
     modalEl.hidden = false;
     document.documentElement.classList.add('vl-svg-modal-open');
     fitBaseSize();
