@@ -13,6 +13,7 @@ import {
   animStats,
   analyzeVisual,
   getRenderedStats,
+  isAnimRequired,
   parseCheckResult,
   runCheck,
   score,
@@ -173,7 +174,7 @@ test('animStats(), score(), and checkDryRunGate(): ignore dead data-step/data-sa
     },
   ];
   const deadAnim = animStats(deadAttrDrawBlocks);
-  assert.deepEqual(deadAnim, { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 0, any: false });
+  assert.deepEqual(deadAnim, { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 0, declarative: 0, any: false });
 
   const drawOnlyBase = {
     views: 1,
@@ -230,7 +231,7 @@ test('animStats(), score(), and checkDryRunGate(): ignore dead data-step/data-sa
     },
   ];
   const smilAnim = animStats(smilDrawBlocks);
-  assert.deepEqual(smilAnim, { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 1, any: true });
+  assert.deepEqual(smilAnim, { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 1, declarative: 0, any: true });
   const rSmil = makeHealthyResult({ ...drawOnlyBase, visual: analyzeVisual(smilDrawBlocks), anim: smilAnim });
   assert.equal(score(rSmil), 100);
   assert.deepEqual(checkDryRunGate([rSmil], { failed: false, issues: [] }), []);
@@ -254,7 +255,7 @@ test('animStats(), score(), and checkDryRunGate(): ignore dead data-step/data-sa
     },
   ];
   const stepsAnim = animStats(layeredStepsBlocks);
-  assert.deepEqual(stepsAnim, { stepsViews: 1, dataStep: 1, dataSay: 2, smil: 0, any: true });
+  assert.deepEqual(stepsAnim, { stepsViews: 1, dataStep: 1, dataSay: 2, smil: 0, declarative: 0, any: true });
   const rSteps = makeHealthyResult({
     views: 1,
     kinds: ['steps'],
@@ -289,7 +290,199 @@ test('animStats(), score(), and checkDryRunGate(): ignore dead data-step/data-sa
       ],
     },
   ];
-  assert.deepEqual(animStats(perStepBlocks), { stepsViews: 1, dataStep: 0, dataSay: 0, smil: 0, any: true });
+  assert.deepEqual(animStats(perStepBlocks), { stepsViews: 1, dataStep: 0, dataSay: 0, smil: 0, declarative: 0, any: true });
+});
+
+test('animStats(): counts whitelisted data-anim/data-motion, ignores invalid values and forbidden <set>', () => {
+  // 1. 合法白名单 data-anim 与 data-motion（支持单双引号、空白与大小写）
+  const declBlocks = [
+    { t: 'text', md: '声明式动效静态图。' },
+    {
+      t: 'view',
+      kind: 'draw',
+      title: '声明式动效图',
+      alt: '使用 data-anim 和 data-motion',
+      svg:
+        '<svg viewBox="0 0 720 220">' +
+        '<rect data-anim="draw" x="30" y="60" width="160" height="80" rx="10" style="fill:var(--sheet);stroke:var(--ink-3)"/>' +
+        '<line data-motion=\'slide\' x1="190" y1="100" x2="360" y2="100" style="stroke:var(--accent);stroke-width:2"/>' +
+        '<circle data-anim=" SCALE " cx="420" cy="100" r="24" style="fill:var(--accent-soft);stroke:var(--accent)"/>' +
+        '<g data-anim="rotate"><rect x="480" y="70" width="60" height="60" style="fill:var(--paper);stroke:var(--ink-3)"/></g>' +
+        '<circle data-motion="pulse" cx="600" cy="100" r="18" style="fill:var(--accent)"/>' +
+        '</svg>',
+    },
+  ];
+  const declAnim = animStats(declBlocks);
+  assert.deepEqual(declAnim, { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 0, declarative: 5, any: true });
+  const declVisual = analyzeVisual(declBlocks);
+  assert.equal(declVisual.ok, true, `expected valid visual gates, got ${JSON.stringify(declVisual.errors)}`);
+
+  const rDecl = makeHealthyResult({
+    id: 'declarative-draw',
+    requireAnim: true,
+    views: 1,
+    kinds: ['draw'],
+    visual: declVisual,
+    svg: { count: 1, rendered: 1, primitives: 5, invalid: 0, errors: [] },
+    layout: {
+      overlaps: 0,
+      outside: 0,
+      tooWide: 0,
+      renderedSvgs: 1,
+      primitives: 5,
+      fallbackHints: 0,
+      figs: [
+        { i: 0, kind: 'draw', width: 700, tooWide: false, svgs: 1, primitives: 5, fallbackHints: 0, texts: 0, overlaps: 0, outside: 0 },
+      ],
+    },
+    anim: declAnim,
+  });
+  assert.equal(score(rDecl), 100);
+  assert.deepEqual(checkDryRunGate([rDecl], { failed: false, issues: [] }), []);
+
+  // 2. 非法值、空值、非属性前缀、文本内容中的伪字符串及禁用 <set> 标签均不得计入有效动效
+  const invalidBlocks = [
+    {
+      t: 'view',
+      kind: 'draw',
+      title: '非法动效',
+      alt: '非法动效值与禁用 set',
+      svg:
+        '<svg viewBox="0 0 720 220">' +
+        '<rect data-anim="invalid" x="30" y="60" width="160" height="80" rx="10"/>' +
+        '<rect data-anim="" data-motion="fade" x="220" y="60" width="160" height="80" rx="10"/>' +
+        '<rect x-data-anim="draw" x="410" y="60" width="160" height="80" rx="10">' +
+        '<set attributeName="opacity" to="1" begin="0.5s"/>' +
+        '</rect>' +
+        '<text x="40" y="180">示例 data-anim="draw"</text>' +
+        '</svg>',
+    },
+  ];
+  assert.deepEqual(animStats(invalidBlocks), { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 0, declarative: 0, any: false });
+
+  // 3. <animateTransform> 仍被计入合法 SMIL
+  const animTransformBlocks = [
+    {
+      t: 'view',
+      kind: 'draw',
+      title: '旋转图',
+      alt: '受控 animateTransform',
+      svg:
+        '<svg viewBox="0 0 720 220">' +
+        '<rect x="100" y="80" width="80" height="60">' +
+        '<animateTransform attributeName="transform" type="rotate" from="0 140 110" to="360 140 110" dur="2s" repeatCount="indefinite"/>' +
+        '</rect>' +
+        '</svg>',
+    },
+  ];
+  assert.deepEqual(animStats(animTransformBlocks), { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 1, declarative: 0, any: true });
+});
+
+test('isAnimRequired(), score(), checkDryRunGate(), and summaryMd(): requireAnim contract for static draw vs process questions', () => {
+  assert.equal(isAnimRequired({ requireAnim: false }), false);
+  assert.equal(isAnimRequired({ requireAnim: true }), true);
+  assert.equal(isAnimRequired({}), true);
+  assert.equal(isAnimRequired(null), true);
+
+  const staticDrawBase = {
+    views: 1,
+    kinds: ['draw'],
+    svg: { count: 1, rendered: 1, primitives: 4, invalid: 0, errors: [] },
+    layout: {
+      overlaps: 0,
+      outside: 0,
+      tooWide: 0,
+      renderedSvgs: 1,
+      primitives: 4,
+      fallbackHints: 0,
+      figs: [
+        { i: 0, kind: 'draw', width: 700, tooWide: false, svgs: 1, primitives: 4, fallbackHints: 0, texts: 4, overlaps: 0, outside: 0 },
+      ],
+    },
+    anim: { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 0, declarative: 0, any: false },
+  };
+
+  // 1. requireAnim: false 的合规静态 draw（如 git-rebase-merge / photosynthesis）：满分 100 且门禁通过
+  const rStaticOk = makeHealthyResult({ ...staticDrawBase, id: 'git-rebase-merge', requireAnim: false });
+  rStaticOk.score = score(rStaticOk);
+  assert.equal(rStaticOk.score, 100);
+  assert.deepEqual(checkDryRunGate([rStaticOk], { failed: false, issues: [] }), []);
+
+  // 2. requireAnim: false 但为空白 SVG 或纯文字回答：不发放 10 分静态豁免
+  const rStaticBlank = makeHealthyResult({
+    ...staticDrawBase,
+    id: 'photosynthesis-blank',
+    requireAnim: false,
+    svg: { count: 1, rendered: 1, primitives: 0, invalid: 0, errors: [] },
+    layout: {
+      ...staticDrawBase.layout,
+      primitives: 0,
+      figs: [{ i: 0, kind: 'draw', width: 700, tooWide: false, svgs: 1, primitives: 0, fallbackHints: 0, texts: 0, overlaps: 0, outside: 0 }],
+    },
+  });
+  assert.equal(score(rStaticBlank), 50);
+
+  const rStaticPureText = makeHealthyResult({
+    id: 'photosynthesis-text',
+    requireAnim: false,
+    views: 0,
+    kinds: [],
+    visual: { ok: false, failedGates: ['view_required'], errors: ['missing view'], gates: { view_required: false } },
+    svg: { count: 0, rendered: 0, primitives: 0, invalid: 0, errors: [] },
+    layout: { overlaps: 0, outside: 0, tooWide: 0, renderedSvgs: 0, primitives: 0, fallbackHints: 0, figs: [] },
+    anim: { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 0, declarative: 0, any: false },
+  });
+  assert.equal(score(rStaticPureText), 15);
+
+  // 3. requireAnim: true 的过程题缺失动画：仍扣 10 分（90）并触发「缺少一步步/动画」门禁失败
+  const rProcessMissingAnim = makeHealthyResult({ ...staticDrawBase, id: 'tcp-handshake', requireAnim: true });
+  rProcessMissingAnim.score = score(rProcessMissingAnim);
+  assert.equal(rProcessMissingAnim.score, 90);
+  const processFailures = checkDryRunGate([rProcessMissingAnim], { failed: false, issues: [] });
+  assert.equal(processFailures.length, 1);
+  assert.match(processFailures[0], /缺少一步步\/动画/);
+
+  // 4. 缺省 requireAnim（旧 results.json 向后兼容）：按需要动画处理
+  const rLegacy = makeHealthyResult({ ...staticDrawBase, id: 'legacy-q' });
+  assert.equal(score(rLegacy), 90);
+  const legacyFailures = checkDryRunGate([rLegacy], { failed: false, issues: [] });
+  assert.equal(legacyFailures.length, 1);
+  assert.match(legacyFailures[0], /缺少一步步\/动画/);
+
+  // 5. summaryMd() 展示声明式动效计数、静态豁免标识与评分说明
+  const rCssAnim = makeHealthyResult({
+    ...staticDrawBase,
+    id: 'photosynthesis',
+    requireAnim: false,
+    anim: { stepsViews: 0, dataStep: 0, dataSay: 0, smil: 0, declarative: 3, any: true },
+  });
+  rCssAnim.score = score(rCssAnim);
+  assert.equal(rCssAnim.score, 100);
+
+  const md = summaryMd({
+    dryRun: false,
+    mode: 'balanced',
+    model: 'wajo-fo',
+    commit: 'abc1234',
+    finishedAt: '2027-01-01T00:00:00Z',
+    baseline: { exit: 0, failed: false, issues: [] },
+    results: [rStaticOk, rCssAnim, rProcessMissingAnim],
+  });
+  assert.match(md, /\| git-rebase-merge \|.*\| 静态豁免 \|/);
+  assert.match(md, /\| photosynthesis \|.*\| steps 0 · data-step 0 · data-say 0 · CSS动效 3 \|/);
+  assert.match(md, /\| tcp-handshake \|.*\| — \|/);
+  assert.match(md, /声明式 data-anim·data-motion/);
+  assert.match(md, /requireAnim=false/);
+
+  // 6. 校验 eval/questions.json 显式 requireAnim 契约
+  const qdoc = JSON.parse(fs.readFileSync(path.join(REPO, 'eval', 'questions.json'), 'utf8'));
+  const byId = new Map(qdoc.questions.map((q) => [q.id, q]));
+  for (const id of ['tcp-handshake', 'gradient-descent', 'meta-case-detail']) {
+    assert.strictEqual(byId.get(id)?.requireAnim, true, `${id} should have requireAnim: true`);
+  }
+  for (const id of ['git-rebase-merge', 'photosynthesis', 'self-attention']) {
+    assert.strictEqual(byId.get(id)?.requireAnim, false, `${id} should have requireAnim: false`);
+  }
 });
 
 test('score() & summaryMd(): check.mjs failure withholds +5 bonus and displays failure instead of 0', () => {
