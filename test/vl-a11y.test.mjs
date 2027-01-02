@@ -1152,6 +1152,88 @@ test('headless Chrome verifies SC 2.4.3 / SC 4.1.2 focus preservation (probe, TO
       focusedPointerEvents: 'auto',
     }, 'hidden .pdel must not intercept clicks when idle, and must restore pointer-events on focus');
 
+    // Touch & narrow-screen .pdel contract: always visible, clickable, >= 44x44px, non-overlapping meta
+    for (const vp of [
+      { label: 'mobile 375x812 touch', width: 375, height: 812, dpr: 2 },
+      { label: 'tablet 1024x768 touch', width: 1024, height: 768, dpr: 2 },
+    ]) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: vp.width, height: vp.height, deviceScaleFactor: vp.dpr, mobile: true });
+      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+      await cdp.navigate(`http://127.0.0.1:${port}/`);
+      const touchCheck = await cdp.evalJs(`(() => {
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+        const link = document.querySelector('#list a.proj[href="/${tocSlug}/"]');
+        const span = link.querySelector(':scope > span');
+        const delBtn = document.querySelector('#list button[data-del="${tocSlug}"]');
+        delBtn.scrollIntoView({ block: 'center' });
+        const cs = getComputedStyle(delBtn);
+        const delRect = delBtn.getBoundingClientRect();
+        const spanRect = span.getBoundingClientRect();
+        const cx = delRect.left + delRect.width / 2;
+        const cy = delRect.top + delRect.height / 2;
+        const hit = document.elementFromPoint(cx, cy);
+        const range = document.createRange();
+        range.selectNodeContents(span);
+        const textRect = range.getBoundingClientRect();
+        const idleOverlapsSpan = !(delRect.right <= spanRect.left + 0.5 || delRect.left >= spanRect.right - 0.5 || delRect.bottom <= spanRect.top + 0.5 || delRect.top >= spanRect.bottom - 0.5);
+        const idleOverlapsText = !(delRect.right <= textRect.left + 0.5 || delRect.left >= textRect.right - 0.5 || delRect.bottom <= textRect.top + 0.5 || delRect.top >= textRect.bottom - 0.5);
+        delBtn.click();
+        const armed = delBtn.classList.contains('arm');
+        const armedText = delBtn.textContent.trim();
+        const armedRect = delBtn.getBoundingClientRect();
+        const armedOverlapsSpan = !(armedRect.right <= spanRect.left + 0.5 || armedRect.left >= spanRect.right - 0.5 || armedRect.bottom <= spanRect.top + 0.5 || armedRect.top >= spanRect.bottom - 0.5);
+        const armedOverlapsText = !(armedRect.right <= textRect.left + 0.5 || armedRect.left >= textRect.right - 0.5 || armedRect.bottom <= textRect.top + 0.5 || armedRect.top >= textRect.bottom - 0.5);
+        return {
+          opacity: cs.opacity,
+          pointerEvents: cs.pointerEvents,
+          width: delRect.width,
+          height: delRect.height,
+          hitsDelBtn: !!(hit && (hit === delBtn || delBtn.contains(hit))),
+          idleOverlapsSpan,
+          idleOverlapsText,
+          armed,
+          armedText,
+          armedOverlapsSpan,
+          armedOverlapsText,
+        };
+      })()`);
+      assert.equal(touchCheck.opacity, '1', `${vp.label}: idle .pdel opacity should be 1`);
+      assert.equal(touchCheck.pointerEvents, 'auto', `${vp.label}: idle .pdel pointer-events should be auto`);
+      assert.ok(touchCheck.width >= 44, `${vp.label}: .pdel width should be >= 44px, got ${touchCheck.width}`);
+      assert.ok(touchCheck.height >= 44, `${vp.label}: .pdel height should be >= 44px, got ${touchCheck.height}`);
+      assert.equal(touchCheck.hitsDelBtn, true, `${vp.label}: elementFromPoint at .pdel center should hit .pdel`);
+      assert.equal(touchCheck.idleOverlapsSpan, false, `${vp.label}: idle .pdel must not overlap .proj > span`);
+      assert.equal(touchCheck.idleOverlapsText, false, `${vp.label}: idle .pdel must not overlap .proj > span text`);
+      assert.equal(touchCheck.armed, true, `${vp.label}: first click on .pdel should arm confirmation`);
+      assert.equal(touchCheck.armedText, '确定删除', `${vp.label}: armed .pdel should show 确定删除`);
+      assert.equal(touchCheck.armedOverlapsSpan, false, `${vp.label}: armed .pdel must not overlap .proj > span`);
+      assert.equal(touchCheck.armedOverlapsText, false, `${vp.label}: armed .pdel must not overlap .proj > span text`);
+    }
+
+    // Verify tapping the non-delete area of the card on mobile still navigates to the project page
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 2, mobile: true });
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    await cdp.navigate(`http://127.0.0.1:${port}/`);
+    await cdp.evalJs(`(() => {
+      const title = document.querySelector('#list a.proj[href="/${tocSlug}/"] b');
+      title.scrollIntoView({ block: 'center' });
+      const r = title.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (hit) hit.click();
+    })()`);
+    let navigatedToProject = false;
+    for (let i = 0; i < 30; i++) {
+      const pathname = await cdp.evalJs('location.pathname');
+      if (pathname === `/${tocSlug}/`) { navigatedToProject = true; break; }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(navigatedToProject, true, 'tapping card title area on mobile should navigate to project page');
+
+    // Restore desktop viewport & disable touch emulation for remaining poll checks
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await cdp.navigate(`http://127.0.0.1:${port}/`);
+
     const focusedHref = await cdp.evalJs(`(() => {
       const link = document.querySelector('#list a.proj[href="/${tocSlug}/"]');
       link.focus();
