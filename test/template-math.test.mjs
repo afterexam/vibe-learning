@@ -148,6 +148,53 @@ test('VLSvg.inlineMathHTML 强制行内模式、安全转义 XSS 并降级坏公
   assert.doesNotMatch(hXss, /<[^>]*\bonerror\s*=/i);
 });
 
+test('VLSvg.inlineMathHTML 在 allowDisplay: true 下支持混排块级环境并保持普通公式行内渲染', () => {
+  const svg = loadVLSvg();
+  const errors = [];
+  svg.init({ onMathError: (e) => errors.push(e) });
+
+  // 混排说明文字 + \begin{align} + 行内公式 -> 块级环境正常输出 .katex-display，无降级与报错
+  const hAlign = svg.inlineMathHTML(
+    '推导如下：\\begin{align}a &= b + c \\\\ d &= e + f\\end{align} 其中 $x^2 > 0$',
+    { allowDisplay: true, preserveCode: false, context: 'formula.tex' },
+  );
+  assert.match(hAlign, /class="katex-display"/);
+  assert.doesNotMatch(hAlign, /class="math-fallback"/);
+  assert.doesNotMatch(hAlign, /katex-error/);
+  assert.doesNotMatch(hAlign, /VLMATHx\d+x/);
+  assert.equal(errors.length, 0);
+
+  // 普通行内公式与 $$...$$ 在 allowDisplay: true 下仍保持行内渲染，不误升级为块级元素
+  const hInline = svg.inlineMathHTML(
+    '能量 $$E = mc^2$$ 与 $x^2 + y^2$',
+    { allowDisplay: true, preserveCode: false, context: 'formula.tex' },
+  );
+  assert.match(hInline, /class="katex"/);
+  assert.doesNotMatch(hInline, /katex-display/);
+  assert.doesNotMatch(hInline, /katex-error/);
+  assert.equal(errors.length, 0);
+
+  // 坏公式安全降级且保留 formula.tex 上下文，不阻断同串其他合法块级公式
+  const hBad = svg.inlineMathHTML(
+    '坏公式 $\\frac{1$ 与合法 \\begin{align}y &= z\\end{align}',
+    { allowDisplay: true, preserveCode: false, context: 'formula.tex' },
+  );
+  assert.match(hBad, /class="math-fallback"/);
+  assert.match(hBad, /class="katex-display"/);
+  assert.doesNotMatch(hBad, /katex-error/);
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].context, 'formula.tex');
+
+  // HTML 特殊字符在 allowDisplay: true 下继续严格转义
+  const hXss = svg.inlineMathHTML(
+    '<img src=x onerror=1> \\begin{align}p &= q\\end{align}',
+    { allowDisplay: true, preserveCode: false, context: 'formula.tex' },
+  );
+  assert.match(hXss, /class="katex-display"/);
+  assert.doesNotMatch(hXss, /<img\b/i);
+  assert.doesNotMatch(hXss, /<[^>]*\bonerror\s*=/i);
+});
+
 // ============================================================================
 // 2. Headless Chrome browser tests for template.html
 // ============================================================================
@@ -308,6 +355,41 @@ function seed(root) {
       },
     ],
   });
+
+  // 6. 公式视图混排块级环境主题：覆盖 RENDER.formula 混排 v.tex（allowDisplay: true）与 parts/read 强行内约束
+  write(path.join(root, 'formula-mixed-align', 'topic.json'), {
+    slug: 'formula-mixed-align',
+    title: '混排公式视图块级环境',
+    scope: '验证 RENDER.formula 混排 align 与行内字段隔离',
+    mode: 'deep',
+    learner: '学习者',
+    brief: '底稿',
+  });
+  write(path.join(root, 'formula-mixed-align', 'data', 'qa', 'fm1.json'), {
+    id: 'fm1',
+    q: '混排公式视图中的多行 align 环境如何渲染？',
+    at: iso(1 * HOUR),
+    blocks: [
+      {
+        t: 'view',
+        kind: 'formula',
+        title: '混排块级公式推导',
+        tex: '分步推导如下：\\begin{align} a &= b + c \\\\ d &= e + f \\end{align} 其中 $x^2 > 0$ 且 $$E = mc^2$$',
+        parts: [
+          { sym: '记号 \\begin{align}p &= q\\end{align}', means: '说明 \\begin{align}u &= v\\end{align} 与 $x^2$' },
+          { sym: 'x^2', means: '正数项 $x^2 > 0$' },
+        ],
+        read: '读作 \\begin{align}r &= s\\end{align}，行内 $a = b + c$',
+      },
+      {
+        t: 'view',
+        kind: 'formula',
+        title: '混排坏公式与转义兜底',
+        tex: '含坏公式 $\\frac{1$ 与合法块级 \\begin{align}m &= n\\end{align} 及 <img src=x onerror="window.__xss=3">',
+        parts: [],
+      },
+    ],
+  });
 }
 
 async function serve(t) {
@@ -380,7 +462,18 @@ async function browser(t) {
   await send('Page.enable');
   await send('Runtime.enable');
   await send('Page.addScriptToEvaluateOnNewDocument', {
-    source: "try { localStorage.setItem('vl-tour-home', '1'); localStorage.setItem('vl-tour-learn', '1'); } catch {}",
+    source: `try { localStorage.setItem('vl-tour-home', '1'); localStorage.setItem('vl-tour-learn', '1'); } catch {}
+window.__katexErrors = [];
+const __origFetch = window.fetch;
+window.fetch = function(url, init) {
+  try {
+    if (typeof url === 'string' && url.includes('api/telemetry') && init && typeof init.body === 'string') {
+      const payload = JSON.parse(init.body);
+      if (payload && payload.event === 'katex_error') window.__katexErrors.push(payload);
+    }
+  } catch {}
+  return __origFetch.apply(this, arguments);
+};`,
   });
   return {
     run,
@@ -736,4 +829,67 @@ test('真浏览器：因果 .ca-flip 与类比 .an-b 前置标签隔离行内 Ka
   }
 
   assert.deepEqual(b.consoleErrors, [], '因果与类比公式隔离测试不得出现控制台报错');
+});
+
+test('真浏览器：RENDER.formula 混排 v.tex 渲染块级 .katex-display 且 parts/read 维持强行内约束', { skip: !CHROME }, async (t) => {
+  const s = await serve(t);
+  const b = await browser(t);
+
+  await b.open(s.base + '/formula-mixed-align/', 1280, 900);
+  await b.until('document.querySelectorAll(".v-formula .fm").length >= 2');
+
+  const info = await b.run(`(() => {
+    const figs = [...document.querySelectorAll('.v-formula')];
+    const [fig1, fig2] = figs;
+    const fm1 = fig1.querySelector('.fm');
+    const fm2 = fig2.querySelector('.fm');
+    return {
+      fm1DisplayCount: fm1.querySelectorAll('.katex-display').length,
+      fm1KatexCount: fm1.querySelectorAll('.katex').length,
+      fm1FallbackCount: fm1.querySelectorAll('.math-fallback').length,
+      fm1KatexErrorCount: fm1.querySelectorAll('.katex-error').length,
+      partsDtDisplayCount: fig1.querySelectorAll('.fm-parts dt .katex-display').length,
+      partsDtFallbackCount: fig1.querySelectorAll('.fm-parts dt .math-fallback').length,
+      partsDdDisplayCount: fig1.querySelectorAll('.fm-parts dd .katex-display').length,
+      partsDdFallbackCount: fig1.querySelectorAll('.fm-parts dd .math-fallback').length,
+      readDisplayCount: fig1.querySelectorAll('.v-bottom .katex-display').length,
+      readFallbackCount: fig1.querySelectorAll('.v-bottom .math-fallback').length,
+      fm2DisplayCount: fm2.querySelectorAll('.katex-display').length,
+      fm2FallbackCount: fm2.querySelectorAll('.math-fallback').length,
+      fm2InjectedImgCount: fm2.querySelectorAll('img').length,
+      xss: window.__xss ?? null,
+      katexErrors: window.__katexErrors || [],
+      overflow: document.documentElement.scrollWidth - innerWidth,
+    };
+  })()`);
+
+  assert.equal(info.fm1DisplayCount, 1, '混排 v.tex 中仅 \\begin{align} 应渲染为 .katex-display，普通行内与 $$...$$ 不误升级');
+  assert.ok(info.fm1KatexCount >= 3, '混排 v.tex 中的 align、$x^2 > 0$ 与 $$E = mc^2$$ 均应渲染为 KaTeX');
+  assert.equal(info.fm1FallbackCount, 0, '合法混排 align 不得降级为 .math-fallback');
+  assert.equal(info.fm1KatexErrorCount, 0, '不得输出 .katex-error');
+
+  assert.equal(info.partsDtDisplayCount, 0, 'parts[].sym 混排仍应受 allowDisplay: false 约束，不得输出 .katex-display');
+  assert.ok(info.partsDtFallbackCount >= 1, 'parts[].sym 中的 align 应安全降级为 .math-fallback');
+  assert.equal(info.partsDdDisplayCount, 0, 'parts[].means 仍应受 allowDisplay: false 约束，不得输出 .katex-display');
+  assert.ok(info.partsDdFallbackCount >= 1, 'parts[].means 中的 align 应安全降级为 .math-fallback');
+  assert.equal(info.readDisplayCount, 0, 'read 仍应受 allowDisplay: false 约束，不得输出 .katex-display');
+  assert.ok(info.readFallbackCount >= 1, 'read 中的 align 应安全降级为 .math-fallback');
+
+  assert.equal(info.fm2DisplayCount, 1, '含坏公式的混排 v.tex 不应阻断同串合法 \\begin{align} 渲染');
+  assert.equal(info.fm2FallbackCount, 1, '含坏公式的混排 v.tex 应安全降级为 .math-fallback');
+  assert.equal(info.fm2InjectedImgCount, 0, '混排 v.tex 中的 HTML 特殊字符必须转义');
+  assert.equal(info.xss, null, '混排 v.tex 不得执行 XSS 载荷');
+
+  assert.equal(
+    info.katexErrors.some((e) => e.context === 'formula.tex' && String(e.tex || '').includes('a &= b + c')),
+    false,
+    '合法混排 align 不得上报 katex_error 遥测',
+  );
+  assert.equal(
+    info.katexErrors.some((e) => e.context === 'formula.tex' && String(e.tex || '').includes('\\frac{1')),
+    true,
+    '混排 v.tex 坏公式报错遥测应保留 formula.tex 上下文',
+  );
+  assert.ok(info.overflow <= 0, `不应横向溢出（overflow=${info.overflow}）`);
+  assert.deepEqual(b.consoleErrors, [], '混排公式视图测试不得出现控制台报错');
 });

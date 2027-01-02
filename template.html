@@ -1372,7 +1372,7 @@ small { display: block; font-size: 12.5px; color: var(--ink-3); line-height: 1.5
         return h != null ? h : ('<code class="math-fallback">' + esc(t) + '</code>');
       };
       const tex = isMixed(v.tex)
-        ? mathText(v.tex)
+        ? inlineMathHTML(v.tex, { allowDisplay: true, preserveCode: false, context: 'formula.tex' })
         : (renderKatex(v.tex, { displayMode: true, stripDelims: true, context: 'formula.tex' }) ?? ('<code class="math-fallback">' + esc(v.tex) + '</code>'));
       const parts = objArr(v.parts);
       return '<div class="fm">' + tex + '</div>' +
