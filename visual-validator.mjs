@@ -2647,8 +2647,8 @@ const BOX_OVERLAP_MIN_ALPHA = 0.8;
 const TAG_MAX_SIDE = 30;
 const TAG_MAX_AREA_RATIO = 0.25;
 const DECK_MIN_COVER = 0.5;
-const OVERLAP_ON_PURPOSE_RE = /重叠|重合|交叠|相交|交集|叠加|堆叠|\boverlap|\bintersect/i;
-const SCALE_FREE_RE = /示意|(?:不|未|没|非)(?:有)?(?:完全)?(?:按|成)?比例|对数(?:刻度|坐标|轴|尺)|\blog\s*(?:刻度|坐标|轴|scale)|截断|断轴|not to scale/i;
+const OVERLAP_ON_PURPOSE_RE = /韦恩图|文氏图|\bvenn\b|(?:有意|故意|允许)重叠|重叠区域|重叠\s*\d+|两个集合的交集|\boverlap\s+on\s+purpose\b/i;
+const SCALE_FREE_RE = /(?:不|未|没|非)(?:有)?(?:完全)?(?:按|成)?比例|非等比|对数(?:刻度|坐标|轴|尺)|\blog\s*(?:刻度|坐标|轴|scale)|截断|断轴|\bnot to scale\b/i;
 
 const spanX = (b) => b.right - b.left;
 const spanY = (b) => b.bottom - b.top;
@@ -2689,8 +2689,31 @@ function boxesCollide(a, b, owned) {
 }
 
 const NUMBER_RE = /[+\-−]?\d+(?:,\d{3})*(?:\.\d+)?/g;
-const UNIT_RE = /^\s*(%|％|tokens?\b|bits?\b|bytes?\b|(?:[KMGT]i?)?B(?:\/s)?\b|ms\b|[μµun]s\b|s\b|min\b|h\b|[KkMGT]\b|x\b|×|分钟|小时|毫秒|微秒|秒|字节|万亿|[天位次个条字元倍万亿千页块份人])/;
+const UNIT_RE = /^\s*(%|％|tokens?\b|bits?\b|bytes?\b|(?:[KMGT]i?)?B(?:\/s)?\b|(?:[kKMGT])?Hz\b|ms\b|[μµun]s\b|s\b|min\b|h\b|[KkMGT]\b|x\b|×|分钟|小时|毫秒|微秒|纳秒|秒|字节|万亿|[天位次个条字元倍万亿千页块份人])/;
 const FIELD_WIDTH_UNIT_RE = /^(?:位|bits?|字节|bytes?)$/;
+const UNIT_SCALE = new Map([
+  ['ns', ['time', 1e-9]], ['纳秒', ['time', 1e-9]],
+  ['μs', ['time', 1e-6]], ['µs', ['time', 1e-6]], ['us', ['time', 1e-6]], ['微秒', ['time', 1e-6]],
+  ['ms', ['time', 1e-3]], ['毫秒', ['time', 1e-3]],
+  ['s', ['time', 1]], ['秒', ['time', 1]],
+  ['min', ['time', 60]], ['分钟', ['time', 60]],
+  ['h', ['time', 3600]], ['小时', ['time', 3600]],
+  ['B', ['bytes', 1]], ['byte', ['bytes', 1]], ['bytes', ['bytes', 1]], ['字节', ['bytes', 1]],
+  ['KB', ['bytes', 1e3]], ['MB', ['bytes', 1e6]], ['GB', ['bytes', 1e9]], ['TB', ['bytes', 1e12]],
+  ['KiB', ['bytes', 1024]], ['MiB', ['bytes', 1024 ** 2]], ['GiB', ['bytes', 1024 ** 3]], ['TiB', ['bytes', 1024 ** 4]],
+  ['B/s', ['bandwidth', 1]],
+  ['KB/s', ['bandwidth', 1e3]], ['MB/s', ['bandwidth', 1e6]], ['GB/s', ['bandwidth', 1e9]], ['TB/s', ['bandwidth', 1e12]],
+  ['KiB/s', ['bandwidth', 1024]], ['MiB/s', ['bandwidth', 1024 ** 2]], ['GiB/s', ['bandwidth', 1024 ** 3]], ['TiB/s', ['bandwidth', 1024 ** 4]],
+  ['Hz', ['freq', 1]], ['kHz', ['freq', 1e3]], ['KHz', ['freq', 1e3]], ['MHz', ['freq', 1e6]], ['GHz', ['freq', 1e9]], ['THz', ['freq', 1e12]],
+  ['', ['count', 1]],
+  ['k', ['count', 1e3]], ['K', ['count', 1e3]], ['千', ['count', 1e3]],
+  ['万', ['count', 1e4]],
+  ['M', ['count', 1e6]],
+  ['亿', ['count', 1e8]],
+  ['G', ['count', 1e9]],
+  ['T', ['count', 1e12]], ['万亿', ['count', 1e12]],
+]);
+const unitScale = (unit) => UNIT_SCALE.get(unit) ?? [unit, 1];
 
 function readLabelNumber(text) {
   const t = plainMath(text).trim();
@@ -2736,11 +2759,16 @@ function baselineBars(bars) {
   const used = new Set();
   for (const first of bars) {
     if (used.has(first)) continue;
-    const same = bars.filter((b) => close(b.thick, first.thick));
-    const group = same.filter((b) => close(b.from, first.from) || close(b.to, first.from)).sort((a, b) => a.near - b.near);
-    if (group.length < 2 || group.some((b, i) => i && b.near < group[i - 1].far - 1.5)) continue;
-    group.forEach((b) => used.add(b));
-    groups.push(group.map((b) => (close(b.from, first.from) ? b : { ...b, from: -b.to, to: -b.from, flipped: true })));
+    const same = bars.filter((b) => !used.has(b) && close(b.thick, first.thick));
+    let best = null;
+    for (const axis of [first.from, first.to]) {
+      const group = same.filter((b) => close(b.from, axis) || close(b.to, axis)).sort((a, b) => a.near - b.near);
+      if (group.length < 2 || group.some((b, i) => i && b.near < group[i - 1].far - 1.5)) continue;
+      if (!best || group.length > best.group.length) best = { axis, group };
+    }
+    if (!best) continue;
+    best.group.forEach((b) => used.add(b));
+    groups.push(best.group.map((b) => (close(b.from, best.axis) ? b : { ...b, from: -b.to, to: -b.from, flipped: true })));
   }
   return groups;
 }
@@ -2773,25 +2801,30 @@ function wrongBars(group, lines, joined) {
   const read = group.map((bar) => ({ bar, label: barLabel(bar, lines, joined) }));
   if (read.some((r) => !r.label) || new Set(read.map((r) => r.label.t)).size < read.length) return null;
   const nums = read.map((r) => r.label.num);
-  if (nums.some((n) => n.unit !== nums[0].unit) || looksLikeIndexes(nums)) return null;
-  if (joined && FIELD_WIDTH_UNIT_RE.test(nums[0].unit)) return null;
+  if (looksLikeIndexes(nums)) return null;
+  const scaled = read.map((r) => {
+    const [dim, factor] = unitScale(r.label.num.unit);
+    return { ...r, dim, val: r.label.num.value * factor };
+  });
+  if (scaled.some((r) => r.dim !== scaled[0].dim)) return null;
+  if (joined && nums.every((n) => FIELD_WIDTH_UNIT_RE.test(n.unit))) return null;
   const sizedToText = (r, pad) => r.label.inside && r.bar.len <= (r.bar.vertical ? spanY(r.label.t) : spanX(r.label.t)) + pad;
-  if (!joined && read.every((r) => sizedToText(r, r.bar.vertical ? 32 : 80))) return null;
+  if (!joined && scaled.every((r) => sizedToText(r, r.bar.vertical ? 32 : 80))) return null;
   const lens = group.map((b) => b.len);
   if (Math.max(...lens) < Math.min(...lens) * 1.1) return null;
   let agree = 0;
   let pairs = 0;
-  read.forEach((r, i) => read.slice(i + 1).forEach((q) => {
-    const dv = r.label.num.value - q.label.num.value;
+  scaled.forEach((r, i) => scaled.slice(i + 1).forEach((q) => {
+    const dv = r.val - q.val;
     if (!dv) return;
     pairs++;
     if ((r.bar.len - q.bar.len) * dv > 0) agree++;
   }));
   if (agree * 3 < pairs * 2) return null;
-  const top = read.reduce((m, r) => (r.label.num.value > m.label.num.value ? r : m));
+  const top = scaled.reduce((m, r) => (r.val > m.val ? r : m));
   const wrong = [];
-  for (const r of read) {
-    const want = (r.label.num.value / top.label.num.value) * top.bar.len;
+  for (const r of scaled) {
+    const want = (r.val / top.val) * top.bar.len;
     const ratio = r.bar.len / want;
     if (Math.abs(r.bar.len - want) <= 8 || (ratio >= 0.75 && ratio <= 1.33)) continue;
     if (ratio > 1 && ratio < 4 && sizedToText(r, r.bar.vertical ? 16 : 32)) continue;
